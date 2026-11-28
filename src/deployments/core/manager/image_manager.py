@@ -380,7 +380,7 @@ def _build_stream_error_metadata(build_log: list[dict[str, Any]]) -> dict[str, A
     combined = " ".join(part for part in (message, detail_message) if part).lower()
 
     registry_match = re.search(
-        r"error\\s+from\\s+registry\\s*:\\s*([a-z0-9_.-]+)",
+        r"error\s+from\s+registry\s*:\s*([a-z0-9_.-]+)",
         combined,
         flags=re.IGNORECASE,
     )
