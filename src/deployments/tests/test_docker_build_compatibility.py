@@ -424,3 +424,44 @@ def test_generator_transport_error_is_retried_before_stream(monkeypatch):
     image.create()
 
     assert first.closed is True
+
+
+def test_catalog_dockerhub_from_references_use_operator_mirror():
+    from deployments.core.dockerfile import _rewrite_dockerhub_from_references
+
+    dockerfile = (
+        "FROM wordpress:7.1.2-php8.5-apache\\n"
+        "FROM --platform=linux/amd64 alpine:3.20 AS builder\\n"
+        "FROM ghcr.io/example/runtime:1\\n"
+        "FROM registry.internal:5000/private/runtime:1\\n"
+        "FROM scratch\\n"
+        "FROM $BASE_IMAGE\\n"
+    )
+
+    rendered, rewritten = _rewrite_dockerhub_from_references(
+        dockerfile,
+        "mirror.example",
+    )
+
+    assert rewritten == [
+        "wordpress:7.1.2-php8.5-apache",
+        "alpine:3.20",
+    ]
+    assert "FROM mirror.example/wordpress:7.1.2-php8.5-apache\\n" in rendered
+    assert "FROM --platform=linux/amd64 mirror.example/alpine:3.20 AS builder\\n" in rendered
+    assert "FROM ghcr.io/example/runtime:1\\n" in rendered
+    assert "FROM registry.internal:5000/private/runtime:1\\n" in rendered
+    assert "FROM scratch\\n" in rendered
+    assert "FROM $BASE_IMAGE\\n" in rendered
+
+
+def test_catalog_dockerhub_from_rewrite_skips_empty_and_invalid_mirrors():
+    from deployments.core.dockerfile import _rewrite_dockerhub_from_references
+
+    dockerfile = "FROM wordpress:latest\\n"
+
+    assert _rewrite_dockerhub_from_references(dockerfile, "") == (dockerfile, [])
+    assert _rewrite_dockerhub_from_references(
+        dockerfile,
+        "https://mirror.example/path",
+    ) == (dockerfile, [])
