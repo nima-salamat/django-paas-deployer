@@ -518,9 +518,15 @@ def purge_service_runtime_apiview(request):
         )
 
     report = _purge_service_runtime(service)
-    ok = report.get("container") in ("removed", "absent") and not any(
-        str(i.get("result", "")).startswith("error") for i in report.get("images", [])
+    # The shared helper reports convergence differently for Docker and
+    # Swarm: Docker uses "container", while Swarm records "services".
+    # runtime_converged is the authoritative result for both backends.
+    runtime_ok = bool(report.get("runtime_converged")) and not report.get("errors")
+    images_ok = not any(
+        str(item.get("result", "")).startswith("error")
+        for item in report.get("images", [])
     )
+    ok = runtime_ok and images_ok
     return Response(
         {
             "result": "success" if ok else "partial",
