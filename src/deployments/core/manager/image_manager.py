@@ -15,7 +15,7 @@ import docker
 import docker.errors
 from docker.errors import BuildError, ImageNotFound
 
-from deployments.core.exceptions import CleanupError, DockerClientError, ImageBuildError, InternalPlatformError
+from deployments.core.exceptions import CleanupError, DeploymentError, DockerClientError, ImageBuildError, InternalPlatformError
 from deployments.common.build_slots import BuildSlot
 from deployments.common.docker_identity import (
     canonical_image_ref,
@@ -1421,6 +1421,11 @@ class Image(Client):
                     "stage": failure.stage,
                 }),
             ) from exc
+        except DeploymentError:
+            # Preserve structured errors raised from inner build handling.
+            # In particular, APIError diagnostics and their retryability must
+            # not be erased by the catch-all platform-error translation below.
+            raise
         except Exception as exc:
             logger.exception(
                 "Unexpected platform error while building Docker image: %s",

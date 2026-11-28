@@ -284,6 +284,20 @@ def _finalize_owned_deployment_failure(deploy_id, task_id: str, error: Deploymen
             )
             deploy_item.refresh_from_db(fields=["status"])
 
+        if deploy_item.status == DeploymentStatusChoices.FAILED and deploy_item.revision_id:
+            # Recoverable failures leave the immutable revision reusable while
+            # Celery retries. Mark it failed only at this owner-checked final
+            # terminalization boundary after the retry budget is exhausted.
+            try:
+                from services.revisioning import mark_revision_failed
+
+                mark_revision_failed(deploy_item.revision_id)
+            except Exception:
+                logger.exception(
+                    "Failed to mark exhausted deployment revision %s as failed.",
+                    deploy_item.revision_id,
+                )
+
         if (
             deploy_item.status == DeploymentStatusChoices.FAILED
             and service.status in (

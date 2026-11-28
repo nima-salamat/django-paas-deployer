@@ -552,7 +552,12 @@ class DeployService:
                 exc,
                 stage=getattr(exc, "stage", None) or "deployment",
             )
-            if getattr(deploy_item, "revision_id", None):
+            # Native lifecycle execution may already have durably retained a
+            # recoverable failure as RUNNING/retry_pending. Do not convert that
+            # owned retry into a terminal revision failure here; Celery owns
+            # the retry budget and the final task boundary marks it failed only
+            # after retries are exhausted.
+            if getattr(deploy_item, "revision_id", None) and not translated.recoverable:
                 try:
                     mark_revision_failed(deploy_item.revision_id)
                 except Exception:
@@ -587,7 +592,19 @@ class DeployService:
             # example _process_deployment raises after orchestrator.finish()).
             # In that case persist diagnostics silently and DO NOT emit another
             # user-facing terminal failure event.
-            if state_tracker.deploy.status in {"failed", "cancelled"}:
+            retry_pending_owned = bool(
+                translated.recoverable
+                and task_id
+                and Deploy.objects.filter(
+                    pk=deploy_item.pk,
+                    status="running",
+                    stage="retry_pending",
+                    execution_task_id=str(task_id),
+                    cancel_requested=False,
+                    service__task_id=str(task_id),
+                ).exists()
+            )
+            if retry_pending_owned or state_tracker.deploy.status in {"failed", "cancelled"}:
                 state_tracker.record_exception(translated, traceback_text)
             else:
                 state_tracker.finish(
@@ -600,13 +617,35 @@ class DeployService:
                     exception=translated,
                     traceback_text=traceback_text,
                 )
-            final_status = (
-                Deploy.objects
-                .filter(pk=deploy_item.pk)
-                .values_list("status", flat=True)
+            final_state = (
+                Deploy.objects.filter(pk=deploy_item.pk)
+                .values(
+                    "status",
+                    "stage",
+                    "execution_task_id",
+                    "cancel_requested",
+                    "service__task_id",
+                )
                 .first()
             )
-            if final_status not in {"cancelled", "succeeded", "rolled_back"}:
+            final_status = str((final_state or {}).get("status") or "")
+            retry_pending_owned = bool(
+                translated.recoverable
+                and task_id
+                and final_state
+                and final_status == "running"
+                and final_state.get("stage") == "retry_pending"
+                and final_state.get("execution_task_id") == str(task_id)
+                and not final_state.get("cancel_requested")
+                and final_state.get("service__task_id") == str(task_id)
+            )
+            if retry_pending_owned:
+                logger.info(
+                    "Preserving retry-pending deployment and service ownership for deploy=%s task=%s.",
+                    deploy_item.pk,
+                    task_id,
+                )
+            elif final_status not in {"cancelled", "succeeded", "rolled_back"}:
                 failure_details = dict(getattr(translated, "details", {}) or {})
                 rollback_restored_active_revision = bool(
                     failure_details.get("rollback_performed")

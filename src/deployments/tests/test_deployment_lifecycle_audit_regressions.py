@@ -698,6 +698,21 @@ def test_stale_worker_recovery_retires_journaled_resources_already_absent_from_s
     assert 'resource.state = "cleanup_pending"' in recovery
 
 
+def test_stale_worker_cleanup_is_fenced_by_current_generation_and_task_owner():
+    schedules = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
+    recovery = schedules.split(
+        "def _recover_stale_swarm_worker_without_ready_runtime", 1
+    )[1].split("def _recover_stale_running_deploys_swarm", 1)[0]
+
+    assert 'service_task_id = str(service.task_id or "")' in recovery
+    assert "generation_matches" in recovery
+    assert 'service_task_id in ("", worker_task_id)' in recovery
+    cleanup_guard = recovery.index("cleanup_allowed = (")
+    resource_lookup = recovery.index("DeploymentResource.objects.select_for_update()")
+    docker_mutation = recovery.index("runtime.rollback_service(name)")
+    assert cleanup_guard < resource_lookup < docker_mutation
+
+
 def test_direct_service_deletion_uses_lifecycle_lock_and_owned_cleanup():
     signals = (ROOT / "services/signals.py").read_text(encoding="utf-8")
     admin = (ROOT / "services/api/admin_services.py").read_text(encoding="utf-8")

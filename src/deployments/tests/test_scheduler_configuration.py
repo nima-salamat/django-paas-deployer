@@ -17,11 +17,80 @@ def test_swarm_sync_uses_django_timezone_api():
 def test_monitor_does_not_reconcile_without_distributed_scheduler_gate():
     source = (ROOT / "src" / "deployments" / "celery" / "schedules.py").read_text(encoding="utf-8")
 
-    gate = source.split("def monitor_services(", 1)[1].split(
-        "# Finalize cancellations that never reached a worker.", 1
+    gate = source.split("def _distributed_scheduler_gate", 1)[1].split(
+        "@shared_task(bind=True, name=\"deployments.celery.schedules.monitor_services\")", 1
     )[0]
     assert 'status": "scheduler_unavailable"' in gate
     assert "skipping mutation tick" in gate
+    assert "threading.Thread" in gate
+    assert "redis.call('expire'" in gate
+    assert "finally:" in gate
+
+
+def test_monitor_scheduler_lease_renews_during_long_reconciliation(monkeypatch):
+    import sys
+    import time
+    from types import SimpleNamespace
+
+    from deployments.celery import schedules
+
+    class FakeRedis:
+        def __init__(self):
+            self.values = {}
+            self.deadlines = {}
+            self.renewals = 0
+            self.deleted = False
+
+        def set(self, key, value, nx=False, ex=None):
+            self.get(key)
+            if nx and key in self.values:
+                return False
+            self.values[key] = value
+            if ex is not None:
+                self.deadlines[key] = time.monotonic() + ex
+            return True
+
+        def get(self, key):
+            if self.deadlines.get(key, float("inf")) <= time.monotonic():
+                self.values.pop(key, None)
+                self.deadlines.pop(key, None)
+            return self.values.get(key)
+
+        def eval(self, script, _numkeys, key, token, *args):
+            self.get(key)
+            if self.values.get(key) != token:
+                return 0
+            if "expire" in script:
+                self.renewals += 1
+                self.deadlines[key] = time.monotonic() + int(args[0])
+                return 1
+            self.deleted = True
+            del self.values[key]
+            self.deadlines.pop(key, None)
+            return 1
+
+    client = FakeRedis()
+    monkeypatch.setitem(sys.modules, "redis", SimpleNamespace(
+        Redis=SimpleNamespace(from_url=lambda *_args, **_kwargs: client)
+    ))
+    monkeypatch.setattr(schedules, "runtime_policies", lambda: {
+        "monitor_enabled": True,
+        "scheduler_lock_seconds": 5,
+        "monitor_interval_seconds": 1,
+    })
+
+    def long_tick(_self):
+        time.sleep(5.3)
+        assert client.get("deployer:monitor:lock") is not None
+        return {"status": "ok"}
+
+    task = schedules._distributed_scheduler_gate(long_tick)
+    result = task(SimpleNamespace(request=SimpleNamespace(id="test-task")))
+
+    assert result["status"] == "ok"
+    assert client.renewals >= 1
+    assert client.deleted
+    assert "deployer:monitor:lock" not in client.values
 
 
 def test_desired_state_reconciliation_skips_while_active_deploy_owns_runtime():

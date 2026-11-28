@@ -230,6 +230,37 @@ def test_docker_api_error_surfaces_daemon_explanation_as_user_message(monkeypatc
 
     assert 'Unknown type "CMD-SHELL"' in exc_info.value.user_message
     assert exc_info.value.details["docker_explanation"].startswith("dockerfile parse error")
+    assert exc_info.value.details["http_status"] == 400
+    assert exc_info.value.recoverable is False
+
+
+def test_transient_registry_stream_error_keeps_retryability_and_root_cause(monkeypatch):
+    message = (
+        "Error from registry: UNKNOWN: Get "
+        "https://registry.example/v2/runtime/manifests/latest: "
+        "connection reset by peer"
+    )
+
+    class FakeApi:
+        def build(self, **kwargs):
+            return iter([{"error": message}])
+
+    client = _FakeDockerClient(FakeApi())
+    _patch_image_client(monkeypatch, [client])
+    image = image_manager.Image(
+        "test/repo",
+        "v1",
+        "FROM registry.example/runtime:latest\nCMD [\"true\"]",
+        _empty_tar(),
+    )
+
+    with pytest.raises(image_manager.ImageBuildError) as exc_info:
+        image.create()
+
+    assert exc_info.value.recoverable is True
+    assert exc_info.value.code == "TRANSIENT_REGISTRY_BUILD_ERROR"
+    assert exc_info.value.technical_message == message
+    assert exc_info.value.details["registry_error_code"] == "unknown"
 
 def test_http_400_build_request_is_retried_with_minimal_profile(monkeypatch):
     class FakeApi:

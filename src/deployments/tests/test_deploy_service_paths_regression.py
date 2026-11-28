@@ -87,6 +87,34 @@ def test_process_deployment_uses_deploy_service_scope_for_catalog_source():
     assert 'getattr(deploy_item.service, "source_kind", "")' in process_source
 
 
+def test_recoverable_native_failure_preserves_owned_retry_pending_state():
+    source = _source("deployments/celery/services/deploy_service.py")
+    start = source.index("        except Exception as exc:", source.index("def _execute_locked("))
+    end = source.index("    def _process_deployment(", start)
+    failure_path = source[start:end]
+
+    assert "and not translated.recoverable" in failure_path
+    assert 'stage="retry_pending"' in failure_path
+    assert "execution_task_id=str(task_id)" in failure_path
+    assert "service__task_id=str(task_id)" in failure_path
+    assert "if retry_pending_owned:" in failure_path
+    assert failure_path.index("if retry_pending_owned:") < failure_path.index(
+        "ServiceStateManager.sync_legacy_failure(service_id, deploy_id=deploy_item.pk)"
+    )
+
+
+def test_exhausted_owned_retry_marks_revision_failed_at_final_task_boundary():
+    source = _source("deployments/celery/tasks.py")
+    start = source.index("def _finalize_owned_deployment_failure(")
+    end = source.index("# App deploy / stop", start)
+    finalizer = source[start:end]
+
+    assert "mark_revision_failed(deploy_item.revision_id)" in finalizer
+    assert finalizer.index("deploy_item.status == DeploymentStatusChoices.FAILED") < finalizer.index(
+        "mark_revision_failed(deploy_item.revision_id)"
+    )
+
+
 def test_docker_source_inspection_does_not_downgrade_catalog_identity():
     source = _source("deployments/celery/services/deploy_service.py")
     assert 'revision_source_kind = str(' in source

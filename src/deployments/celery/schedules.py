@@ -2,7 +2,10 @@
 from datetime import timedelta
 import os
 import logging
+import threading
+import time
 import uuid
+from functools import wraps
 
 from celery import shared_task
 from celery.result import AsyncResult
@@ -232,7 +235,81 @@ def create_deploy_log(
         )
 
 
+def _distributed_scheduler_gate(task):
+    """Run a monitor tick under a renewable, owner-released Redis lease."""
+    @wraps(task)
+    def wrapped(self, *args, **kwargs):
+        policies = runtime_policies()
+        if not policies["monitor_enabled"]:
+            logger.info("Monitor disabled by operator settings")
+            return {"status": "disabled"}
+
+        try:
+            import redis
+
+            raw = os.getenv("CELERY_BROKER_URL") or os.getenv("REDIS_URL") or "redis://redis:6379/0"
+            client = redis.Redis.from_url(raw, decode_responses=True)
+            lock_key = "deployer:monitor:lock"
+            run_key = "deployer:monitor:last_run"
+            lock_seconds = max(5, int(policies["scheduler_lock_seconds"]))
+            interval = int(policies["monitor_interval_seconds"])
+            now = int(time.time())
+            token = f"{self.request.id}:{uuid.uuid4()}"
+            if not client.set(lock_key, token, nx=True, ex=lock_seconds):
+                return {"status": "locked"}
+        except Exception as exc:
+            logger.warning("Monitor scheduler gate unavailable; skipping mutation tick: %s", exc)
+            return {"status": "scheduler_unavailable", "error": str(exc)[:500]}
+
+        stopped = threading.Event()
+
+        def renew_lease():
+            script = (
+                "if redis.call('get', KEYS[1]) == ARGV[1] then "
+                "return redis.call('expire', KEYS[1], ARGV[2]) else return 0 end"
+            )
+            while not stopped.wait(max(1, lock_seconds // 3)):
+                try:
+                    if not client.eval(script, 1, lock_key, token, lock_seconds):
+                        logger.error("Monitor scheduler lease ownership was lost")
+                        return
+                except Exception:
+                    logger.exception("Unable to renew monitor scheduler lease")
+                    return
+
+        renewer = threading.Thread(target=renew_lease, name="monitor-scheduler-lease", daemon=True)
+        renewer.start()
+        try:
+            try:
+                last = int(client.get(run_key) or 0)
+            except Exception as exc:
+                logger.warning("Monitor scheduler gate unavailable; skipping mutation tick: %s", exc)
+                return {"status": "scheduler_unavailable", "error": str(exc)[:500]}
+            now = int(time.time())
+            if now - last < interval:
+                return {"status": "throttled", "next_in": interval - (now - last)}
+            result = task(self, *args, **kwargs)
+            if isinstance(result, dict) and result.get("status") == "ok":
+                client.set(run_key, int(time.time()), ex=max(lock_seconds * 3, interval * 3))
+            return result
+        finally:
+            stopped.set()
+            renewer.join(timeout=max(1, lock_seconds // 3) + 1)
+            try:
+                client.eval(
+                    "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0",
+                    1,
+                    lock_key,
+                    token,
+                )
+            except Exception:
+                logger.warning("Unable to release monitor scheduler lock")
+
+    return wrapped
+
+
 @shared_task(bind=True, name="deployments.celery.schedules.monitor_services")
+@_distributed_scheduler_gate
 def monitor_services(self):
     """
     Dual-scan monitor reconciling three truths:
@@ -246,40 +323,6 @@ def monitor_services(self):
          stopping, succeeded)
     """
     policies = runtime_policies()
-    if not policies["monitor_enabled"]:
-        logger.info("Monitor disabled by operator settings")
-        return {"status": "disabled"}
-
-    # Lightweight distributed scheduler gate. Beat may pulse frequently, but
-    # only one worker executes the full reconciliation at the configured cadence.
-    try:
-        import redis
-        raw = os.getenv("CELERY_BROKER_URL") or os.getenv("REDIS_URL") or "redis://redis:6379/0"
-        r = redis.Redis.from_url(raw, decode_responses=True)
-        lock_seconds = int(policies["scheduler_lock_seconds"])
-        lock_key = "deployer:monitor:lock"
-        run_key = "deployer:monitor:last_run"
-        import time as _time
-        now_ts = int(_time.time())
-        last = int(r.get(run_key) or 0)
-        if now_ts - last < int(policies["monitor_interval_seconds"]):
-            return {"status": "throttled", "next_in": int(policies["monitor_interval_seconds"]) - (now_ts - last)}
-        token = f"{self.request.id}:{now_ts}"
-        if not r.set(lock_key, token, nx=True, ex=lock_seconds):
-            return {"status": "locked"}
-        r.set(run_key, now_ts, ex=max(lock_seconds * 3, int(policies["monitor_interval_seconds"]) * 3))
-    except Exception as exc:
-        # The monitor is a mutating reconciliation loop. If its distributed
-        # coordination store is unavailable, running anyway allows every worker
-        # to reconcile the same Swarm resources concurrently.
-        logger.warning(
-            "Monitor scheduler gate unavailable; skipping mutation tick: %s",
-            exc,
-        )
-        return {
-            "status": "scheduler_unavailable",
-            "error": str(exc)[:500],
-        }
 
     # Finalize cancellations that never reached a worker. This is especially
     # important for timeout requests raised while a deployment is still pending.
@@ -325,11 +368,6 @@ def monitor_services(self):
         len(services),
         extra={"event": "monitor_tick", "deployments": len(deployments), "services": len(services)},
     )
-    if r is not None and lock_key and token:
-        try:
-            r.eval("if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0", 1, lock_key, token)
-        except Exception:
-            logger.warning("Unable to release monitor scheduler lock")
     return {"status": "ok", "deployments": len(deployments), "services": len(services)}
 
 
@@ -1006,14 +1044,28 @@ def _recover_stale_swarm_worker_without_ready_runtime(deploy, runtime, *, reason
                     or int(service.lifecycle_generation or 0) == int(expected_generation)
                 )
                 worker_task_id = str(locked.execution_task_id or "")
+                service_task_id = str(service.task_id or "")
+                cleanup_allowed = (
+                    generation_matches
+                    and service_task_id in ("", worker_task_id)
+                )
+                if not cleanup_allowed:
+                    logger.info(
+                        "Skipping stale runtime cleanup for deploy=%s; lifecycle generation or service task owner changed.",
+                        locked.pk,
+                    )
                 cleanup_failures = []
                 from deploy.models import DeploymentResource
-                resources = list(
-                    DeploymentResource.objects.select_for_update().filter(
-                        deployment_id=locked.pk,
-                        kind="runtime_service",
-                        owned=True,
-                    ).exclude(state="retired")
+                resources = (
+                    list(
+                        DeploymentResource.objects.select_for_update().filter(
+                            deployment_id=locked.pk,
+                            kind="runtime_service",
+                            owned=True,
+                        ).exclude(state="retired")
+                    )
+                    if cleanup_allowed
+                    else []
                 )
                 journaled_names = {str(resource.name or "").strip() for resource in resources}
                 for resource in resources:
@@ -1062,12 +1114,16 @@ def _recover_stale_swarm_worker_without_ready_runtime(deploy, runtime, *, reason
                 # but whose DeploymentResource journal write was interrupted.
                 # Only exact deployment + service ownership labels authorize mutation.
                 try:
-                    discovered = runtime.client.services.list(filters={
-                        "label": [
-                            f"passdeployer.deployment={locked.pk}",
-                            f"passdeployer.service={service.pk}",
-                        ]
-                    })
+                    discovered = (
+                        runtime.client.services.list(filters={
+                            "label": [
+                                f"passdeployer.deployment={locked.pk}",
+                                f"passdeployer.service={service.pk}",
+                            ]
+                        })
+                        if cleanup_allowed
+                        else []
+                    )
                 except Exception:
                     discovered = []
                     logger.warning(
