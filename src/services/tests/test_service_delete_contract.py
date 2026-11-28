@@ -21,8 +21,12 @@ class ServiceDeleteContractTests(SimpleTestCase):
 
         self.assertIs(imported_helper, _purge_service_runtime)
 
-    def test_volume_files_module_imports_runtime_purge_helper_explicitly(self):
-        from services.api.common import _purge_service_runtime
-        from services.api.volume_files import _purge_service_runtime as imported_helper
+    def test_volume_files_module_imports_runtime_purge_dependencies_explicitly(self):
+        from services.api.common import _purge_service_runtime, _service_is_mutable
+        from services.api.volume_files import (
+            _purge_service_runtime as imported_purge_helper,
+            _service_is_mutable as imported_mutability_helper,
+        )
 
-        self.assertIs(imported_helper, _purge_service_runtime)
+        self.assertIs(imported_purge_helper, _purge_service_runtime)
+        self.assertIs(imported_mutability_helper, _service_is_mutable)
