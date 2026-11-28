@@ -1916,6 +1916,12 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
                         exc_info=True,
                     )
 
+            # Cleanup is independent of readiness/health observation. A
+            # broken application may still have fully inspectable terminal
+            # task containers even when runtime observation cannot determine
+            # the current state.
+            cleanup_stopped_task_containers()
+
             try:
                 observed = runtime.inspect(
                     RuntimeIdentity(
@@ -1929,12 +1935,6 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
             except Exception as exc:
                 logger.warning("Swarm runtime observation failed for service %s: %s", service.pk, exc)
                 return
-
-            # Cleanup must run even while the desired runtime is degraded or
-            # cannot be reconciled. Previously it ran only after convergence,
-            # so a permanently failing service never aged out its historical
-            # shutdown-task containers.
-            cleanup_stopped_task_containers()
 
             desired_state = str(getattr(service, "desired_state", "") or "").lower()
             if desired_state not in {"running", "stopped"}:
