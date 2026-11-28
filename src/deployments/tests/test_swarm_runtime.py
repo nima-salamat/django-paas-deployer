@@ -934,7 +934,7 @@ class SwarmLegacyOwnershipAndTaskCleanupTests(unittest.TestCase):
         }
 
         client = MagicMock()
-        client.services.list.side_effect = [[], [], [], [service]]
+        client.services.list.return_value = [service]
         runtime = SwarmRuntime.__new__(SwarmRuntime)
         runtime.client = client
 
@@ -944,7 +944,7 @@ class SwarmLegacyOwnershipAndTaskCleanupTests(unittest.TestCase):
             )
             self.assertEqual(runtime.service_names_for_service("svc-1"), ["demo"])
 
-        self.assertEqual(client.services.list.call_count, 4)
+        client.services.list.assert_called_once_with(filters={"name": "demo"})
 
     def test_service_discovery_fails_closed_for_unlabelled_deterministic_name(self):
         service = _FakeService(image="app:image", tasks=[])
@@ -952,7 +952,7 @@ class SwarmLegacyOwnershipAndTaskCleanupTests(unittest.TestCase):
         service.attrs["Spec"]["TaskTemplate"]["ContainerSpec"] = {"Labels": {}}
 
         client = MagicMock()
-        client.services.list.side_effect = [[], [], [], [service]]
+        client.services.list.return_value = [service]
         runtime = SwarmRuntime.__new__(SwarmRuntime)
         runtime.client = client
 
@@ -963,6 +963,7 @@ class SwarmLegacyOwnershipAndTaskCleanupTests(unittest.TestCase):
             with self.assertRaises(DeploymentError) as exc_info:
                 runtime.service_names_for_service("svc-1")
 
+        client.services.list.assert_called_once_with(filters={"name": "demo"})
         self.assertEqual(exc_info.exception.code, "SWARM_RESOURCE_OWNERSHIP_UNKNOWN")
 
     def test_cleanup_removes_only_old_exited_containers_for_shutdown_tasks(self):
