@@ -40,13 +40,19 @@ class IntegratedLifecycleContractTests(unittest.TestCase):
         self.assertIn("ownership mismatch", container)
         self.assertIn('labels.get("managed-by")', container)
 
-    def test_manual_active_selection_cannot_promote_a_release_without_runtime_rollout(self):
+    def test_manual_selection_queues_rollout_before_revision_activation(self):
         api = self.read("deploy/apis.py")
         selection = api.split("def set_deploy_apiview", 1)[1].split(
             'def unset_deploy_apiview', 1
         )[0]
+        queue_start = api.split("def _queue_deploy_start", 1)[1].split(
+            "class DeployViewSet", 1
+        )[0]
+        self.assertIn("_queue_deploy_start(request, deploy_item)", selection)
         self.assertIn("DeploymentStatusChoices.SUCCEEDED", selection)
-        self.assertIn("runtime_activation_required", selection)
+        self.assertIn("StateManager.transition_service", queue_start)
+        self.assertIn("deploy_task.apply_async", queue_start)
+        self.assertIn("run_db_deploy.apply_async", queue_start)
         self.assertNotIn("activate_revision_locked(", selection)
         self.assertNotIn("active_revision_id=None", selection)
 

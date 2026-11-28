@@ -739,9 +739,10 @@ def test_release_selection_cannot_change_runtime_authority_without_rollout():
         "# ------------------------------------------------------------------\n# Credential generation", 1
     )[0]
 
-    assert "runtime_activation_required" in selection
+    assert "_queue_deploy_start(request, deploy_item)" in selection
+    assert "DeploymentStatusChoices.SUCCEEDED" in selection
+    assert "SERVICE_STATUS_CHOICES.RUNNING" in selection
     assert "activate_revision_locked(" not in selection
-    assert "A release can only become active through deployment or rollback." in selection
     assert "active_revision_id=None" not in unselection
     assert "cannot be unselected without a runtime stop or rollback" in unselection
 

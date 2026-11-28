@@ -209,6 +209,121 @@ def _require_deploy_service_action(deploy, user, action: str):
         )
     return None
 
+def _queue_deploy_start(request, deploy):
+    """Queue a normal fenced rollout for the requested deployment revision."""
+    denied = _require_deploy_service_action(deploy, request.user, "can_start")
+    if denied is not None:
+        return denied
+
+    task_id = str(uuid4())
+    platform = _resolve_platform(deploy)
+    is_db = platform in DB_PLATFORMS
+    _ensure_config_platform(deploy, platform)
+
+    # Validate database credentials before changing lifecycle state.
+    if is_db:
+        cfg = _normalize_db_credentials(
+            _parse_deploy_config(getattr(deploy, "config", None)),
+            platform,
+        )
+        if cfg != _parse_deploy_config(getattr(deploy, "config", None)):
+            Deploy.objects.filter(pk=deploy.pk).update(config=cfg)
+            deploy.config = cfg
+        errors = validate_db_config(platform, cfg)
+        audit = _db_credential_audit(cfg)
+        logger.info(
+            "DB deploy start precheck deploy=%s platform=%s audit=%s errors=%s",
+            deploy.pk, platform, audit, errors,
+        )
+        if errors:
+            return Response(
+                {
+                    "result": "error",
+                    "detail": _("DB config validation failed: ") + "; ".join(errors),
+                    "errors": errors,
+                    "credential_audit": audit,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if platform in ("mysql", "mariadb") and not (
+            str(cfg.get("root_password") or "").strip()
+            or str(cfg.get("password") or "").strip()
+        ):
+            return Response(
+                {
+                    "result": "error",
+                    "detail": _(
+                        "MySQL/MariaDB deploy.config has no root_password/password. "
+                        "Update credentials (update_db_config) before starting. "
+                        "If the volume was already initialised with an empty root "
+                        "password, rebuild with force_reinit=true."
+                    ),
+                    "credential_audit": audit,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    with transaction.atomic():
+        service = Service.objects.select_for_update().get(pk=deploy.service_id)
+        if service.status in (
+            SERVICE_STATUS_CHOICES.QUEUED,
+            SERVICE_STATUS_CHOICES.DEPLOYING,
+            SERVICE_STATUS_CHOICES.STOPPING,
+        ):
+            return Response(
+                {"result": "error", "detail": _("This service already has an active operation.")},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        previous_active = get_active_deploy(service)
+        previous_deploy_id = previous_active.pk if previous_active else None
+        if previous_deploy_id == deploy.pk:
+            previous_deploy_id = None
+        from services.lifecycle import bump_lifecycle
+        lifecycle_generation = bump_lifecycle(service.pk, desired_state="running")
+        service.desired_state = "running"
+        service.lifecycle_generation = lifecycle_generation
+
+        from deployments.core.state.manager import StateManager
+        StateManager.transition_service(
+            service.pk, SERVICE_STATUS_CHOICES.QUEUED,
+            update_fields={
+                "deploy_started": timezone.now(),
+                "task_id": task_id,
+                "desired_state": "running",
+                "lifecycle_generation": lifecycle_generation,
+            },
+        )
+        StateManager.transition_deploy(
+            deploy.pk, "pending",
+            update_fields={
+                "stage": "queued",
+                "progress": 0,
+                "status_message": "Deployment queued.",
+                "error_message": "",
+                "cancel_requested": False,
+                "execution_task_id": task_id,
+                "worker_heartbeat_at": None,
+                "previous_deploy_id": previous_deploy_id,
+                "expected_lifecycle_generation": lifecycle_generation,
+                "expected_active_revision_id": str(service.active_revision_id or ""),
+                "worker_recovery_attempts": 0,
+            },
+        )
+
+        deploy_pk = str(deploy.pk)
+        if is_db:
+            transaction.on_commit(
+                lambda: run_db_deploy.apply_async(args=[deploy_pk], task_id=task_id)
+            )
+        else:
+            transaction.on_commit(
+                lambda: deploy_task.apply_async(args=[deploy_pk], task_id=task_id)
+            )
+
+    return Response({"result": "success", "task_id": task_id}, status=status.HTTP_202_ACCEPTED)
+
+
 class DeployViewSet(ModelViewSet):
     # Explicit parser contract for deployment JSON + ZIP uploads.
     parser_classes = [MultiPartParser, FormParser, JSONParser]
@@ -452,121 +567,7 @@ class DeployViewSet(ModelViewSet):
             self.get_queryset().select_related("service", "service__plan"),
             pk=pk,
         )
-        denied = _require_deploy_service_action(deploy, request.user, "can_start")
-        if denied is not None:
-            return denied
-
-        task_id = str(uuid4())
-        platform = _resolve_platform(deploy)
-        is_db = platform in DB_PLATFORMS
-        _ensure_config_platform(deploy, platform)
-
-        # Fail fast if DB credentials are missing from the stored config.
-        # This is the most common cause of MySQL starting with an empty root
-        # password (--initialize-insecure) and ignoring the user's secrets.
-        if is_db:
-            cfg = _normalize_db_credentials(
-                _parse_deploy_config(getattr(deploy, "config", None)),
-                platform,
-            )
-            # Persist alias normalisation (password → root_password) so the
-            # worker sees the same shape.
-            if cfg != _parse_deploy_config(getattr(deploy, "config", None)):
-                Deploy.objects.filter(pk=deploy.pk).update(config=cfg)
-                deploy.config = cfg
-            errors = validate_db_config(platform, cfg)
-            audit = _db_credential_audit(cfg)
-            logger.info(
-                "DB deploy start precheck deploy=%s platform=%s audit=%s errors=%s",
-                deploy.pk, platform, audit, errors,
-            )
-            if errors:
-                return Response(
-                    {
-                        "result": "error",
-                        "detail": _("DB config validation failed: ") + "; ".join(errors),
-                        "errors": errors,
-                        "credential_audit": audit,
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if platform in ("mysql", "mariadb") and not (
-                str(cfg.get("root_password") or "").strip()
-                or str(cfg.get("password") or "").strip()
-            ):
-                return Response(
-                    {
-                        "result": "error",
-                        "detail": _(
-                            "MySQL/MariaDB deploy.config has no root_password/password. "
-                            "Update credentials (update_db_config) before starting. "
-                            "If the volume was already initialised with an empty root "
-                            "password, rebuild with force_reinit=true."
-                        ),
-                        "credential_audit": audit,
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-        with transaction.atomic():
-            service = Service.objects.select_for_update().get(pk=deploy.service_id)
-            if service.status in (
-                SERVICE_STATUS_CHOICES.QUEUED,
-                SERVICE_STATUS_CHOICES.DEPLOYING,
-                SERVICE_STATUS_CHOICES.STOPPING,
-            ):
-                return Response(
-                    {"result": "error", "detail": _("This service already has an active operation.")},
-                    status=status.HTTP_409_CONFLICT,
-                )
-
-            previous_active = get_active_deploy(service)
-            previous_deploy_id = previous_active.pk if previous_active else None
-            if previous_deploy_id == deploy.pk:
-                previous_deploy_id = None
-            from services.lifecycle import bump_lifecycle
-            lifecycle_generation = bump_lifecycle(service.pk, desired_state="running")
-            service.desired_state = "running"
-            service.lifecycle_generation = lifecycle_generation
-
-            from deployments.core.state.manager import StateManager
-            StateManager.transition_service(
-                service.pk, SERVICE_STATUS_CHOICES.QUEUED,
-                update_fields={
-                    "deploy_started": timezone.now(),
-                    "task_id": task_id,
-                    "desired_state": "running",
-                    "lifecycle_generation": lifecycle_generation,
-                },
-            )
-            StateManager.transition_deploy(
-                deploy.pk, "pending",
-                update_fields={
-                    "stage": "queued",
-                    "progress": 0,
-                    "status_message": "Deployment queued.",
-                    "error_message": "",
-                    "cancel_requested": False,
-                    "execution_task_id": task_id,
-                    "worker_heartbeat_at": None,
-                    "previous_deploy_id": previous_deploy_id,
-                    "expected_lifecycle_generation": lifecycle_generation,
-                    "expected_active_revision_id": str(service.active_revision_id or ""),
-                    "worker_recovery_attempts": 0,
-                },
-            )
-
-            deploy_pk = str(deploy.pk)
-            if is_db:
-                transaction.on_commit(
-                    lambda: run_db_deploy.apply_async(args=[deploy_pk], task_id=task_id)
-                )
-            else:
-                transaction.on_commit(
-                    lambda: deploy_task.apply_async(args=[deploy_pk], task_id=task_id)
-                )
-
-        return Response({"result": "success", "task_id": task_id}, status=status.HTTP_202_ACCEPTED)
+        return _queue_deploy_start(request, deploy)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
@@ -1828,9 +1829,10 @@ def set_deploy_apiview(request):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            # A user-facing selection cannot promote a revision because this
-            # endpoint does not perform a runtime rollout. It may only repair the
-            # legacy selected_deploy projection for the already-active revision.
+            # Keep the legacy selected_deploy field as a projection of runtime
+            # authority. When a different revision is chosen, perform a real
+            # rollout through the same fenced path as POST /<id>/start/ instead
+            # of pretending that selection alone activated it.
             is_owner = str(service_item.user_id) == str(request.user.id)
             is_staff = bool(
                 getattr(request.user, "is_staff", False)
@@ -1849,24 +1851,17 @@ def set_deploy_apiview(request):
                         status=status.HTTP_403_FORBIDDEN,
                     )
 
-            if deploy_item.status != DeploymentStatusChoices.SUCCEEDED or not deploy_item.revision_id:
-                return Response(
-                    {
-                        "result": "error",
-                        "detail": _("Only a successfully deployed active revision can be selected."),
-                        "code": "deployment_not_active",
-                    },
-                    status=status.HTTP_409_CONFLICT,
-                )
-            if str(service_item.active_revision_id or "") != str(deploy_item.revision_id):
-                return Response(
-                    {
-                        "result": "error",
-                        "detail": _("A release can only become active through deployment or rollback."),
-                        "code": "runtime_activation_required",
-                    },
-                    status=status.HTTP_409_CONFLICT,
-                )
+            is_active_and_running = (
+                deploy_item.status == DeploymentStatusChoices.SUCCEEDED
+                and bool(deploy_item.revision_id)
+                and str(service_item.active_revision_id or "") == str(deploy_item.revision_id)
+                and service_item.status == SERVICE_STATUS_CHOICES.RUNNING
+                and str(service_item.desired_state or "").lower() != "stopped"
+            )
+            if not is_active_and_running:
+                # Shared users must also hold can_start; the helper enforces it.
+                return _queue_deploy_start(request, deploy_item)
+
             Service.objects.filter(
                 pk=service_item.pk,
                 active_revision_id=deploy_item.revision_id,
