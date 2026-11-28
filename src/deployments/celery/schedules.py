@@ -594,7 +594,7 @@ def _recover_stale_running_deploys(policies) -> None:
                 )
                 if not locked or locked.status != DeploymentStatusChoices.RUNNING:
                     continue
-                if locked.worker_heartbeat_at and locked.worker_heartbeat_at >= cutoff:
+                if not _deploy_worker_is_stale(locked, cutoff):
                     continue
 
                 owner_task = str(locked.execution_task_id or "")
