@@ -40,22 +40,23 @@ def _quoted_token(raw: str, quote: str) -> tuple[str, str] | None:
     if not raw.startswith(quote):
         return None
 
-    escaped = False
+    index = 1
     closing = -1
-    for index in range(1, len(raw)):
+    while index < len(raw):
         char = raw[index]
-        if quote == '"' and escaped:
-            escaped = False
-            continue
         if quote == '"' and char == "\\\\":
-            escaped = True
+            # Preserve JSON-compatible double-quote escaping while locating
+            # the closing quote.
+            index += 2
             continue
         if quote == "'" and char == "\\\\" and index + 1 < len(raw) and raw[index + 1] == "'":
             # Compose's single-quote escape is \\'.
+            index += 2
             continue
         if char == quote:
             closing = index
             break
+        index += 1
 
     if closing < 0:
         return None
