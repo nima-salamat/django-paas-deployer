@@ -496,3 +496,45 @@ def test_build_stream_error_is_preserved_as_technical_diagnostic(monkeypatch):
     assert exc_info.value.technical_message == message
     assert exc_info.value.details["technical_message"] == message
     assert exc_info.value.details["build_log"][-1]["error"] == message
+
+
+def test_dockerfile_generator_mirrors_only_catalog_managed_images(monkeypatch):
+    from types import SimpleNamespace
+
+    from deployments.core import dockerfile as dockerfile_module
+
+    monkeypatch.setattr(
+        dockerfile_module,
+        "_resolve_docker_registry_mirror",
+        lambda: "mirror.example",
+    )
+    generator = dockerfile_module.DockerfileGenerator()
+    dockerfile = "FROM wordpress:7.1.2-php8.5-apache\\n"
+
+    catalog_config = SimpleNamespace(
+        runtime_options={"catalog_managed": True},
+        entry_point=None,
+        port=None,
+        base_images={},
+    )
+    catalog_result = generator.render(
+        platform="docker",
+        dockerfile_template=dockerfile,
+        tar_stream=_empty_tar(),
+        config=catalog_config,
+    )
+    assert catalog_result == "FROM mirror.example/wordpress:7.1.2-php8.5-apache\\n"
+
+    tenant_config = SimpleNamespace(
+        runtime_options={},
+        entry_point=None,
+        port=None,
+        base_images={},
+    )
+    tenant_result = generator.render(
+        platform="docker",
+        dockerfile_template=dockerfile,
+        tar_stream=_empty_tar(),
+        config=tenant_config,
+    )
+    assert tenant_result == dockerfile
