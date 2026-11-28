@@ -1795,6 +1795,22 @@ def _lock_service_for_user(service_id, user):
     return svc
 
 
+def _invalidate_service_selection_cache() -> None:
+    """Clear cached service projections after a deployment candidate changes.
+
+    Service list responses are cached independently for owners, shared users,
+    and admins. A selection can be made by any authorized viewer, so invalidating
+    only the owner cache would leave stale candidate_deploy values in other views.
+    """
+    try:
+        from core.app_cache import invalidate_all_services
+
+        invalidate_all_services()
+    except Exception:
+        # Cache invalidation is best-effort; the database remains authoritative.
+        logger.exception("Unable to invalidate service caches after deployment selection.")
+
+
 @api_view(["POST"])
 @authentication_classes([JWTAuthentication])
 @permission_classes([IsAuthenticated])
@@ -1871,6 +1887,8 @@ def set_deploy_apiview(request):
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
+    _invalidate_service_selection_cache()
+
     return Response(
         {
             "result": "success",
@@ -1880,9 +1898,13 @@ def set_deploy_apiview(request):
             ),
             "candidate_deploy": str(deploy_item.id),
             "selection_persisted": True,
-            # Legacy endpoint alias only; the Service field remains the active
-            # revision projection and is not changed by this selection.
-            "selected_deploy": str(deploy_item.id),
+            # Keep the legacy field semantically consistent with Service GET:
+            # selected_deploy is the active revision projection, not candidate.
+            "selected_deploy": (
+                str(service_item.selected_deploy_id)
+                if service_item.selected_deploy_id
+                else None
+            ),
         },
         status=status.HTTP_200_OK,
     )
@@ -1967,6 +1989,8 @@ def unset_deploy_apiview(request):
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
+    _invalidate_service_selection_cache()
+
     return Response(
         {
             "result": "success",
@@ -1976,6 +2000,11 @@ def unset_deploy_apiview(request):
             ),
             "candidate_deploy": None,
             "selection_persisted": True,
+            "selected_deploy": (
+                str(service_item.selected_deploy_id)
+                if service_item.selected_deploy_id
+                else None
+            ),
         },
         status=status.HTTP_200_OK,
     )
