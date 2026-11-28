@@ -272,7 +272,7 @@ def _dockerfile_external_image_references(dockerfile_text: str | None) -> list[s
             continue
 
         from_match = re.match(
-            r"^FROM\\s+(?:--platform=\\S+\\s+)?(?P<image>\\S+)(?:\\s+AS\\s+(?P<stage>[A-Za-z0-9_.-]+))?",
+            r"^FROM\s+(?:--platform=\S+\s+)?(?P<image>\S+)(?:\s+AS\s+(?P<stage>[A-Za-z0-9_.-]+))?",
             line,
             flags=re.IGNORECASE,
         )
@@ -285,12 +285,12 @@ def _dockerfile_external_image_references(dockerfile_text: str | None) -> list[s
                 known_stages.add(stage_name)
             continue
 
-        if not re.match(r"^COPY\\s+", line, flags=re.IGNORECASE):
+        if not re.match(r"^COPY\s+", line, flags=re.IGNORECASE):
             continue
-        copy_source = re.search(r"--from(?:=|\\s+)(?P<source>[^\\s]+)", line, flags=re.IGNORECASE)
+        copy_source = re.search(r"--from(?:=|\s+)(?P<source>[^\s]+)", line, flags=re.IGNORECASE)
         if not copy_source:
             continue
-        source = copy_source.group("source").strip("'\\\"")
+        source = copy_source.group("source")
         if source in known_stages:
             continue
         first_component = source.split("/", 1)[0]
