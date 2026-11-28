@@ -53,9 +53,10 @@ def test_monitor_cleans_old_stopped_tasks_even_before_reconciliation_converges()
     )[1].split("def _reconcile_base_runtime_builds(", 1)[0]
 
     cleanup_call = reconciliation.rindex("cleanup_stopped_task_containers()")
+    runtime_observation = reconciliation.index("observed = runtime.inspect(")
     desired_state_resolution = reconciliation.index(
         'desired_state = str(getattr(service, "desired_state", "") or "").lower()'
     )
     decision = reconciliation.index("decision = ReconciliationPlanner().decide")
 
-    assert cleanup_call < desired_state_resolution < decision
+    assert cleanup_call < runtime_observation < desired_state_resolution < decision
