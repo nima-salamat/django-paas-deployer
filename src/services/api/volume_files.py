@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 from .common import *  # noqa
+from .common import _purge_service_runtime  # noqa: F401
 
 def _docker_volume_names(volume) -> list:
     """Return canonical first, with the logical row name as legacy fallback."""
