@@ -3455,9 +3455,10 @@ def _rewrite_dockerhub_from_references(
             continue
 
         first_component = image.split("/", 1)[0]
-        # Docker interprets a first path component containing a dot or colon
-        # (or localhost) as an explicit registry. Never rewrite those refs.
-        if (
+        # A dot or colon identifies an explicit registry only when it is the
+        # first component of a multi-component reference. For official
+        # shorthand such as wordpress:tag, the colon is the image tag.
+        if "/" in image and (
             "." in first_component
             or ":" in first_component
             or first_component.lower() == "localhost"
