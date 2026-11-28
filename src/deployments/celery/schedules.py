@@ -1489,7 +1489,7 @@ def _queue_desired_state_deployment(service: Service, deploy: Deploy) -> None:
 
 
 def _reconcile_desired_state(service: Service) -> bool:
-    """Drive observed runtime toward Service.desired_state."
+    """Drive observed runtime toward Service.desired_state."""
     if swarm_enabled() and _service_has_active_native_deployment(service):
         # A native deployment owns runtime mutation until it commits a terminal
         # state. Never queue a stop/start reconciliation from a stale Service
