@@ -6,6 +6,16 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$SCRIPT_DIR/.."
 
+# Preserve literal dollar signs in known .env secret values before Compose
+# interpolation. The helper reports key names only; secret values are never shown.
+if [ -f .env ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        python3 "$SCRIPT_DIR/normalize_compose_env.py" .env
+    else
+        echo "WARNING: python3 is unavailable; single-quote .env secrets containing '$'." >&2
+    fi
+fi
+
 # Read one KEY=value from .env without sourcing it as shell code.
 # Matrix PostgreSQL passwords should be generated as hex (e.g. openssl rand -hex 32).
 dotenv_value() {
@@ -44,6 +54,19 @@ setting() {
         dotenv_value "$key"
     fi
 }
+
+
+# Docker SDK reads registry auth from DOCKER_CONFIG/config.json while it builds
+# images. The Compose file mounts this host directory read-only into build
+# workers; it is deliberately not copied into application runtime containers.
+DOCKER_HOST_CONFIG_DIR=$(setting DOCKER_HOST_CONFIG_DIR)
+if [ -z "$DOCKER_HOST_CONFIG_DIR" ]; then
+    DOCKER_HOST_CONFIG_DIR=${DOCKER_CONFIG:-${HOME:-/root}/.docker}
+fi
+export DOCKER_HOST_CONFIG_DIR
+if [ ! -d "$DOCKER_HOST_CONFIG_DIR" ]; then
+    echo "WARNING: Docker config directory '$DOCKER_HOST_CONFIG_DIR' does not exist; private base-image pulls will have no credentials." >&2
+fi
 
 
 # Return the Docker networks attached to a container, one name per line.
