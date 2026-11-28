@@ -1061,6 +1061,34 @@ class DeploymentOrchestrator:
                 progress=99,
             )
 
+        diagnostic_keys = (
+            "registry_error",
+            "registry_error_code",
+            "registry_error_message",
+            "registry_error_detail",
+            "registry_error_retryable",
+            "registry_error_retry_reason",
+            "build_error_message",
+            "build_log",
+            "base_image_refs",
+            "base_image_registries",
+            "cache_sources",
+            "build_arg_names",
+            "build_scope",
+            "build_request_tag",
+            "docker_explanation",
+            "docker_response",
+            "docker_runtime",
+            "docker_api_reached",
+            "reason_code",
+            "http_status",
+            "stage",
+        )
+        build_diagnostics = {
+            key: (exc.details or {})[key]
+            for key in diagnostic_keys
+            if key in (exc.details or {})
+        }
         self.logger.error(
             "deployment_failed",
             exc.user_message,
@@ -1080,6 +1108,7 @@ class DeploymentOrchestrator:
                 "http_status": (exc.details or {}).get("http_status"),
                 "docker_api_reached": (exc.details or {}).get("docker_api_reached"),
                 "docker_runtime": (exc.details or {}).get("docker_runtime"),
+                **build_diagnostics,
             },
         )
         return DeploymentResult(
@@ -1474,10 +1503,18 @@ class DeploymentOrchestrator:
                 "image_build", message, progress=25,
                 details={"docker_status": status},
             )
-        elif "error" in chunk:
+        elif "error" in chunk or "errorDetail" in chunk:
+            detail = chunk.get("errorDetail")
+            detail = detail if isinstance(detail, dict) else {}
+            message = (
+                chunk.get("error")
+                or detail.get("message")
+                or detail.get("detail")
+                or "Docker build error"
+            )
             self.logger.error(
                 "image_build",
-                chunk.get("error") or "Docker build error",
+                str(message)[:2000],
                 progress=25,
                 details={"docker_build_error": chunk},
             )
