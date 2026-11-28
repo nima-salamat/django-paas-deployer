@@ -508,6 +508,9 @@ class AdminTableRowView(APIView):
     DELETE /api/users/admin/tables/<model_key>/<pk>/
     """
     authentication_classes = [JWTAuthentication]
+    # Keep a conservative class-level default for routers/introspection;
+    # get_permissions() still applies the stricter view/manage rule per method.
+    permission_classes = [IsAuthenticated]
 
     def get_permissions(self):
         if self.request.method == "DELETE":

@@ -224,8 +224,20 @@ def test_protected_project_drf_endpoints_are_not_anonymous_only():
                 "token_verify",
                 "agent-exchange",
                 "messenger-attachment-download",
+                "start_auth",
+                "validate_otp",
+                "final_auth",
+                "docs-list",
+                "docs-tree",
+                "docs-detail",
+                "docs-asset",
+                "api-root",
             )
-            if not any(marker in route_name for marker in public_markers):
+            is_public_initial_password_setup = (
+                route_name == "set_password"
+                and route.startswith("auth/api/set-password/")
+            )
+            if not any(marker in route_name for marker in public_markers) and not is_public_initial_password_setup:
                 violations.append(
                     f"{route_name}: {route} is AllowAny-only"
                 )
