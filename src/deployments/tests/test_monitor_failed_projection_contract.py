@@ -43,3 +43,19 @@ def test_monitor_does_not_repair_failed_service_without_a_converged_runtime():
     assert "if decision.action is ReconciliationAction.CONVERGED:" in reconciliation
     assert "decision.action is ReconciliationAction.STOP and result.success" in reconciliation
     assert "elif result.success and decision.action in {" in reconciliation
+
+def test_monitor_cleans_old_stopped_tasks_even_before_reconciliation_converges():
+    schedules = (
+        ROOT / "src" / "deployments" / "celery" / "schedules.py"
+    ).read_text(encoding="utf-8")
+    reconciliation = schedules.split(
+        "def _reconcile_service_runtime_swarm(", 1
+    )[1].split("def _reconcile_base_runtime_builds(", 1)[0]
+
+    cleanup_call = reconciliation.index("cleanup_stopped_task_containers()")
+    desired_state_resolution = reconciliation.index(
+        'desired_state = str(getattr(service, "desired_state", "") or "").lower()'
+    )
+    decision = reconciliation.index("decision = ReconciliationPlanner().decide")
+
+    assert cleanup_call < desired_state_resolution < decision
