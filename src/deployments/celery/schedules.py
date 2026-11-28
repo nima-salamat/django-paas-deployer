@@ -679,61 +679,198 @@ def _recover_stale_running_deploys(policies) -> None:
         if _monitor_lease_lost():
             return
         try:
-            service_name = deploy.service.get_docker_service_name()
-            container = Container(service_name)
-            runtime = container.inspect_runtime()
-            labels = container.get_labels() if runtime.get("exists") else {}
+            # A stale timestamp alone is not proof of worker death. A live
+            # deployment holds this session-level lock for its full execution.
+            with acquire_service_deployment_lock(deploy.service_id):
+                service_name = deploy.service.get_docker_service_name()
+                container = Container(service_name)
+                runtime = container.inspect_runtime()
+                labels = container.get_labels() if runtime.get("exists") else {}
 
-            with transaction.atomic():
-                locked = (
-                    Deploy.objects.select_for_update().select_related("service")
-                    .filter(pk=deploy.pk).first()
-                )
-                if not locked or locked.status != DeploymentStatusChoices.RUNNING:
-                    continue
-                if not _deploy_worker_is_stale(locked, cutoff):
-                    continue
-
-                owner_task = str(locked.execution_task_id or "")
-                service = locked.service
-                if owner_task and str(service.task_id or "") not in (owner_task, ""):
-                    logger.info("Skipping stale recovery for deploy=%s; service is now owned by task=%s", locked.pk, service.task_id)
-                    continue
-
-                owned_by_deploy = str(labels.get("deployment.id") or "") == str(locked.pk)
-                stage = (locked.stage or "").strip().lower()
-
-                # Only the activation boundary proves that readiness has already
-                # completed. A healthy canonical-name container during build/start
-                # may still be the previous release.
-                if owned_by_deploy and stage == "activation" and runtime.get("running") and runtime.get("health") in (None, "healthy"):
-                    try:
-                        locked = ensure_revision_for_deploy(locked)
-                    except Exception:
-                        logger.exception("Could not materialize revision for stale deployment %s", locked.pk)
+                with transaction.atomic():
+                    locked = (
+                        Deploy.objects.select_for_update().select_related("service")
+                        .filter(pk=deploy.pk).first()
+                    )
+                    if not locked or locked.status != DeploymentStatusChoices.RUNNING:
                         continue
-                    current_active = get_authoritative_deploy(service)
-                    current_selected = current_active.pk if current_active else None
-                    if current_selected != locked.pk:
-                        expected_previous = locked.previous_deploy_id
-                        if current_selected != expected_previous:
-                            logger.warning(
-                                "Refusing stale activation recovery for deploy=%s: active deploy changed from expected=%s to=%s",
-                                locked.pk, expected_previous, current_selected,
-                            )
-                            continue
-                        activate_revision_locked(service, locked.revision_id)
+                    if not _deploy_worker_is_stale(locked, cutoff):
+                        continue
 
+                    owner_task = str(locked.execution_task_id or "")
+                    service = locked.service
+                    if owner_task and str(service.task_id or "") not in (owner_task, ""):
+                        logger.info("Skipping stale recovery for deploy=%s; service is now owned by task=%s", locked.pk, service.task_id)
+                        continue
+
+                    owned_by_deploy = str(labels.get("deployment.id") or "") == str(locked.pk)
+                    stage = (locked.stage or "").strip().lower()
+
+                    # Only the activation boundary proves that readiness has already
+                    # completed. A healthy canonical-name container during build/start
+                    # may still be the previous release.
+                    if owned_by_deploy and stage == "activation" and runtime.get("running") and runtime.get("health") in (None, "healthy"):
+                        try:
+                            locked = ensure_revision_for_deploy(locked)
+                        except Exception:
+                            logger.exception("Could not materialize revision for stale deployment %s", locked.pk)
+                            continue
+                        current_active = get_authoritative_deploy(service)
+                        current_selected = current_active.pk if current_active else None
+                        if current_selected != locked.pk:
+                            expected_previous = locked.previous_deploy_id
+                            if current_selected != expected_previous:
+                                logger.warning(
+                                    "Refusing stale activation recovery for deploy=%s: active deploy changed from expected=%s to=%s",
+                                    locked.pk, expected_previous, current_selected,
+                                )
+                                continue
+                            activate_revision_locked(service, locked.revision_id)
+
+                        StateManager.transition_deploy_system_terminal(
+                            locked.pk,
+                            DeploymentStatusChoices.SUCCEEDED,
+                            update_fields={
+                                "stage": "deployment_completed",
+                                "progress": 100,
+                                "status_message": "Deployment recovered after worker interruption; activation had already completed.",
+                                "error_message": "",
+                                "health_status": "healthy",
+                                "container_status": "running",
+                            },
+                            event_payload={
+                                "event_id": str(uuid.uuid4()),
+                                "trace_id": str(locked.pk),
+                                "deployment_id": str(locked.pk),
+                                "service_id": str(locked.service_id),
+                                "revision_id": str(getattr(locked, "revision_id", "") or ""),
+                                "task_id": "stale-recovery",
+                                "event_type": "deployment.deployment_completed.info",
+                                "stage": "deployment_completed",
+                                "level": "info",
+                                "message": "Deployment recovered after worker interruption; activation had already completed.",
+                                "progress": 100,
+                                "details": {"controlled_by": "stale_recovery", "health_status": "healthy"},
+                            },
+                        )
+                        StateManager.transition_service(
+                            locked.service_id, SERVICE_STATUS_CHOICES.RUNNING,
+                            update_fields={"deployed_at": timezone.now(), "deploy_started": None, "task_id": None},
+                        )
+                        logger.warning("Recovered stale activated deploy %s as succeeded.", locked.pk)
+                        continue
+
+                    # If the canonical container belongs to the stale deployment
+                    # but activation has not been committed, remove only that
+                    # replacement and attempt to restore the recorded previous
+                    # deployment resource. Never touch an unrelated/newer resource.
+                    if owned_by_deploy and stage in {"container_creation", "container_startup", "health_check"}:
+                        if runtime.get("exists"):
+                            try:
+                                container.stop(timeout=5)
+                            except Exception:
+                                pass
+                            try:
+                                container.remove()
+                            except Exception as exc:
+                                logger.warning("Failed to remove stale replacement container for deploy=%s: %s", locked.pk, exc)
+
+                        restored = False
+                        previous_id = locked.previous_deploy_id
+                        if previous_id:
+                            previous_resources = Container.find_owned(
+                                deployment_id=str(previous_id), service_id=str(service.pk), all=True,
+                            )
+                            for previous in previous_resources:
+                                try:
+                                    previous_name = previous.name
+                                    previous_obj = Container(previous_name)
+                                    previous_obj.rename(service_name)
+                                    restored = True
+                                    break
+                                except Exception as exc:
+                                    logger.warning("Unable to restore previous deployment resource %s: %s", previous.name, exc)
+                        if restored:
+                            logger.warning("Rolled back stale deploy %s to previous deployment %s.", locked.pk, previous_id)
+                            StateManager.transition_deploy_system_terminal(
+                                locked.pk,
+                                DeploymentStatusChoices.ROLLED_BACK,
+                                update_fields={
+                                    "stage": "rollback",
+                                    "progress": 100,
+                                    "status_message": "Deployment worker stopped before activation; previous deployment restored.",
+                                    "error_message": "",
+                                },
+                                event_payload={
+                                    "event_id": str(uuid.uuid4()),
+                                    "trace_id": str(locked.pk),
+                                    "deployment_id": str(locked.pk),
+                                    "service_id": str(locked.service_id),
+                                    "revision_id": str(getattr(locked, "revision_id", "") or ""),
+                                    "task_id": "stale-recovery",
+                                    "event_type": "deployment.rollback.info",
+                                    "stage": "rollback",
+                                    "level": "info",
+                                    "message": "Deployment worker stopped before activation; previous deployment restored.",
+                                    "progress": 100,
+                                    "details": {"controlled_by": "stale_recovery", "previous_deploy_id": str(previous_id or "")},
+                                },
+                            )
+                            StateManager.transition_service(
+                                locked.service_id, SERVICE_STATUS_CHOICES.RUNNING,
+                                update_fields={"deployed_at": timezone.now(), "deploy_started": None, "task_id": None},
+                            )
+                        else:
+                            message = (
+                                "Deployment worker stopped before activation and the previous deployment "
+                                "could not be restored automatically."
+                            )
+                            StateManager.transition_deploy_system_terminal(
+                                locked.pk,
+                                DeploymentStatusChoices.FAILED,
+                                update_fields={
+                                    "stage": "worker_lost",
+                                    "progress": 100,
+                                    "status_message": message,
+                                    "error_message": message,
+                                },
+                                event_payload={
+                                    "event_id": str(uuid.uuid4()),
+                                    "trace_id": str(locked.pk),
+                                    "deployment_id": str(locked.pk),
+                                    "service_id": str(locked.service_id),
+                                    "revision_id": str(getattr(locked, "revision_id", "") or ""),
+                                    "task_id": "stale-recovery",
+                                    "event_type": "deployment.worker_lost.error",
+                                    "stage": "worker_lost",
+                                    "level": "error",
+                                    "message": message,
+                                    "progress": 100,
+                                    "details": {"controlled_by": "stale_recovery", "previous_deploy_id": str(previous_id or "")},
+                                },
+                            )
+                            StateManager.transition_service(
+                                locked.service_id, SERVICE_STATUS_CHOICES.FAILED,
+                                update_fields={"deploy_started": None, "task_id": None},
+                            )
+                        continue
+
+                    # Pre-container or otherwise ambiguous crashes are never inferred
+                    # as success from the old canonical container. Fail closed.
+                    message = (
+                        "Deployment worker stopped responding before activation. "
+                        "The platform could not prove that the replacement deployment became active."
+                    )
                     StateManager.transition_deploy_system_terminal(
                         locked.pk,
-                        DeploymentStatusChoices.SUCCEEDED,
+                        DeploymentStatusChoices.FAILED,
                         update_fields={
-                            "stage": "deployment_completed",
+                            "stage": "worker_lost",
                             "progress": 100,
-                            "status_message": "Deployment recovered after worker interruption; activation had already completed.",
-                            "error_message": "",
-                            "health_status": "healthy",
-                            "container_status": "running",
+                            "status_message": message,
+                            "error_message": message,
+                            "health_status": runtime.get("health") or "unknown",
+                            "container_status": runtime.get("status") or "unknown",
                         },
                         event_payload={
                             "event_id": str(uuid.uuid4()),
@@ -742,158 +879,30 @@ def _recover_stale_running_deploys(policies) -> None:
                             "service_id": str(locked.service_id),
                             "revision_id": str(getattr(locked, "revision_id", "") or ""),
                             "task_id": "stale-recovery",
-                            "event_type": "deployment.deployment_completed.info",
-                            "stage": "deployment_completed",
-                            "level": "info",
-                            "message": "Deployment recovered after worker interruption; activation had already completed.",
+                            "event_type": "deployment.worker_lost.error",
+                            "stage": "worker_lost",
+                            "level": "error",
+                            "message": message,
                             "progress": 100,
-                            "details": {"controlled_by": "stale_recovery", "health_status": "healthy"},
+                            "details": {
+                                "controlled_by": "stale_recovery",
+                                "health_status": runtime.get("health") or "unknown",
+                                "container_status": runtime.get("status") or "unknown",
+                            },
                         },
                     )
-                    StateManager.transition_service(
-                        locked.service_id, SERVICE_STATUS_CHOICES.RUNNING,
-                        update_fields={"deployed_at": timezone.now(), "deploy_started": None, "task_id": None},
-                    )
-                    logger.warning("Recovered stale activated deploy %s as succeeded.", locked.pk)
-                    continue
-
-                # If the canonical container belongs to the stale deployment
-                # but activation has not been committed, remove only that
-                # replacement and attempt to restore the recorded previous
-                # deployment resource. Never touch an unrelated/newer resource.
-                if owned_by_deploy and stage in {"container_creation", "container_startup", "health_check"}:
-                    if runtime.get("exists"):
-                        try:
-                            container.stop(timeout=5)
-                        except Exception:
-                            pass
-                        try:
-                            container.remove()
-                        except Exception as exc:
-                            logger.warning("Failed to remove stale replacement container for deploy=%s: %s", locked.pk, exc)
-
-                    restored = False
-                    previous_id = locked.previous_deploy_id
-                    if previous_id:
-                        previous_resources = Container.find_owned(
-                            deployment_id=str(previous_id), service_id=str(service.pk), all=True,
-                        )
-                        for previous in previous_resources:
-                            try:
-                                previous_name = previous.name
-                                previous_obj = Container(previous_name)
-                                previous_obj.rename(service_name)
-                                restored = True
-                                break
-                            except Exception as exc:
-                                logger.warning("Unable to restore previous deployment resource %s: %s", previous.name, exc)
-                    if restored:
-                        logger.warning("Rolled back stale deploy %s to previous deployment %s.", locked.pk, previous_id)
-                        StateManager.transition_deploy_system_terminal(
-                            locked.pk,
-                            DeploymentStatusChoices.ROLLED_BACK,
-                            update_fields={
-                                "stage": "rollback",
-                                "progress": 100,
-                                "status_message": "Deployment worker stopped before activation; previous deployment restored.",
-                                "error_message": "",
-                            },
-                            event_payload={
-                                "event_id": str(uuid.uuid4()),
-                                "trace_id": str(locked.pk),
-                                "deployment_id": str(locked.pk),
-                                "service_id": str(locked.service_id),
-                                "revision_id": str(getattr(locked, "revision_id", "") or ""),
-                                "task_id": "stale-recovery",
-                                "event_type": "deployment.rollback.info",
-                                "stage": "rollback",
-                                "level": "info",
-                                "message": "Deployment worker stopped before activation; previous deployment restored.",
-                                "progress": 100,
-                                "details": {"controlled_by": "stale_recovery", "previous_deploy_id": str(previous_id or "")},
-                            },
-                        )
-                        StateManager.transition_service(
-                            locked.service_id, SERVICE_STATUS_CHOICES.RUNNING,
-                            update_fields={"deployed_at": timezone.now(), "deploy_started": None, "task_id": None},
-                        )
-                    else:
-                        message = (
-                            "Deployment worker stopped before activation and the previous deployment "
-                            "could not be restored automatically."
-                        )
-                        StateManager.transition_deploy_system_terminal(
-                            locked.pk,
-                            DeploymentStatusChoices.FAILED,
-                            update_fields={
-                                "stage": "worker_lost",
-                                "progress": 100,
-                                "status_message": message,
-                                "error_message": message,
-                            },
-                            event_payload={
-                                "event_id": str(uuid.uuid4()),
-                                "trace_id": str(locked.pk),
-                                "deployment_id": str(locked.pk),
-                                "service_id": str(locked.service_id),
-                                "revision_id": str(getattr(locked, "revision_id", "") or ""),
-                                "task_id": "stale-recovery",
-                                "event_type": "deployment.worker_lost.error",
-                                "stage": "worker_lost",
-                                "level": "error",
-                                "message": message,
-                                "progress": 100,
-                                "details": {"controlled_by": "stale_recovery", "previous_deploy_id": str(previous_id or "")},
-                            },
-                        )
+                    if service.status not in (SERVICE_STATUS_CHOICES.STOPPED, SERVICE_STATUS_CHOICES.FAILED):
                         StateManager.transition_service(
                             locked.service_id, SERVICE_STATUS_CHOICES.FAILED,
                             update_fields={"deploy_started": None, "task_id": None},
                         )
-                    continue
+                    logger.error("Marked stale deploy %s failed without inferring success from an unrelated container.", locked.pk)
 
-                # Pre-container or otherwise ambiguous crashes are never inferred
-                # as success from the old canonical container. Fail closed.
-                message = (
-                    "Deployment worker stopped responding before activation. "
-                    "The platform could not prove that the replacement deployment became active."
-                )
-                StateManager.transition_deploy_system_terminal(
-                    locked.pk,
-                    DeploymentStatusChoices.FAILED,
-                    update_fields={
-                        "stage": "worker_lost",
-                        "progress": 100,
-                        "status_message": message,
-                        "error_message": message,
-                        "health_status": runtime.get("health") or "unknown",
-                        "container_status": runtime.get("status") or "unknown",
-                    },
-                    event_payload={
-                        "event_id": str(uuid.uuid4()),
-                        "trace_id": str(locked.pk),
-                        "deployment_id": str(locked.pk),
-                        "service_id": str(locked.service_id),
-                        "revision_id": str(getattr(locked, "revision_id", "") or ""),
-                        "task_id": "stale-recovery",
-                        "event_type": "deployment.worker_lost.error",
-                        "stage": "worker_lost",
-                        "level": "error",
-                        "message": message,
-                        "progress": 100,
-                        "details": {
-                            "controlled_by": "stale_recovery",
-                            "health_status": runtime.get("health") or "unknown",
-                            "container_status": runtime.get("status") or "unknown",
-                        },
-                    },
-                )
-                if service.status not in (SERVICE_STATUS_CHOICES.STOPPED, SERVICE_STATUS_CHOICES.FAILED):
-                    StateManager.transition_service(
-                        locked.service_id, SERVICE_STATUS_CHOICES.FAILED,
-                        update_fields={"deploy_started": None, "task_id": None},
-                    )
-                logger.error("Marked stale deploy %s failed without inferring success from an unrelated container.", locked.pk)
+        except DeploymentLockError:
+            logger.debug(
+                "Skipping stale Docker recovery; service still has an active worker lock service=%s",
+                deploy.service_id,
+            )
         except Exception:
             logger.exception("Stale deployment recovery failed for deploy=%s", deploy.pk)
 
