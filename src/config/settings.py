@@ -26,6 +26,14 @@ def env_bool(name, default=False):
 # SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY=os.environ.get("SECRET_KEY")
 
+# ServiceSecret ciphertext is persisted in the database and must remain
+# decryptable by every web/Celery worker across restarts and upgrades.
+# Keep the legacy SECRET_KEY fallback so existing installations retain the
+# exact key derivation they used before this setting existed.
+SERVICE_SECRET_ENCRYPTION_KEY = (
+    os.environ.get("SERVICE_SECRET_ENCRYPTION_KEY", "").strip() or SECRET_KEY
+)
+
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env_bool("DEBUG",False)
 # Allow DEBUG to be boolean-like strings; default False
