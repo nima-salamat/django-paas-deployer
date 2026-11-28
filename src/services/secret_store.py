@@ -14,7 +14,7 @@ from cryptography.fernet import Fernet
 
 
 def _fernet() -> Fernet:
-    seed = str(getattr(settings, "SERVICE_SECRET_ENCRYPTION_KEY", "") or settings.SECRET_KEY).encode("utf-8")
+    seed = str(settings.SERVICE_SECRET_ENCRYPTION_KEY).encode("utf-8")
     key = base64.urlsafe_b64encode(hashlib.sha256(seed).digest())
     return Fernet(key)
 
