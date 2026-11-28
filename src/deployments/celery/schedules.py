@@ -1901,6 +1901,12 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
                             summary["removed"],
                             service.pk,
                         )
+                    if summary.get("failed"):
+                        logger.warning(
+                            "Runtime reconciliation could not remove %s stale stopped task container(s) for service=%s.",
+                            summary["failed"],
+                            service.pk,
+                        )
                 except Exception:
                     # Runtime inspection/status repair must not fail because
                     # best-effort removal of historical task containers failed.
@@ -1923,6 +1929,12 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
             except Exception as exc:
                 logger.warning("Swarm runtime observation failed for service %s: %s", service.pk, exc)
                 return
+
+            # Cleanup must run even while the desired runtime is degraded or
+            # cannot be reconciled. Previously it ran only after convergence,
+            # so a permanently failing service never aged out its historical
+            # shutdown-task containers.
+            cleanup_stopped_task_containers()
 
             desired_state = str(getattr(service, "desired_state", "") or "").lower()
             if desired_state not in {"running", "stopped"}:
@@ -2106,8 +2118,6 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
                             expected_active_revision_id=desired.revision_id,
                             expected_desired_state="running",
                         )
-                if decision.action is ReconciliationAction.CONVERGED:
-                    cleanup_stopped_task_containers()
                 return
 
             context = ReconciliationExecutionContext(
@@ -2196,8 +2206,6 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
                         expected_active_revision_id=desired.revision_id,
                         expected_desired_state="running",
                     )
-            if result.success:
-                cleanup_stopped_task_containers()
 
 
 
