@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import stat
 import tempfile
@@ -28,38 +27,77 @@ _ASSIGNMENT_RE = re.compile(
 )
 
 
-def _unquoted_value_and_comment(value: str) -> tuple[str | None, str]:
-    """Split Compose's whitespace-prefixed inline comment from an unquoted value."""
-    match = re.search(r"\s+#", value)
+def _split_suffix_comment(value: str) -> tuple[str, str] | None:
+    """Split a trailing Compose inline comment, when separated by whitespace."""
+    match = re.search(r"\\s+#", value)
     if not match:
-        return value.strip(), ""
-    return value[: match.start()].strip(), value[match.start() :]
+        return value, ""
+    return value[: match.start()], value[match.start() :]
+
+
+def _quoted_token(raw: str, quote: str) -> tuple[str, str] | None:
+    """Extract one balanced quoted .env token plus a valid trailing comment."""
+    if not raw.startswith(quote):
+        return None
+
+    escaped = False
+    closing = -1
+    for index in range(1, len(raw)):
+        char = raw[index]
+        if quote == '"' and escaped:
+            escaped = False
+            continue
+        if quote == '"' and char == "\\\\":
+            escaped = True
+            continue
+        if quote == "'" and char == "\\\\" and index + 1 < len(raw) and raw[index + 1] == "'":
+            # Compose's single-quote escape is \\'.
+            continue
+        if char == quote:
+            closing = index
+            break
+
+    if closing < 0:
+        return None
+
+    suffix = raw[closing + 1 :]
+    if suffix.strip() and not re.match(r"^\\s+#", suffix):
+        return None
+    return raw[: closing + 1], suffix
 
 
 def _literal_value(raw_value: str) -> tuple[str | None, str]:
-    """Return the semantic value and any preserved inline comment."""
+    """Return the semantic value and a preserved inline comment.
+
+    Existing single-quoted values are already literal and must not be rewritten.
+    Double-quoted values are decoded first, then rewritten with single quotes
+    only when their secret value contains a dollar sign.
+    """
     value = raw_value.strip()
-    if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+
+    if value.startswith("'"):
+        token = _quoted_token(value, "'")
+        if token is None:
+            return None, ""
+        # A valid single-quoted Compose value is already protected from
+        # interpolation. Leave it byte-for-byte unchanged.
         return None, ""
 
-    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
-        try:
-            decoded = json.loads(value)
-        except (TypeError, ValueError):
-            # Do not rewrite an unusual quoted value unless it can be decoded
-            # without changing its meaning.
+    if value.startswith('"'):
+        token = _quoted_token(value, '"')
+        if token is None:
             return None, ""
-        return (decoded if isinstance(decoded, str) else None), ""
+        quoted, comment = token
+        try:
+            decoded = json.loads(quoted)
+        except (TypeError, ValueError):
+            return None, ""
+        return (decoded if isinstance(decoded, str) else None), comment
 
-    return _unquoted_value_and_comment(value)
-
-
-def _single_quote(value: str) -> str | None:
-    """Encode a single-line value using Compose's literal single-quote syntax."""
-    if "\n" in value or "\r" in value:
-        return None
-    return "'" + value.replace("'", "\\'") + "'"
-
+    split = _split_suffix_comment(value)
+    if split is None:
+        return value, ""
+    return split
 
 def normalize_text(text: str) -> tuple[str, list[str]]:
     output: list[str] = []
