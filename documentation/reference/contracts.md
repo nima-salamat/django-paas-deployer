@@ -1319,6 +1319,7 @@ Source code is authoritative. App-level API/model references explain behavior; t
 | `services` | `src/services/models.py` | `Service` | `read_only` | `BooleanField` | [field reference](../apps/services/field-reference.md#service) |
 | `services` | `src/services/models.py` | `Service` | `runtime_config` | `JSONField` | [field reference](../apps/services/field-reference.md#service) |
 | `services` | `src/services/models.py` | `Service` | `selected_deploy_at` | `DateTimeField` | [field reference](../apps/services/field-reference.md#service) |
+| `services` | `src/services/models.py` | `Service` | `candidate_deploy` | `ForeignKey` | [field reference](../apps/services/field-reference.md#service) |
 | `services` | `src/services/models.py` | `Service` | `selected_deploy` | `OneToOneField` | [field reference](../apps/services/field-reference.md#service) |
 | `services` | `src/services/models.py` | `Service` | `source_config` | `JSONField` | [field reference](../apps/services/field-reference.md#service) |
 | `services` | `src/services/models.py` | `Service` | `source_kind` | `CharField` | [field reference](../apps/services/field-reference.md#service) |

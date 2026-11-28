@@ -19,8 +19,8 @@ Deploy APIs use SessionJWTAuthentication for normal customer operations and appl
 | GET | /<uuid>/logs/export/ | Exports deployment events for an authorized Deploy. |
 | GET | /<uuid>/download/ | Downloads deploy ZIP only for an authorized owner/staff user. |
 | GET | /name_is_available/ | Checks deployment-name availability within the relevant Service scope. |
-| POST | /set_deploy/ | Updates the Service compatibility selected_deploy projection through a locked Service operation. |
-| POST | /unset_deploy/ | Clears the compatibility selected_deploy projection. |
+| POST | /set_deploy/ | Persists Service.candidate_deploy under the Service lock. Selection does not queue Celery work, change lifecycle state, or activate a revision. |
+| POST | /unset_deploy/ | Clears only the matching Service.candidate_deploy; active_revision and selected_deploy remain unchanged. |
 | POST | /generate_db_credentials/ | Generates database credential config for authorized Service/Deploy context. |
 | POST | /inspect_zip/ | Inspects an uploaded deployment archive without treating inspection as a deployment execution. |
 | GET/POST | /config_contract/ | Returns the deployment configuration contract used by the current frontend/legacy boundary. |

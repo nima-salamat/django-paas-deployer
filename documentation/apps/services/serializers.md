@@ -4,10 +4,10 @@
 Model: PrivateNetwork. ModelSerializer uses all model fields; id, created_at, updated_at and connected_services are read-only. connected_services is derived from current Service relations. Owner/queryset scope remains the authorization boundary.
 
 ## ServiceSerializer
-Model: Service. ModelSerializer uses all model fields. service_name, service_host and storage are derived fields. validate() rejects incompatible plan changes during protected lifecycle states; model/domain validation remains authoritative after serializer validation. Accepted desired configuration must later become a ServiceRevision before execution.
+Model: Service. ModelSerializer uses all model fields. service_name, service_host and storage are derived fields. candidate_deploy is read-only in generic Service APIs and is changed only through the authorized deployment-selection endpoint. validate() rejects incompatible plan changes during protected lifecycle states; model/domain validation remains authoritative after serializer validation. Accepted desired configuration must later become a ServiceRevision before execution.
 
 ## GetServiceSerializer
-Model: Service. Read projection using all model fields plus derived service_name, service_host, user_username, user_info and storage. It never grants object access; ViewSet/queryset resolution does.
+Model: Service. Read projection using all model fields plus derived service_name, service_host, user_username, user_info and storage. It exposes candidate_deploy separately from selected_deploy/active_revision. It never grants object access; ViewSet/queryset resolution does.
 
 ## VolumeSerializer
 Model: Volume. ModelSerializer uses all model fields. Derived fields are service_name, service_status, is_unused, attached_services and attached_services_count. validate_size_mb enforces positive size; validate() enforces Service ownership/quota. create/update use Volume domain operations so service attachment/release cannot bypass lifecycle invariants. The shared serializer declares `service` as structurally optional/nullable, but tenant `VolumeViewSet.create` adds a stronger API rule and rejects missing/null service; the tenant API requires a pre-existing Service id to enforce plan quota.
