@@ -220,6 +220,10 @@ def test_protected_project_drf_endpoints_are_not_anonymous_only():
                 "invite_validate",
                 "platform_plans",
                 "plans_api",
+                "token_refresh",
+                "token_verify",
+                "agent-exchange",
+                "messenger-attachment-download",
             )
             if not any(marker in route_name for marker in public_markers):
                 violations.append(

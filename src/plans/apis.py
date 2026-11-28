@@ -71,6 +71,7 @@ class PlanAdminViewSet(ViewSet):
     Superuser bypasses all checks.
     """
     authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
     pagination_class = PlanAdminPagination
 
     def get_permissions(self):

@@ -11,7 +11,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from auth_users.authentication import SessionJWTAuthentication as JWTAuthentication
@@ -42,7 +42,8 @@ class AttachmentDownloadAPIView(APIView):
     still has an old header from a previous SPA session / service worker).
     """
     authentication_classes = []  # fully manual — see _authenticate()
-    permission_classes = []
+    # _authenticate() requires a valid access token/session; get() checks membership.
+    permission_classes = [AllowAny]
 
     def _authenticate(self, request):
         from auth_users.authentication import resolve_user_from_access_token

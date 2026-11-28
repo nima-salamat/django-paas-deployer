@@ -200,7 +200,7 @@ class DeploySerializer(serializers.ModelSerializer):
             "status_message", "error_message", "rollback_status",
             "health_status", "container_status", "image_status",
             "volume_status", "network_status",
-            "recent_logs", "is_candidate", "created_at", "updated_at", "updated_file_at", "created_by", "revision",
+            "recent_logs", "is_candidate", "created_at", "updated_at", "created_by", "revision",
         ]
 
     def get_is_candidate(self, obj):

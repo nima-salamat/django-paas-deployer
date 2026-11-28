@@ -131,6 +131,8 @@ Source code is authoritative. App-level API/model references explain behavior; t
 | `app_catalog` | `src/app_catalog/urls.py` | explicit | `apps/` | [app API docs](../apps/app_catalog/api-reference.md) |
 | `app_catalog` | `src/app_catalog/urls.py` | explicit | `installations/<uuid:pk>/` | [app API docs](../apps/app_catalog/api-reference.md) |
 | `app_catalog` | `src/app_catalog/urls.py` | explicit | `installations/<uuid:pk>/cancel/` | [app API docs](../apps/app_catalog/api-reference.md) |
+| `app_catalog` | `src/app_catalog/urls.py` | explicit | `installations/<uuid:pk>/start/` | [app API docs](../apps/app_catalog/api-reference.md) |
+| `app_catalog` | `src/app_catalog/urls.py` | explicit | `installations/<uuid:pk>/stop/` | [app API docs](../apps/app_catalog/api-reference.md) |
 | `app_catalog` | `src/app_catalog/urls.py` | explicit | `installations/` | [app API docs](../apps/app_catalog/api-reference.md) |
 | `auth_users` | `src/auth_users/urls.py` | explicit | `api/admin/auth-codes/<int:pk>/` | [app API docs](../apps/auth_users/api-reference.md) |
 | `auth_users` | `src/auth_users/urls.py` | explicit | `api/admin/auth-codes/` | [app API docs](../apps/auth_users/api-reference.md) |
@@ -611,6 +613,8 @@ Source code is authoritative. App-level API/model references explain behavior; t
 | `app_catalog` | `src/app_catalog/models.py` | `ApplicationInstance` | `error_message` | `TextField` | [field reference](../apps/app_catalog/field-reference.md#applicationinstance) |
 | `app_catalog` | `src/app_catalog/models.py` | `ApplicationInstance` | `execution_deadline` | `DateTimeField` | [field reference](../apps/app_catalog/field-reference.md#applicationinstance) |
 | `app_catalog` | `src/app_catalog/models.py` | `ApplicationInstance` | `execution_task_id` | `CharField` | [field reference](../apps/app_catalog/field-reference.md#applicationinstance) |
+| `app_catalog` | `src/app_catalog/models.py` | `ApplicationInstance` | `runtime_operation` | `CharField` | [field reference](../apps/app_catalog/field-reference.md#applicationinstance) |
+| `app_catalog` | `src/app_catalog/models.py` | `ApplicationInstance` | `runtime_operation_generation` | `PositiveIntegerField` | [field reference](../apps/app_catalog/field-reference.md#applicationinstance) |
 | `app_catalog` | `src/app_catalog/models.py` | `ApplicationInstance` | `id` | `UUIDField` | [field reference](../apps/app_catalog/field-reference.md#applicationinstance) |
 | `app_catalog` | `src/app_catalog/models.py` | `ApplicationInstance` | `name` | `CharField` | [field reference](../apps/app_catalog/field-reference.md#applicationinstance) |
 | `app_catalog` | `src/app_catalog/models.py` | `ApplicationInstance` | `network` | `OneToOneField` | [field reference](../apps/app_catalog/field-reference.md#applicationinstance) |

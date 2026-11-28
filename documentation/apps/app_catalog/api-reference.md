@@ -35,7 +35,9 @@ sequenceDiagram
 | GET | `/installations/` | none | none | — | Reads caller-owned ApplicationInstances. |
 | POST | `/installations/` | none | `catalog_id`, `variant`, `name`, `plan_id`, `config` | install contract requires all of these; sensitive values use declared secret slots | Creates ApplicationInstance and queues coordinator. |
 | GET | `/installations/{id}/` | `id` UUID required | none | path required | None. Returns safe config and child summaries. |
-| POST | `/installations/{id}/cancel/` | `id` UUID required | none | path required | Records durable cancellation intent and converges child work. |
+| POST | `/installations/{id}/start/` | `id` UUID required | none | path required | Starts child services in dependency order; persists a new runtime-operation generation and queues the coordinator. |
+| POST | `/installations/{id}/stop/` | `id` UUID required | none | path required | Stops child services in reverse dependency order; persists a new runtime-operation generation and queues the coordinator. |
+| POST | `/installations/{id}/cancel/` | `id` UUID required | none | path required | Records durable installation cancellation intent and converges child work. |
 | DELETE | `/installations/{id}/` | `id` UUID required | none | path required | Durable deletion intent; may return 202 while cleanup converges. |
 
 ## Resolve parameters

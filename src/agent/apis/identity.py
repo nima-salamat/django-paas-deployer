@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from django.http import HttpResponse, JsonResponse
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from .base import AgentPublicAPIView, AgentSecuredAPIView
 from ..application import create_enrollment, issue_access_credential
@@ -24,6 +25,8 @@ class AgentRootView(AgentSecuredAPIView):
         })
 
 class AgentExchangeView(AgentPublicAPIView):
+    # The one-time enrollment token is validated in exchange_enrollment().
+    permission_classes = [AllowAny]
     agent_contract_path = "/agent/v1/auth/exchange"
     audit_action = "credential.exchange"
     def post(self, request):

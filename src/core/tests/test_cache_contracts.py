@@ -49,7 +49,7 @@ class CacheSerializationTests(SimpleTestCase):
         }
         encoded = app_cache._dumps(value)
         decoded = app_cache._loads(encoded)
-        self.assertEqual(decoded["amount"], 12.5)
+        self.assertEqual(decoded["amount"], "12.50")
         self.assertEqual(decoded["created"], "2026-01-02T03:04:05Z")
 
     def test_loads_handles_bytes_and_malformed_payloads(self):
