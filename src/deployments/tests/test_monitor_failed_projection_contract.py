@@ -52,7 +52,7 @@ def test_monitor_cleans_old_stopped_tasks_even_before_reconciliation_converges()
         "def _reconcile_service_runtime_swarm(", 1
     )[1].split("def _reconcile_base_runtime_builds(", 1)[0]
 
-    cleanup_call = reconciliation.index("cleanup_stopped_task_containers()")
+    cleanup_call = reconciliation.rindex("cleanup_stopped_task_containers()")
     desired_state_resolution = reconciliation.index(
         'desired_state = str(getattr(service, "desired_state", "") or "").lower()'
     )
