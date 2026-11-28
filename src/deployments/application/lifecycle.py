@@ -442,6 +442,9 @@ class DeploymentLifecycleExecutor:
                 message=error.user_message,
                 details={
                     **error.details,
+                    "technical_message": str(
+                        error.technical_message or error.message or error
+                    ),
                     "error_code": error.code,
                     "recoverable": error.recoverable,
                     "rollback_performed": rollback_performed,
