@@ -1312,6 +1312,19 @@ def _recover_stale_running_deploys_swarm(policies) -> None:
                             docker_service = runtime.client.services.get(service_name)
                             labels = ((docker_service.attrs or {}).get("Spec") or {}).get("Labels") or {}
                             if str(labels.get("passdeployer.deployment") or "") != str(deploy.pk):
+                                logger.warning(
+                                    "Stale deploy=%s no longer owns Swarm service=%s; finalizing the attempt without mutating the newer service.",
+                                    deploy.pk,
+                                    service_name,
+                                )
+                                _recover_stale_swarm_worker_without_ready_runtime(
+                                    deploy,
+                                    runtime,
+                                    reason=(
+                                        "The Swarm service is running under a different deployment identity; "
+                                        "the stale attempt can no longer own or activate it."
+                                    ),
+                                )
                                 continue
                             with transaction.atomic():
                                 locked = Deploy.objects.select_for_update().select_related("service").filter(pk=deploy.pk).first()
