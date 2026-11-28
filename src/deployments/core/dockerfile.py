@@ -3382,6 +3382,97 @@ def _ensure_port_placeholder(dockerfile: str, port: int | None) -> str:
     return dockerfile.replace("{port}", str(port))
 
 
+def _resolve_docker_registry_mirror() -> str:
+    """Resolve the operator-configured Docker registry mirror, if any."""
+    candidate = ""
+    try:
+        from core import settings_service as settings_service_module
+
+        candidate = str(settings_service_module.mirror_docker() or "").strip()
+    except Exception:
+        candidate = ""
+
+    if not candidate:
+        candidate = str(MIRROR_DOCKER or "").strip()
+
+    candidate = re.sub(r"^https?://", "", candidate, flags=re.IGNORECASE).rstrip("/")
+    if candidate.lower() in {
+        "",
+        "docker.io",
+        "index.docker.io",
+        "registry-1.docker.io",
+    }:
+        return ""
+
+    # The setting is a registry host (optionally with a port), not an image
+    # reference or arbitrary URL. Reject malformed values rather than emit an
+    # invalid FROM instruction or silently change build semantics.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?", candidate):
+        return ""
+    return candidate
+
+
+def _rewrite_dockerhub_from_references(
+    dockerfile: str,
+    mirror: str,
+) -> tuple[str, list[str]]:
+    """Route unqualified Docker Hub FROM references through an operator mirror.
+
+    Explicit registries (for example ghcr.io, a private host, or a host with a
+    port), scratch stages, and variable-based FROM references are preserved.
+    """
+    mirror = str(mirror or "").strip().rstrip("/")
+    if not mirror or not dockerfile:
+        return dockerfile, []
+
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?", mirror):
+        return dockerfile, []
+
+    from_line = re.compile(
+        r"^(?P<prefix>\s*FROM\s+(?:--platform=\S+\s+)?)"
+        r"(?P<image>\S+)(?P<suffix>[ \t]*(?:AS[ \t]+\S+)?[ \t]*(?:#.*)?)$",
+        flags=re.IGNORECASE,
+    )
+    rewritten: list[str] = []
+    output: list[str] = []
+
+    for line in dockerfile.splitlines(keepends=True):
+        ending = ""
+        body = line
+        if body.endswith("\r\n"):
+            body, ending = body[:-2], "\r\n"
+        elif body.endswith("\n"):
+            body, ending = body[:-1], "\n"
+
+        match = from_line.match(body)
+        if not match:
+            output.append(line)
+            continue
+
+        image = match.group("image")
+        if image.lower() == "scratch" or image.startswith("$"):
+            output.append(line)
+            continue
+
+        first_component = image.split("/", 1)[0]
+        # Docker interprets a first path component containing a dot or colon
+        # (or localhost) as an explicit registry. Never rewrite those refs.
+        if (
+            "." in first_component
+            or ":" in first_component
+            or first_component.lower() == "localhost"
+        ):
+            output.append(line)
+            continue
+
+        rewritten.append(image)
+        output.append(
+            f"{match.group('prefix')}{mirror}/{image}{match.group('suffix')}{ending}"
+        )
+
+    return "".join(output), rewritten
+
+
 class DockerfileGenerator:
     def render(
         self,
@@ -3433,6 +3524,28 @@ class DockerfileGenerator:
         rendered = _ensure_port_placeholder(rendered, port)
         rendered = _normalize_dockerfile_healthcheck_syntax(rendered)
         rendered = _apply_resolved_base_images(rendered, config)
+
+        runtime_options = (
+            dict(getattr(config, "runtime_options", None) or {})
+            if config is not None
+            else {}
+        )
+        if runtime_options.get("catalog_managed"):
+            registry_mirror = _resolve_docker_registry_mirror()
+            rendered, mirrored_from_images = _rewrite_dockerhub_from_references(
+                rendered,
+                registry_mirror,
+            )
+            if mirrored_from_images and logger is not None:
+                logger.info(
+                    "dockerfile_generation",
+                    "Catalog Docker Hub base images routed through the configured registry mirror.",
+                    progress=15,
+                    details={
+                        "registry_mirror": registry_mirror,
+                        "rewritten_base_images": mirrored_from_images,
+                    },
+                )
         unresolved = re.findall(r"__[^\s]+__", rendered)
         if unresolved:
             raise DeploymentValidationError(
