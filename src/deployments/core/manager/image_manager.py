@@ -322,6 +322,129 @@ def _registry_hosts_for_image_references(references: list[str]) -> list[str]:
     return hosts
 
 
+
+def _compact_build_log_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
+    """Keep a bounded, credential-safe summary of one Docker build stream item."""
+    result: dict[str, Any] = {}
+    for key in ("stream", "status", "id", "error"):
+        value = chunk.get(key)
+        if value is None:
+            continue
+        text_value = str(value)
+        result[key] = text_value[:2000]
+    progress = chunk.get("progress")
+    if progress is not None:
+        result["progress"] = str(progress)[:500]
+    progress_detail = chunk.get("progressDetail")
+    if isinstance(progress_detail, dict):
+        result["progressDetail"] = {
+            key: progress_detail[key]
+            for key in ("current", "total")
+            if key in progress_detail
+        }
+    detail = chunk.get("errorDetail")
+    if isinstance(detail, dict):
+        result["errorDetail"] = {
+            key: str(detail[key])[:2000]
+            for key in ("code", "message", "detail")
+            if detail.get(key) is not None
+        }
+    elif detail is not None:
+        result["errorDetail"] = str(detail)[:2000]
+    aux = chunk.get("aux")
+    if isinstance(aux, dict):
+        image_id = aux.get("ID") or aux.get("Id")
+        if image_id:
+            result["aux"] = {"ID": str(image_id)[:256]}
+    return result
+
+
+def _build_stream_error_metadata(build_log: list[dict[str, Any]]) -> dict[str, Any]:
+    """Extract registry code/details and conservative retry guidance from a build error."""
+    error_chunk = next(
+        (
+            item for item in reversed(build_log)
+            if isinstance(item, dict) and ("error" in item or "errorDetail" in item)
+        ),
+        {},
+    )
+    detail = error_chunk.get("errorDetail")
+    detail = detail if isinstance(detail, dict) else {}
+    message = str(
+        error_chunk.get("error")
+        or detail.get("message")
+        or detail.get("detail")
+        or ""
+    ).strip()
+    detail_message = str(detail.get("message") or "").strip()
+    combined = " ".join(part for part in (message, detail_message) if part).lower()
+
+    registry_match = re.search(
+        r"error\\s+from\\s+registry\\s*:\\s*([a-z0-9_.-]+)",
+        combined,
+        flags=re.IGNORECASE,
+    )
+    registry_code = str(
+        detail.get("code")
+        or (registry_match.group(1) if registry_match else "")
+    ).strip()
+    normalized_code = registry_code.upper()
+
+    is_registry_error = bool(
+        registry_code
+        or "registry" in combined
+        or "manifest unknown" in combined
+        or "blob unknown" in combined
+        or "toomanyrequests" in combined
+    )
+    transient_registry_codes = {
+        "UNKNOWN",
+        "UNAVAILABLE",
+        "TOOMANYREQUESTS",
+        "RATE_LIMIT_EXCEEDED",
+        "REGISTRY_UNAVAILABLE",
+    }
+    transient_markers = (
+        "temporarily unavailable",
+        "connection reset",
+        "connection refused",
+        "i/o timeout",
+        "unexpected eof",
+        "context deadline exceeded",
+        "service unavailable",
+    )
+    retryable = bool(
+        is_registry_error
+        and (
+            normalized_code in transient_registry_codes
+            or any(marker in combined for marker in transient_markers)
+        )
+    )
+
+    result: dict[str, Any] = {
+        "build_log": build_log[-20:],
+        "build_error_message": message[:4000],
+    }
+    if is_registry_error:
+        result["registry_error"] = True
+    if registry_code:
+        result["registry_error_code"] = registry_code[:128]
+    if detail_message:
+        result["registry_error_message"] = detail_message[:4000]
+    if detail.get("detail") is not None:
+        result["registry_error_detail"] = str(detail.get("detail"))[:4000]
+    if retryable:
+        result["registry_error_retryable"] = True
+        result["registry_error_retry_reason"] = (
+            "transient_registry_unknown"
+            if normalized_code == "UNKNOWN"
+            else "transient_registry_failure"
+        )
+    return result
+
+
+
+
 # ---------------------------------------------------------------------------
 # Image manager
 # ---------------------------------------------------------------------------
@@ -586,6 +709,7 @@ class Image(Client):
         import threading
 
         image_id: Optional[str] = None
+        build_log: list[dict[str, Any]] = []
         cancelled = threading.Event()
         timed_out = threading.Event()
         stale_owner = threading.Event()
@@ -656,6 +780,10 @@ class Image(Client):
 
         try:
             for chunk in self._iter_build_stream(response):
+                if isinstance(chunk, dict):
+                    build_log.append(_compact_build_log_chunk(chunk))
+                    if len(build_log) > 20:
+                        del build_log[:-20]
                 if stream_started_callback is not None:
                     try:
                         stream_started_callback()
@@ -708,9 +836,22 @@ class Image(Client):
                     progress = chunk.get("progress")
                     logger.info("%s %s" % (status, progress) if progress else "%s" % status)
                 elif "error" in chunk or "errorDetail" in chunk:
-                    err = chunk.get("error") or ((chunk.get("errorDetail") or {}).get("message"))
-                    logger.error(err)
-                    raise BuildError(str(err), build_log=[chunk])
+                    error_detail = chunk.get("errorDetail")
+                    error_detail = error_detail if isinstance(error_detail, dict) else {}
+                    err = (
+                        chunk.get("error")
+                        or error_detail.get("message")
+                        or error_detail.get("detail")
+                        or "Docker image build failed without an error message."
+                    )
+                    error_metadata = _build_stream_error_metadata(build_log)
+                    logger.error(
+                        "Docker build stream failed: %s (registry_code=%s retryable=%s)",
+                        str(err)[:2000],
+                        error_metadata.get("registry_error_code") or "n/a",
+                        error_metadata.get("registry_error_retryable", False),
+                    )
+                    raise BuildError(str(err), build_log=list(build_log))
                 else:
                     logger.debug("Build chunk: %s", chunk)
 
@@ -782,6 +923,11 @@ class Image(Client):
                 "image": target_ref,
                 "base_image_refs": list(base_image_refs),
                 "base_image_registries": list(base_image_registries),
+                "cache_sources": list(self.cache_sources),
+                "build_arg_names": sorted(
+                    str(key) for key in (self.build_options or {}).get("build_args", {})
+                    if isinstance(key, str) and key
+                ),
                 "build_scope": self.build_scope,
                 "resource_policy_source": self.build_resource_policy_source,
                 "resource_policy_complete": all(
@@ -1215,13 +1361,44 @@ class Image(Client):
         except BuildError as exc:
             docker_api_reached = True
             technical_message = str(exc).strip() or "Docker image build failed."
+            build_log = [
+                _compact_build_log_chunk(item)
+                for item in (getattr(exc, "build_log", None) or [])
+                if isinstance(item, dict)
+            ][-20:]
+            stream_error = _build_stream_error_metadata(build_log)
             details = _build_diagnostics({
                 "error": technical_message,
                 "technical_message": technical_message,
                 "error_type": type(exc).__name__,
+                **stream_error,
             })
-            if getattr(exc, "build_log", None):
-                details["build_log"] = exc.build_log[-20:]
+            retryable_registry_failure = bool(
+                stream_error.get("registry_error_retryable")
+            )
+            if retryable_registry_failure:
+                registry_code = str(
+                    stream_error.get("registry_error_code") or "UNKNOWN"
+                )
+                raise ImageBuildError(
+                    "The container registry returned a transient error while Docker was resolving or fetching a base image.",
+                    stage="image_build",
+                    recoverable=True,
+                    code="TRANSIENT_REGISTRY_BUILD_ERROR",
+                    category="registry_transient_error",
+                    technical_message=technical_message,
+                    user_message=(
+                        "The container registry returned a temporary or unspecified error "
+                        "while Docker was fetching an image. PassDeployer will retry this "
+                        "deployment a limited number of times; persistent failures require "
+                        "checking the source registry and Docker daemon logs."
+                    ),
+                    details={
+                        **details,
+                        "reason_code": stream_error.get("registry_error_retry_reason"),
+                        "registry_error_code": registry_code,
+                    },
+                ) from exc
             raise ImageBuildError(
                 "Docker image build failed.",
                 technical_message=technical_message,
