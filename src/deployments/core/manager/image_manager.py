@@ -293,7 +293,6 @@ def _dockerfile_external_image_references(dockerfile_text: str | None) -> list[s
         source = copy_source.group("source")
         if source in known_stages:
             continue
-        first_component = source.split("/", 1)[0]
         # A non-numeric value not matching a preceding stage alias is resolved
         # by Docker as an external image, including shorthand names such as alpine.
         if not source.isdigit():
