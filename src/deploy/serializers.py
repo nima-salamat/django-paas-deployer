@@ -182,12 +182,13 @@ class DeploySerializer(serializers.ModelSerializer):
     config = MaskedDBConfigField()
 
     recent_logs = serializers.SerializerMethodField()
+    is_candidate = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Deploy
         fields = [
             "id", "name", "service", "created_by", "version", "zip_file",
-            "revision", "config",
+            "revision", "is_candidate", "config",
             "started_at", "completed_at", "status", "stage", "progress",
             "status_message", "error_message", "rollback_status",
             "health_status", "container_status", "image_status",
@@ -199,8 +200,13 @@ class DeploySerializer(serializers.ModelSerializer):
             "status_message", "error_message", "rollback_status",
             "health_status", "container_status", "image_status",
             "volume_status", "network_status",
-            "recent_logs", "created_at", "updated_at", "updated_file_at", "created_by", "revision",
+            "recent_logs", "is_candidate", "created_at", "updated_at", "updated_file_at", "created_by", "revision",
         ]
+
+    def get_is_candidate(self, obj):
+        """Whether this Deployment is the Service's persisted UI candidate."""
+        service = getattr(obj, "service", None)
+        return bool(service is not None and str(service.candidate_deploy_id or "") == str(obj.pk))
 
     def get_recent_logs(self, obj):
         from django.conf import settings
