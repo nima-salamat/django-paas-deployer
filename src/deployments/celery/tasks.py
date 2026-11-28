@@ -198,6 +198,33 @@ def force_cancel_deploy_cleanup(self, service_id: str, deploy_id: int, lifecycle
 
 def _finalize_owned_deployment_failure(deploy_id, task_id: str, error: DeploymentError) -> bool:
     """Commit a final failure only while this task still owns the Service."""
+    diagnostic_keys = (
+        "registry_error",
+        "registry_error_code",
+        "registry_error_message",
+        "registry_error_detail",
+        "registry_error_retryable",
+        "registry_error_retry_reason",
+        "build_error_message",
+        "build_log",
+        "base_image_refs",
+        "base_image_registries",
+        "cache_sources",
+        "build_arg_names",
+        "build_scope",
+        "build_request_tag",
+        "docker_explanation",
+        "docker_response",
+        "docker_runtime",
+        "docker_api_reached",
+        "reason_code",
+        "http_status",
+    )
+    diagnostics = {
+        key: error.details[key]
+        for key in diagnostic_keys
+        if key in (error.details or {})
+    }
     with transaction.atomic():
         deploy_item = (
             Deploy.objects.select_for_update()
@@ -247,7 +274,11 @@ def _finalize_owned_deployment_failure(deploy_id, task_id: str, error: Deploymen
                         "error_code": str(getattr(error, "code", "DEPLOYMENT_FAILED")),
                         "error_category": str(getattr(error, "category", "deployment_error")),
                         "recoverable": bool(getattr(error, "recoverable", False)),
+                        "technical_message": str(
+                            getattr(error, "technical_message", None) or error
+                        )[:4000],
                         "controlled_by": "celery_retry_policy",
+                        **diagnostics,
                     },
                 },
             )
