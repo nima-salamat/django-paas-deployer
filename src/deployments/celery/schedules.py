@@ -1468,7 +1468,7 @@ def _is_database_service(service: Service, deploy: Deploy | None = None) -> bool
 
 
 def _queue_desired_state_deployment(service: Service, deploy: Deploy) -> None:
-    """Re-dispatch a stopped database through its specialized worker."""
+    """Re-dispatch an unavailable service through its platform-specific worker."""
     from deployments.celery.tasks import deploy as app_deploy, run_db_deploy
     from deployments.core.db_deployer import DB_PLATFORMS
 
