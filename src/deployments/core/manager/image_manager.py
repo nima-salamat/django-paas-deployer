@@ -1139,11 +1139,17 @@ class Image(Client):
                     )
         except BuildError as exc:
             docker_api_reached = True
-            details = _build_diagnostics({"error": str(exc), "error_type": type(exc).__name__})
+            technical_message = str(exc).strip() or "Docker image build failed."
+            details = _build_diagnostics({
+                "error": technical_message,
+                "technical_message": technical_message,
+                "error_type": type(exc).__name__,
+            })
             if getattr(exc, "build_log", None):
                 details["build_log"] = exc.build_log[-20:]
             raise ImageBuildError(
                 "Docker image build failed.",
+                technical_message=technical_message,
                 details=details,
             ) from exc
         except ImageBuildError as exc:
