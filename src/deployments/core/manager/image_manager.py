@@ -257,6 +257,77 @@ def _make_image_ref(name: str, tag: Any) -> str:
     return canonical_image_ref(name, tag)
 
 
+def _dockerfile_external_image_references(dockerfile_text: str | None) -> list[str]:
+    """Return external image references used by FROM/COPY --from instructions.
+
+    Dockerfile stage aliases are excluded. References are taken from the final
+    rendered Dockerfile so mirror rewrites are visible in build diagnostics.
+    """
+    references: list[str] = []
+    known_stages: set[str] = set()
+
+    for raw_line in str(dockerfile_text or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+
+        from_match = re.match(
+            r"^FROM\\s+(?:--platform=\\S+\\s+)?(?P<image>\\S+)(?:\\s+AS\\s+(?P<stage>[A-Za-z0-9_.-]+))?",
+            line,
+            flags=re.IGNORECASE,
+        )
+        if from_match:
+            image_ref = from_match.group("image")
+            if image_ref.lower() != "scratch" and image_ref not in known_stages:
+                references.append(image_ref)
+            stage_name = from_match.group("stage")
+            if stage_name:
+                known_stages.add(stage_name)
+            continue
+
+        if not re.match(r"^COPY\\s+", line, flags=re.IGNORECASE):
+            continue
+        copy_source = re.search(r"--from(?:=|\\s+)(?P<source>[^\\s]+)", line, flags=re.IGNORECASE)
+        if not copy_source:
+            continue
+        source = copy_source.group("source").strip("'\\\"")
+        if source in known_stages:
+            continue
+        first_component = source.split("/", 1)[0]
+        is_registry_reference = (
+            "/" in source
+            or "." in first_component
+            or ":" in first_component
+            or first_component.lower() == "localhost"
+            or source.startswith("$")
+        )
+        if is_registry_reference:
+            references.append(source)
+
+    return list(dict.fromkeys(references))
+
+
+def _registry_hosts_for_image_references(references: list[str]) -> list[str]:
+    """Return registry authorities implied by Docker image reference syntax."""
+    hosts: list[str] = []
+    for image_ref in references:
+        if "$" in image_ref:
+            host = "<build-arg-dependent>"
+        else:
+            first_component = image_ref.split("/", 1)[0]
+            if "/" in image_ref and (
+                "." in first_component
+                or ":" in first_component
+                or first_component.lower() == "localhost"
+            ):
+                host = first_component
+            else:
+                host = "docker.io"
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
 # ---------------------------------------------------------------------------
 # Image manager
 # ---------------------------------------------------------------------------
@@ -708,11 +779,15 @@ class Image(Client):
         build_shm_size = max(1, int(build_policy.get("shm_size_mb", 64))) * 1024 * 1024
         target_ref = self.image_ref
         docker_api_reached: bool | None = False
+        base_image_refs = _dockerfile_external_image_references(self.dockerfile_text)
+        base_image_registries = _registry_hosts_for_image_references(base_image_refs)
 
         def _build_diagnostics(details: dict[str, Any]) -> dict[str, Any]:
             merged = dict(details)
             merged.update({
                 "image": target_ref,
+                "base_image_refs": list(base_image_refs),
+                "base_image_registries": list(base_image_registries),
                 "build_scope": self.build_scope,
                 "resource_policy_source": self.build_resource_policy_source,
                 "resource_policy_complete": all(
@@ -727,6 +802,12 @@ class Image(Client):
             "Building image repository=%r tag=%r cpu=%.2f ram=%d MB",
             self.name, self.tag, effective_cpu, effective_ram,
         )
+        if base_image_refs:
+            logger.info(
+                "Dockerfile external image references: %s (registries=%s)",
+                ", ".join(base_image_refs),
+                ", ".join(base_image_registries),
+            )
 
         try:
             self.client.ping()
