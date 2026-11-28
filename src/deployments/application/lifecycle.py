@@ -495,12 +495,21 @@ class DeploymentLifecycleExecutor:
                     details={"error_code": error.code, "recoverable": True},
                 )
             else:
+                failure_diagnostics = dict(error.details or {})
+                failure_diagnostics.setdefault(
+                    "technical_message",
+                    str(error.technical_message or error.message or error),
+                )
+                failure_diagnostics.update({
+                    "error_code": error.code,
+                    "recoverable": error.recoverable,
+                })
                 context.emit(
                     "deployment_failed",
                     error.user_message,
                     level="error",
                     progress=100,
-                    details={"error_code": error.code, "recoverable": error.recoverable},
+                    details=failure_diagnostics,
                 )
             return DeploymentLifecycleResult(
                 status=self.store.status,
