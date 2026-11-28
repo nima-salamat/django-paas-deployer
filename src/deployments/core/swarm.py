@@ -3808,79 +3808,75 @@ class SwarmRuntime:
             return []
         candidates: dict[str, Any] = {}
         try:
-            # Exact label filters discover legacy services without scanning
-            # unrelated Swarm services. Every result is owner-verified below.
-            for label_name in (
-                "passdeployer.service",
-                "service.id",
-                "io.passdeployer.service",
-            ):
-                services = self.client.services.list(
-                    filters={"label": f"{label_name}={expected}"}
+            # Prefer the deterministic identity derived from the live Service
+            # row. A Docker service-name filter discovers the web service and
+            # all process suffixes, including legacy services whose ownership
+            # labels exist only on ContainerSpec rather than service Spec.
+            from services.models import Service as ServiceModel
+
+            service_row = ServiceModel.objects.filter(pk=expected).first()
+            expected_name = (
+                service_row.get_docker_service_name()
+                if service_row is not None
+                else ""
+            )
+
+            if expected_name:
+                named_services = self.client.services.list(
+                    filters={"name": expected_name}
                 )
-                for service in services:
+                for service in named_services:
+                    candidate_name = str(getattr(service, "name", "") or "")
+                    if not (
+                        candidate_name == expected_name
+                        or candidate_name.startswith(expected_name + "-")
+                    ):
+                        continue
+                    labels = self._managed_service_labels(service)
+                    if not self.is_owned_service_labels(labels, expected):
+                        raise DeploymentError(
+                            "A Swarm service matches this Service's deterministic runtime name, "
+                            "but its PassDeployer ownership labels are missing or inconsistent.",
+                            stage="swarm_ownership",
+                            code="SWARM_RESOURCE_OWNERSHIP_UNKNOWN",
+                            user_message=(
+                                "The existing Swarm runtime cannot be safely removed because "
+                                "its ownership labels are missing or inconsistent."
+                            ),
+                            details={
+                                "service": candidate_name,
+                                "service_id": expected,
+                                "managed_by": labels.get("managed-by"),
+                                "runtime_service_id": (
+                                    labels.get("passdeployer.service")
+                                    or labels.get("service.id")
+                                    or labels.get("io.passdeployer.service")
+                                ),
+                                "ownership_verified": False,
+                            },
+                        )
                     identity = str(
-                        getattr(service, "id", "")
-                        or getattr(service, "name", "")
+                        getattr(service, "id", "") or candidate_name
                     )
                     if identity:
                         candidates[identity] = service
 
-            # Some older Swarm services stored ownership only on
-            # TaskTemplate.ContainerSpec.Labels. Docker's service label filter
-            # does not discover those rows, so fall back to the deterministic
-            # name derived from the live Service row when label discovery is
-            # empty. Names are used only to find candidates; ownership is still
-            # verified from exact PassDeployer labels before any mutation.
+            # A database row may outlive a runtime created under an older
+            # naming convention. Fall back to exact owner-label discovery only
+            # when the deterministic name found no current resources.
             if not candidates:
-                try:
-                    from services.models import Service as ServiceModel
-
-                    service_row = ServiceModel.objects.filter(pk=expected).first()
-                    expected_name = (
-                        service_row.get_docker_service_name()
-                        if service_row is not None
-                        else ""
+                for label_name in (
+                    "passdeployer.service",
+                    "service.id",
+                    "io.passdeployer.service",
+                ):
+                    services = self.client.services.list(
+                        filters={"label": f"{label_name}={expected}"}
                     )
-                except Exception:
-                    expected_name = ""
-
-                if expected_name:
-                    named_services = self.client.services.list(
-                        filters={"name": expected_name}
-                    )
-                    for service in named_services:
-                        candidate_name = str(getattr(service, "name", "") or "")
-                        if not (
-                            candidate_name == expected_name
-                            or candidate_name.startswith(expected_name + "-")
-                        ):
-                            continue
-                        labels = self._managed_service_labels(service)
-                        if not self.is_owned_service_labels(labels, expected):
-                            raise DeploymentError(
-                                "A Swarm service matches this Service's deterministic runtime name, "
-                                "but its PassDeployer ownership labels are missing or inconsistent.",
-                                stage="swarm_ownership",
-                                code="SWARM_RESOURCE_OWNERSHIP_UNKNOWN",
-                                user_message=(
-                                    "The existing Swarm runtime cannot be safely removed because "
-                                    "its ownership labels are missing or inconsistent."
-                                ),
-                                details={
-                                    "service": candidate_name,
-                                    "service_id": expected,
-                                    "managed_by": labels.get("managed-by"),
-                                    "runtime_service_id": (
-                                        labels.get("passdeployer.service")
-                                        or labels.get("service.id")
-                                        or labels.get("io.passdeployer.service")
-                                    ),
-                                    "ownership_verified": False,
-                                },
-                            )
+                    for service in services:
                         identity = str(
-                            getattr(service, "id", "") or candidate_name
+                            getattr(service, "id", "")
+                            or getattr(service, "name", "")
                         )
                         if identity:
                             candidates[identity] = service
@@ -3888,8 +3884,29 @@ class SwarmRuntime:
             names = []
             for service in candidates.values():
                 labels = self._managed_service_labels(service)
-                if self.is_owned_service_labels(labels, expected):
-                    names.append(str(service.name))
+                if not self.is_owned_service_labels(labels, expected):
+                    raise DeploymentError(
+                        f"Refusing to manage Swarm service {getattr(service, 'name', '')!r}: "
+                        "its ownership labels do not match this Service.",
+                        stage="swarm_ownership",
+                        code="SWARM_RESOURCE_OWNERSHIP_UNKNOWN",
+                        user_message=(
+                            "The existing Swarm runtime cannot be safely changed because "
+                            "its ownership cannot be verified."
+                        ),
+                        details={
+                            "service": str(getattr(service, "name", "") or ""),
+                            "service_id": expected,
+                            "managed_by": labels.get("managed-by"),
+                            "runtime_service_id": (
+                                labels.get("passdeployer.service")
+                                or labels.get("service.id")
+                                or labels.get("io.passdeployer.service")
+                            ),
+                            "ownership_verified": False,
+                        },
+                    )
+                names.append(str(service.name))
             return sorted(set(names))
         except docker.errors.DockerException as exc:
             raise DeploymentError(
