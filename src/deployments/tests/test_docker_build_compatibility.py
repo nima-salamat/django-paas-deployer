@@ -465,3 +465,34 @@ def test_catalog_dockerhub_from_rewrite_skips_empty_and_invalid_mirrors():
         dockerfile,
         "https://mirror.example/path",
     ) == (dockerfile, [])
+
+
+def test_build_stream_error_is_preserved_as_technical_diagnostic(monkeypatch):
+    message = (
+        "unexpected status from HEAD request to "
+        "https://registry-1.docker.io/v2/library/wordpress/manifests/test: "
+        "403 Forbidden"
+    )
+
+    class FakeApi:
+        def build(self, **kwargs):
+            return iter([{"error": message}])
+
+        def tag(self, *args, **kwargs):
+            return True
+
+    client = _FakeDockerClient(FakeApi())
+    _patch_image_client(monkeypatch, [client])
+    image = image_manager.Image(
+        "app/wordpress",
+        "test",
+        "FROM mirror.example/wordpress:test",
+        _empty_tar(),
+    )
+
+    with pytest.raises(image_manager.ImageBuildError) as exc_info:
+        image.create()
+
+    assert exc_info.value.technical_message == message
+    assert exc_info.value.details["technical_message"] == message
+    assert exc_info.value.details["build_log"][-1]["error"] == message
