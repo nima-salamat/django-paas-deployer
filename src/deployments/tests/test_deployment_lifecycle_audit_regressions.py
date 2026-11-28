@@ -712,6 +712,15 @@ def test_stale_worker_cleanup_is_fenced_by_current_generation_and_task_owner():
     docker_mutation = recovery.index("runtime.rollback_service(name)")
     assert cleanup_guard < resource_lookup < docker_mutation
 
+    # A stale Deploy may be finalized after ownership moves to a different
+    # task in the same generation, but it must not clear that task's Service
+    # projection or reset its task_id.
+    projection_gate = recovery.index("if not committed or not cleanup_allowed:")
+    service_projection = recovery.index(
+        'desired_state = str(service.desired_state or "stopped").lower()'
+    )
+    assert projection_gate < service_projection
+
 
 def test_direct_service_deletion_uses_lifecycle_lock_and_owned_cleanup():
     signals = (ROOT / "services/signals.py").read_text(encoding="utf-8")
