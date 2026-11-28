@@ -28,15 +28,49 @@ dotenv_value() {
             if (name == wanted) {
                 value = substr($0, index($0, "=") + 1)
                 sub(/\r$/, "", value)
-                # Match Compose .env quoting: single-quoted values are literal.
+                sub(/^[[:space:]]+/, "", value)
                 single_quote = sprintf("%c", 39)
-                if (length(value) >= 2 && substr(value, 1, 1) == single_quote && substr(value, length(value), 1) == single_quote) {
-                    value = substr(value, 2, length(value) - 2)
-                } else if (length(value) >= 2 && substr(value, 1, 1) == "\"" && substr(value, length(value), 1) == "\"") {
-                    value = substr(value, 2, length(value) - 2)
-                    gsub(/\\n/, "\n", value)
-                    gsub(/\\r/, "\r", value)
-                    gsub(/\\t/, "\t", value)
+                double_quote = sprintf("%c", 34)
+                first = substr(value, 1, 1)
+                if (first == single_quote) {
+                    parsed = ""
+                    closed = 0
+                    for (i = 2; i <= length(value); i++) {
+                        ch = substr(value, i, 1)
+                        if (ch == "\\" && substr(value, i + 1, 1) == single_quote) {
+                            parsed = parsed single_quote
+                            i++
+                            continue
+                        }
+                        if (ch == single_quote) { closed = 1; break }
+                        parsed = parsed ch
+                    }
+                    if (!closed) next
+                    value = parsed
+                } else if (first == double_quote) {
+                    parsed = ""
+                    escaped = 0
+                    closed = 0
+                    for (i = 2; i <= length(value); i++) {
+                        ch = substr(value, i, 1)
+                        if (escaped) {
+                            if (ch == "n") parsed = parsed "\n"
+                            else if (ch == "r") parsed = parsed "\r"
+                            else if (ch == "t") parsed = parsed "\t"
+                            else if (ch == double_quote) parsed = parsed double_quote
+                            else if (ch == "\\") parsed = parsed "\\"
+                            else parsed = parsed "\\" ch
+                            escaped = 0
+                            continue
+                        }
+                        if (ch == "\\") { escaped = 1; continue }
+                        if (ch == double_quote) { closed = 1; break }
+                        parsed = parsed ch
+                    }
+                    if (!closed) next
+                    value = parsed
+                } else {
+                    sub(/[[:space:]]+#.*/, "", value)
                 }
                 found = 1
             }
