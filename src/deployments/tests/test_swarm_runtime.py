@@ -122,6 +122,15 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
         spec = compile_compose_service(_config(), image_ref="demo:r1")
         service = spec["services"]["demo"]
         self.assertEqual(service["deploy"]["replicas"], 1)
+        self.assertEqual(
+            service["deploy"]["restart_policy"],
+            {
+                "condition": "on-failure",
+                "delay": 5_000_000_000,
+                "max_attempts": 5,
+                "window": 60_000_000_000,
+            },
+        )
         self.assertEqual(service["deploy"]["placement"]["constraints"], ["node.labels.region == eu"])
         self.assertEqual(service["image"], "demo:r1")
         self.assertEqual(service["environment"], ["APP_ENV=production"])
@@ -893,6 +902,69 @@ class SwarmLegacyOwnershipAndTaskCleanupTests(unittest.TestCase):
         self.assertEqual(runtime.service_names_for_service("svc-1"), ["demo"])
         self.assertEqual(client.services.list.call_count, 3)
 
+    def test_managed_service_labels_include_legacy_container_spec_ownership(self):
+        service = SimpleNamespace(
+            attrs={
+                "Spec": {
+                    "Labels": {},
+                    "TaskTemplate": {
+                        "ContainerSpec": {
+                            "Labels": {
+                                "managed-by": "django-paas-deployer",
+                                "passdeployer.service": "svc-1",
+                            }
+                        }
+                    },
+                }
+            }
+        )
+
+        labels = SwarmRuntime._managed_service_labels(service)
+
+        self.assertTrue(SwarmRuntime.is_owned_service_labels(labels, "svc-1"))
+
+    def test_service_discovery_falls_back_to_deterministic_name_for_legacy_labels(self):
+        service = _FakeService(image="app:image", tasks=[])
+        service.attrs["Spec"]["Labels"] = {}
+        service.attrs["Spec"]["TaskTemplate"]["ContainerSpec"] = {
+            "Labels": {
+                "managed-by": "django-paas-deployer",
+                "passdeployer.service": "svc-1",
+            }
+        }
+
+        client = MagicMock()
+        client.services.list.side_effect = [[], [], [], [service]]
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        runtime.client = client
+
+        with patch("services.models.Service.objects.filter") as service_query:
+            service_query.return_value.first.return_value = SimpleNamespace(
+                get_docker_service_name=lambda: "demo"
+            )
+            self.assertEqual(runtime.service_names_for_service("svc-1"), ["demo"])
+
+        self.assertEqual(client.services.list.call_count, 4)
+
+    def test_service_discovery_fails_closed_for_unlabelled_deterministic_name(self):
+        service = _FakeService(image="app:image", tasks=[])
+        service.attrs["Spec"]["Labels"] = {}
+        service.attrs["Spec"]["TaskTemplate"]["ContainerSpec"] = {"Labels": {}}
+
+        client = MagicMock()
+        client.services.list.side_effect = [[], [], [], [service]]
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        runtime.client = client
+
+        with patch("services.models.Service.objects.filter") as service_query:
+            service_query.return_value.first.return_value = SimpleNamespace(
+                get_docker_service_name=lambda: "demo"
+            )
+            with self.assertRaises(DeploymentError) as exc_info:
+                runtime.service_names_for_service("svc-1")
+
+        self.assertEqual(exc_info.exception.code, "SWARM_RESOURCE_OWNERSHIP_UNKNOWN")
+
     def test_cleanup_removes_only_old_exited_containers_for_shutdown_tasks(self):
         from datetime import timedelta
         from django.utils import timezone
@@ -906,7 +978,9 @@ class SwarmLegacyOwnershipAndTaskCleanupTests(unittest.TestCase):
                 "DesiredState": "shutdown",
                 "UpdatedAt": old,
                 "Status": {
-                    "State": "shutdown",
+                    # A failed task whose desired state is shutdown is
+                    # historical and safe to remove after the diagnostic grace period.
+                    "State": "failed",
                     "ContainerStatus": {"ContainerID": "container-old"},
                 },
             },
