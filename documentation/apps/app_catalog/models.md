@@ -34,6 +34,8 @@ The durable owner and coordinator for one catalog installation.
 | created_at / updated_at | DateTime | Lifecycle audit. |
 | deployed_at | DateTime nullable | Time the coordinator reached its deployed condition. |
 | stage | CharField(64), default pending | Fine-grained coordinator progress label, not a replacement for status. |
+| runtime_operation | CharField(8), blank, default empty | Application-scoped runtime command currently being coordinated (`start` or `stop`); distinct from the original installation status. |
+| runtime_operation_generation | PositiveInteger, default 0 | Monotonic fence for Start All / Stop All operations. Child callbacks must match the current generation before advancing the coordinator. |
 | execution_task_id | CharField(64), indexed | Current coordinator Celery task ownership/correlation. |
 | started_at | DateTime nullable | Coordinator execution start. |
 | execution_deadline | DateTime nullable | Deadline used for stale/recovery handling. |
