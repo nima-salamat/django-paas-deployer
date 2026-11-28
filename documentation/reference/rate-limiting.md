@@ -30,7 +30,7 @@ OTP expiry and wrong-attempt limits remain separate controls through LoginSettin
 
 ## Expensive authenticated operations
 
-Ready App mutations use `10/min` per authenticated user. Contact-change request/confirmation uses `5/min`. High-cost service shell operations (session create/replace, command execution, file access/download and tree operations) use the sensitive per-user bucket, default `30/min`. Deploy keeps its existing scoped `20/min` limit. Agent keeps its contract-driven throttles and also retains the global buckets.
+Ready App mutations use `10/min` per authenticated user. Contact-change request/confirmation uses `5/min`. High-cost service shell operations (session create/replace, command execution, file access/download and tree operations) use the sensitive per-user bucket, default `30/min`. Deployment-history list reads use a separate `120/min` per-user scope so routine UI refreshes do not consume mutation capacity; other DeployViewSet actions retain the scoped `20/min` limit. Agent keeps its contract-driven throttles and also retains the global buckets.
 
 Existing business limits remain additional safeguards, including ticket create/message limits and the custom-email send limit.
 

@@ -66,6 +66,15 @@ class Service(BaseModel):
         blank=True,
         related_name="+",
     )
+    candidate_deploy = models.ForeignKey(
+        "deploy.Deploy",
+        verbose_name=_("Candidate Deploy"),
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="candidate_for_services",
+        help_text=_("User-selected deployment candidate. This is not the active runtime release."),
+    )
     selected_deploy_at = models.DateTimeField(blank=True, null=True)
     active_revision = models.ForeignKey(
         "ServiceRevision",

@@ -24,7 +24,7 @@ Source of truth: `src/services/models.py`. Django/Django-contrib inherited field
 ## Service
 
 **Bases:** `BaseModel`  
-**Declared fields:** 18
+**Declared fields:** 19
 
 | Field | Django type | DB nullable | Blank | Default | Constraints / relation | Purpose / contract |
 |---|---|---:|---:|---|---|---|
@@ -33,7 +33,8 @@ Source of truth: `src/services/models.py`. Django/Django-contrib inherited field
 | `plan` | `ForeignKey` | no | no | `—` | DB non-null, blank not allowed, on_delete; on_delete=CASCADE | Selects the resource/policy envelope used by the record. |
 | `network` | `ForeignKey` | yes | no | `—` | DB nullable, blank not allowed, on_delete; related_name=Service; on_delete=RESTRICT | Associates the record with its private/network scope. |
 | `read_only` | `BooleanField` | no | no | `True` | DB non-null, blank not allowed | Stores the read only value required by Service for its BooleanField contract. |
-| `selected_deploy` | `OneToOneField` | yes | yes | `—` | DB nullable, blank allowed, on_delete; related_name=+; on_delete=SET_NULL | Associates the record with a deployment attempt/provenance record. |
+| `selected_deploy` | `OneToOneField` | yes | yes | `—` | DB nullable, blank allowed, on_delete; related_name=+; on_delete=SET_NULL | Compatibility projection of the active revision's source Deployment. |
+| `candidate_deploy` | `ForeignKey` | yes | yes | `—` | DB nullable, blank allowed, on_delete; related_name=candidate_for_services; on_delete=SET_NULL | Persisted user-selected Deployment candidate; never runtime authority and never auto-starts. |
 | `selected_deploy_at` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed | Associates the record with a deployment attempt/provenance record. |
 | `active_revision` | `ForeignKey` | yes | yes | `—` | DB nullable, blank allowed, on_delete; related_name=active_for_services; on_delete=SET_NULL | Stores the active revision value required by Service for its ForeignKey contract. |
 | `deploy_started` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed | Associates the record with a deployment attempt/provenance record. |
@@ -54,7 +55,8 @@ Source of truth: `src/services/models.py`. Django/Django-contrib inherited field
 - `plan`: `ForeignKey` with DB non-null, blank not allowed, on_delete. The model declaration is authoritative for validation and persistence behavior.
 - `network`: `ForeignKey` with DB nullable, blank not allowed, on_delete. The model declaration is authoritative for validation and persistence behavior.
 - `read_only`: `BooleanField` with DB non-null, blank not allowed. The model declaration is authoritative for validation and persistence behavior.
-- `selected_deploy`: `OneToOneField` with DB nullable, blank allowed, on_delete. The model declaration is authoritative for validation and persistence behavior.
+- `selected_deploy`: `OneToOneField` with DB nullable, blank allowed, on_delete. This is a compatibility projection of the active revision, not the user's pending candidate.
+- `candidate_deploy`: `ForeignKey` with DB nullable, blank allowed, on_delete. It stores the independently selected candidate and does not activate or execute it.
 - `selected_deploy_at`: `DateTimeField` with DB nullable, blank allowed. The model declaration is authoritative for validation and persistence behavior.
 - `active_revision`: `ForeignKey` with DB nullable, blank allowed, on_delete. The model declaration is authoritative for validation and persistence behavior.
 - `deploy_started`: `DateTimeField` with DB nullable, blank allowed. The model declaration is authoritative for validation and persistence behavior.

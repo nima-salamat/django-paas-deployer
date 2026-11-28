@@ -177,7 +177,7 @@ Body:
 | `deploy_id` | Yes |
 | `service_id` | Yes |
 
-The operation validates service access and immutable revision availability, then activates the revision. `selected_deploy` is only a compatibility projection.
+The operation validates that the Deployment belongs to the Service and checks `can_deploy_select` for shared users. It persists the candidate in `Service.candidate_deploy` and returns `selection_persisted=true`. Selection does not queue Celery work, mutate lifecycle state, activate a revision, or change `Service.selected_deploy`/the active revision. The candidate survives subsequent Service-detail reads. Only the explicit `POST /deploy/{id}/start/` action executes it. The legacy `selected_deploy` response alias is retained for clients of this endpoint; the Service model's `selected_deploy` field remains the active-revision compatibility projection.
 
 ### POST `/deploy/unset_deploy/`
 
@@ -188,7 +188,7 @@ Body:
 | `deploy_id` | Yes |
 | `service_id` | Yes |
 
-The deployment must currently be authoritative for the Service. The operation clears `active_revision` and the compatibility selection under a lock.
+The operation validates Service ownership and the `can_deploy_select` permission, then clears only the matching `Service.candidate_deploy`. It never clears `active_revision` or the `selected_deploy` compatibility projection. If another candidate is currently selected, the operation returns HTTP 409 rather than clearing that different candidate.
 
 ### POST `/deploy/generate_db_credentials/`
 

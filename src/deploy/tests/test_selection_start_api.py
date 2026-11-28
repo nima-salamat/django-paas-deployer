@@ -138,7 +138,7 @@ class DeploymentSelectionAndStartAPITests(TestCase):
 
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()["candidate_deploy"], str(self.candidate.pk))
-        self.assertFalse(response.json()["selection_persisted"])
+        self.assertTrue(response.json()["selection_persisted"])
         self.assertEqual(response.json()["selected_deploy"], str(self.candidate.pk))
         app_task.assert_not_called()
         db_task.assert_not_called()
@@ -152,6 +152,12 @@ class DeploymentSelectionAndStartAPITests(TestCase):
         self.assertEqual(service_after.deploy_started, service_before.deploy_started)
         self.assertEqual(service_after.active_revision_id, self.active_revision.pk)
         self.assertEqual(service_after.selected_deploy_id, self.active_deploy.pk)
+        self.assertEqual(service_after.candidate_deploy_id, self.candidate.pk)
+
+        detail = self.client.get(f"/services/service/{self.service.pk}/")
+        self.assertEqual(detail.status_code, 200, detail.content)
+        self.assertEqual(detail.json()["candidate_deploy"], str(self.candidate.pk))
+        self.assertEqual(detail.json()["selected_deploy"], str(self.active_deploy.pk))
 
         deploy_after = Deploy.objects.get(pk=self.candidate.pk)
         for field in ("status", "stage", "progress", "status_message", "execution_task_id"):
@@ -174,6 +180,8 @@ class DeploymentSelectionAndStartAPITests(TestCase):
     def test_failed_candidate_unselection_does_not_clear_active_projection(self):
         self.candidate.status = DeploymentStatusChoices.FAILED
         self.candidate.save(update_fields=["status"])
+        selected = self.select()
+        self.assertEqual(selected.status_code, 200, selected.content)
 
         response = self.client.post(
             "/deploy/unset_deploy/",
@@ -185,10 +193,12 @@ class DeploymentSelectionAndStartAPITests(TestCase):
         )
 
         self.assertEqual(response.status_code, 200, response.content)
-        self.assertFalse(response.json()["selection_persisted"])
+        self.assertTrue(response.json()["selection_persisted"])
+        self.assertIsNone(response.json()["candidate_deploy"])
         self.service.refresh_from_db()
         self.assertEqual(self.service.active_revision_id, self.active_revision.pk)
         self.assertEqual(self.service.selected_deploy_id, self.active_deploy.pk)
+        self.assertIsNone(self.service.candidate_deploy_id)
         self.assertEqual(self.service.lifecycle_generation, 7)
 
     def test_explicit_start_queues_application_task_and_initializes_fences(self):
@@ -303,6 +313,40 @@ class DeploymentSelectionAndStartAPITests(TestCase):
         self.assertEqual(self.service.lifecycle_generation, 7)
         self.candidate.refresh_from_db()
         self.assertEqual(self.candidate.status, DeploymentStatusChoices.SUCCEEDED)
+
+    def test_selecting_stopped_service_persists_candidate_without_starting_runtime(self):
+        from core.global_settings.config import SERVICE_STATUS_CHOICES
+
+        Service.objects.filter(pk=self.service.pk).update(
+            status=SERVICE_STATUS_CHOICES.STOPPED,
+            desired_state="stopped",
+        )
+        with (
+            patch("deploy.apis.deploy_task.apply_async") as app_task,
+            patch("deploy.apis.run_db_deploy.apply_async") as db_task,
+            patch("deploy.apis._queue_deploy_start") as queue_start,
+        ):
+            response = self.select()
+
+        self.assertEqual(response.status_code, 200, response.content)
+        app_task.assert_not_called()
+        db_task.assert_not_called()
+        queue_start.assert_not_called()
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.status, SERVICE_STATUS_CHOICES.STOPPED)
+        self.assertEqual(self.service.desired_state, "stopped")
+        self.assertEqual(self.service.candidate_deploy_id, self.candidate.pk)
+        self.assertEqual(self.service.active_revision_id, self.active_revision.pk)
+
+    def test_deploy_list_refresh_budget_is_separate_from_mutation_budget(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        for _ in range(25):
+            response = self.client.get(
+                f"/deploy/?service_id={self.service.pk}&page=1"
+            )
+            self.assertEqual(response.status_code, 200, response.content)
 
     def test_ready_app_child_selection_does_not_dispatch_child_deployment(self):
         from app_catalog.models import ApplicationInstance, ApplicationStatus

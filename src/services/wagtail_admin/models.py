@@ -36,6 +36,7 @@ class ServiceViewSet(SnippetViewSet):
             "id",
             "active_revision",
             "selected_deploy",
+            "candidate_deploy",
             "desired_state",
             "selected_deploy_at",
             "deploy_started",

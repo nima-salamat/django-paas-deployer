@@ -111,9 +111,10 @@ class ServiceAdmin(admin.ModelAdmin):
     list_filter = ("plan", "network", "status", "read_only", "created_at")
     ordering = ("-created_at",)
     list_per_page = 25
-    list_select_related = ("user", "plan", "network", "selected_deploy")
+    list_select_related = ("user", "plan", "network", "selected_deploy", "candidate_deploy")
     autocomplete_fields = ("user", "plan", "network", "selected_deploy")
     readonly_fields = (
+        "candidate_deploy",
         "selected_deploy_at",
         "deploy_started",
         "deployed_at",
@@ -133,6 +134,7 @@ class ServiceAdmin(admin.ModelAdmin):
             "Deployment",
             {
                 "fields": (
+                    "candidate_deploy",
                     "selected_deploy",
                     "selected_deploy_at",
                     "deploy_started",

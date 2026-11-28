@@ -336,6 +336,13 @@ class DeployViewSet(ModelViewSet):
     permission_classes = [IsAuthenticated]
     pagination_class = DeployPagination
 
+    def get_throttles(self):
+        # History is polled independently of mutation actions.
+        if getattr(self, "action", None) == "list":
+            self.throttle_scope = "deploy.list"
+            self.throttle_rate = "120/min"
+        return super().get_throttles()
+
     def get_queryset(self):
         from django.db.models import Q
         from services.share_cleanup import active_group_ids_for_user
@@ -1815,9 +1822,9 @@ def set_deploy_apiview(request):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            # Selection is a request-local candidate choice. It must not change
-            # runtime state or use selected_deploy, which is a projection of the
-            # active revision. Execution is only available through /<id>/start/.
+            # Persist a UI candidate separately from selected_deploy, which is
+            # only the active-revision compatibility projection. Never execute
+            # or mutate runtime lifecycle state from the selection endpoint.
             is_owner = str(service_item.user_id) == str(request.user.id)
             is_staff = bool(
                 getattr(request.user, "is_staff", False)
@@ -1835,6 +1842,12 @@ def set_deploy_apiview(request):
                         },
                         status=status.HTTP_403_FORBIDDEN,
                     )
+
+            Service.objects.filter(pk=service_item.pk).update(
+                candidate_deploy_id=deploy_item.pk,
+                updated_at=timezone.now(),
+            )
+            service_item.candidate_deploy = deploy_item
 
     except Service.DoesNotExist:
         return Response(
@@ -1866,9 +1879,9 @@ def set_deploy_apiview(request):
                 "Start it explicitly to deploy."
             ),
             "candidate_deploy": str(deploy_item.id),
-            "selection_persisted": False,
-            # Kept for clients of the legacy response shape. This is only the
-            # candidate acknowledged by this request, never Service authority.
+            "selection_persisted": True,
+            # Legacy endpoint alias only; the Service field remains the active
+            # revision projection and is not changed by this selection.
             "selected_deploy": str(deploy_item.id),
         },
         status=status.HTTP_200_OK,
@@ -1920,6 +1933,18 @@ def unset_deploy_apiview(request):
                         status=status.HTTP_403_FORBIDDEN,
                     )
 
+            if service_item.candidate_deploy_id not in (None, deploy_item.pk):
+                return Response(
+                    {"result": "error", "detail": _("A different deployment candidate is currently selected.")},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            if service_item.candidate_deploy_id == deploy_item.pk:
+                Service.objects.filter(pk=service_item.pk).update(
+                    candidate_deploy_id=None,
+                    updated_at=timezone.now(),
+                )
+                service_item.candidate_deploy = None
+
     except Service.DoesNotExist:
         return Response(
             {"result": "error", "detail": _("Service not found.")},
@@ -1946,10 +1971,11 @@ def unset_deploy_apiview(request):
         {
             "result": "success",
             "detail": _(
-                f"Deploy {deploy_item.name} is no longer the request-local candidate. "
+                f"Deploy {deploy_item.name} is no longer the selected candidate. "
                 "The active Deployment projection was not changed."
             ),
-            "selection_persisted": False,
+            "candidate_deploy": None,
+            "selection_persisted": True,
         },
         status=status.HTTP_200_OK,
     )

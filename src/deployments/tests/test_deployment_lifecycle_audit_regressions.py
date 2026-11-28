@@ -756,10 +756,12 @@ def test_release_selection_does_not_queue_or_change_runtime_authority():
 
     assert "_queue_deploy_start(" not in selection
     assert "selected_deploy_id=" not in selection
-    assert '"selection_persisted": False' in selection
+    assert '"selection_persisted": True' in selection
+    assert "candidate_deploy_id=deploy_item.pk" in selection
     assert "activate_revision_locked(" not in selection
     assert "selected_deploy_id=None" not in unselection
-    assert '"selection_persisted": False' in unselection
+    assert '"selection_persisted": True' in unselection
+    assert "candidate_deploy_id=None" in unselection
 
 
 def test_database_deployment_holds_service_lock_before_claiming_rows():

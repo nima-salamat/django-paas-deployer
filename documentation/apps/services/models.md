@@ -15,7 +15,8 @@ user owns the network; name is the logical human name, description is presentati
 | plan | Customer policy envelope; consumers enforce ceilings. |
 | network | Optional default network relation; deleting a referenced PrivateNetwork is restricted while the Service exists; compound User deletion can remove both safely. Runtime graph may also include explicit attachments. |
 | read_only | Compatibility/admin presentation flag; persisted default is true and must remain deterministic across environments; runtime overrides are explicit. |
-| selected_deploy | Compatibility projection of selected/current deploy. Never treat as replacement for active_revision. |
+| selected_deploy | Compatibility projection of the active revision's source Deployment. Never treat as replacement for active_revision. |
+| candidate_deploy | Persisted user-selected Deployment candidate. It is independent of active_revision/selected_deploy and has no runtime side effects. Only explicit Start executes it. |
 | selected_deploy_at | Timestamp for projection change; derived audit state. |
 | active_revision | Authoritative currently active executable snapshot. Updated by fenced activation. |
 | deploy_started / deployed_at | Lifecycle timestamps. They describe prior/current execution, not desired state. |

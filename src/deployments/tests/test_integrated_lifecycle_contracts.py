@@ -53,7 +53,8 @@ class IntegratedLifecycleContractTests(unittest.TestCase):
         )[0]
         self.assertNotIn("_queue_deploy_start(", selection)
         self.assertIn('"candidate_deploy": str(deploy_item.id)', selection)
-        self.assertIn('"selection_persisted": False', selection)
+        self.assertIn('"selection_persisted": True', selection)
+        self.assertIn("candidate_deploy_id=deploy_item.pk", selection)
         self.assertIn("StateManager.transition_service", queue_start)
         self.assertIn("deploy_task.apply_async", queue_start)
         self.assertIn("run_db_deploy.apply_async", queue_start)
