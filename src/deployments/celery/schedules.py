@@ -650,6 +650,37 @@ def _recover_stale_pending_deploys(policies) -> None:
             )
 
 
+def _finalize_superseded_stale_deploy(locked, reason: str) -> None:
+    """Terminalize an obsolete Deploy without changing its Service projection."""
+    owner_task = str(locked.execution_task_id or "")
+    StateManager.transition_deploy_system_terminal(
+        locked.pk,
+        DeploymentStatusChoices.CANCELLED,
+        update_fields={
+            "stage": "stale_worker_superseded",
+            "progress": 100,
+            "status_message": str(reason)[:500],
+            "error_message": str(reason)[:1000],
+        },
+        expected_execution_task_id=owner_task,
+        project_service=False,
+        event_payload={
+            "event_id": str(uuid.uuid4()),
+            "trace_id": str(locked.pk),
+            "deployment_id": str(locked.pk),
+            "service_id": str(locked.service_id),
+            "revision_id": str(locked.revision_id or ""),
+            "task_id": "stale-recovery",
+            "event_type": "deployment.stale_worker_superseded.warning",
+            "stage": "stale_worker_superseded",
+            "level": "warning",
+            "message": str(reason)[:500],
+            "progress": 100,
+            "details": {"controlled_by": "stale_recovery", "service_projection_changed": False},
+        },
+    )
+
+
 def _recover_stale_running_deploys(policies) -> None:
     if swarm_enabled():
         return _recover_stale_running_deploys_swarm(policies)
@@ -699,12 +730,47 @@ def _recover_stale_running_deploys(policies) -> None:
 
                     owner_task = str(locked.execution_task_id or "")
                     service = locked.service
-                    if owner_task and str(service.task_id or "") not in (owner_task, ""):
-                        logger.info("Skipping stale recovery for deploy=%s; service is now owned by task=%s", locked.pk, service.task_id)
+                    stage = (locked.stage or "").strip().lower()
+                    service_task_id = str(service.task_id or "")
+                    if owner_task and service_task_id not in (owner_task, ""):
+                        _finalize_superseded_stale_deploy(
+                            locked,
+                            "A newer worker owns the Service; the stale deployment was finalized without changing the Service.",
+                        )
+                        continue
+
+                    expected_generation = locked.expected_lifecycle_generation
+                    if (
+                        expected_generation is not None
+                        and int(service.lifecycle_generation or 0) != int(expected_generation)
+                    ):
+                        _finalize_superseded_stale_deploy(
+                            locked,
+                            "The Service lifecycle generation changed; stale deployment recovery did not touch the runtime.",
+                        )
+                        continue
+
+                    if str(service.desired_state or "stopped").lower() != "running":
+                        _finalize_superseded_stale_deploy(
+                            locked,
+                            "The Service no longer desires a running runtime; stale deployment recovery was cancelled.",
+                        )
+                        continue
+
+                    expected_active_revision = str(locked.expected_active_revision_id or "")
+                    actual_active_revision = str(service.active_revision_id or "")
+                    allowed_active_revisions = {
+                        expected_active_revision,
+                        str(locked.revision_id or ""),
+                    }
+                    if actual_active_revision not in allowed_active_revisions:
+                        _finalize_superseded_stale_deploy(
+                            locked,
+                            "The active Service revision changed; stale deployment recovery left the newer runtime untouched.",
+                        )
                         continue
 
                     owned_by_deploy = str(labels.get("deployment.id") or "") == str(locked.pk)
-                    stage = (locked.stage or "").strip().lower()
 
                     # Only the activation boundary proves that readiness has already
                     # completed. A healthy canonical-name container during build/start
