@@ -7,7 +7,7 @@ Source of truth: `src/app_catalog/models.py`. Django/Django-contrib inherited fi
 ## ApplicationInstance
 
 **Bases:** `models.Model`  
-**Declared fields:** 23
+**Declared fields:** 25
 
 | Field | Django type | DB nullable | Blank | Default | Constraints / relation | Purpose / contract |
 |---|---|---:|---:|---|---|---|
@@ -29,6 +29,8 @@ Source of truth: `src/app_catalog/models.py`. Django/Django-contrib inherited fi
 | `updated_at` | `DateTimeField` | no | no | `—` | DB non-null, blank not allowed | Last mutation timestamp used for ordering and cache/reconciliation decisions. |
 | `deployed_at` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed | Associates the record with a deployment attempt/provenance record. |
 | `stage` | `CharField` | no | yes | `"pending"` | DB non-null, blank allowed | Stores the stage value required by ApplicationInstance for its CharField contract. |
+| `runtime_operation` | `CharField` | no | yes | `""` | DB non-null, blank allowed | Current application-scoped runtime operation (`start`/`stop`); it does not replace the installation status. |
+| `runtime_operation_generation` | `PositiveIntegerField` | no | no | `0` | DB non-null, blank not allowed | Monotonic fence for Start All / Stop All; callbacks from an older operation generation cannot advance current coordinator state. |
 | `execution_task_id` | `CharField` | no | yes | `""` | DB non-null, blank allowed, indexed | Stores the execution task id value required by ApplicationInstance for its CharField contract. |
 | `started_at` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed | Stores the started at value required by ApplicationInstance for its DateTimeField contract. |
 | `execution_deadline` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed | Stores the execution deadline value required by ApplicationInstance for its DateTimeField contract. |
@@ -55,6 +57,8 @@ Source of truth: `src/app_catalog/models.py`. Django/Django-contrib inherited fi
 - `updated_at`: `DateTimeField` with DB non-null, blank not allowed. The model declaration is authoritative for validation and persistence behavior.
 - `deployed_at`: `DateTimeField` with DB nullable, blank allowed. The model declaration is authoritative for validation and persistence behavior.
 - `stage`: `CharField` with DB non-null, blank allowed. The model declaration is authoritative for validation and persistence behavior.
+- `runtime_operation`: `CharField` with DB non-null, blank allowed; records the current application-scoped Start All / Stop All operation.
+- `runtime_operation_generation`: `PositiveIntegerField` with DB non-null, default `0`; fences stale runtime-operation callbacks.
 - `execution_task_id`: `CharField` with DB non-null, blank allowed, indexed. The model declaration is authoritative for validation and persistence behavior.
 - `started_at`: `DateTimeField` with DB nullable, blank allowed. The model declaration is authoritative for validation and persistence behavior.
 - `execution_deadline`: `DateTimeField` with DB nullable, blank allowed. The model declaration is authoritative for validation and persistence behavior.
