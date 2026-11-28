@@ -1295,7 +1295,12 @@ def _recover_stale_swarm_worker_without_ready_runtime(deploy, runtime, *, reason
                         },
                     },
                 )
-                if not committed or not generation_matches:
+                # A task-id mismatch with the same lifecycle generation can
+                # still mean that another worker now owns this Service (for
+                # example, a recovered/replaced task). Finalize this stale
+                # Deploy row, but never project a Service status or clear the
+                # newer worker's task_id from the stale recovery path.
+                if not committed or not cleanup_allowed:
                     return
 
                 desired_state = str(service.desired_state or "stopped").lower()
