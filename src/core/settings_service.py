@@ -139,7 +139,18 @@ def all_settings(*, include_secrets: bool = False) -> list[dict]:
 # ---- Convenience domain helpers used by deployment pipeline ----
 
 def mirror_docker() -> str:
-    return str(_wagtail_core_value("mirror_docker", get_str("mirror.docker", "docker.io")) or "docker.io")
+    """Return the configured Docker mirror, falling back to the code default."""
+    fallback = "docker.io"
+    try:
+        from core.global_settings.config import MIRROR_DOCKER
+
+        fallback = str(MIRROR_DOCKER or "").strip() or fallback
+    except Exception:
+        pass
+    return str(
+        _wagtail_core_value("mirror_docker", get_str("mirror.docker", fallback))
+        or fallback
+    )
 
 
 def mirror_python() -> str:
