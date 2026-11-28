@@ -26,7 +26,12 @@ case "$COMPOSE_COMMAND" in
             if command -v python3 >/dev/null 2>&1; then
                 python3 "$SCRIPT_DIR/normalize_compose_env.py" .env
             else
-                echo "WARNING: python3 is unavailable; single-quote .env secrets containing '
+                echo "WARNING: python3 is unavailable; quote .env secret values containing literal dollar signs before running Compose." >&2
+            fi
+        fi
+        ;;
+esac
+
 # Read one KEY=value from .env without sourcing it as shell code.
 # Matrix PostgreSQL passwords should be generated as hex (e.g. openssl rand -hex 32).
 dotenv_value() {
