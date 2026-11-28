@@ -45,6 +45,8 @@ Optional query parameters:
 | `page` | No | 1 | DRF page number. |
 | `page_size` | No | 10 | Requested page size; server maximum is 50. |
 
+Each returned Deployment includes `is_candidate`, a boolean indicating whether it is the Service's persisted UI candidate. This is separate from the active-release compatibility projection.
+
 ### POST `/deploy/`
 
 Required:
@@ -177,7 +179,7 @@ Body:
 | `deploy_id` | Yes |
 | `service_id` | Yes |
 
-The operation validates that the Deployment belongs to the Service and checks `can_deploy_select` for shared users. It persists the candidate in `Service.candidate_deploy` and returns `selection_persisted=true`. Selection does not queue Celery work, mutate lifecycle state, activate a revision, or change `Service.selected_deploy`/the active revision. The candidate survives subsequent Service-detail reads. Only the explicit `POST /deploy/{id}/start/` action executes it. The legacy `selected_deploy` response alias is retained for clients of this endpoint; the Service model's `selected_deploy` field remains the active-revision compatibility projection.
+The operation validates that the Deployment belongs to the Service and checks `can_deploy_select` for shared users. It persists the candidate in `Service.candidate_deploy`, invalidates cached Service list projections, and returns `selection_persisted=true`. The response's `candidate_deploy` identifies the manual selection; `selected_deploy` consistently identifies the active-revision compatibility projection, matching Service-detail responses. Deployment list items also expose `is_candidate`. Selection does not queue Celery work, mutate lifecycle state, or activate a revision. Only the explicit `POST /deploy/{id}/start/` action executes it.
 
 ### POST `/deploy/unset_deploy/`
 
