@@ -387,7 +387,12 @@ def compile_compose_service(config, *, image_ref: str, replicas: int = 1) -> dic
         "volumes": _mount_strings(config.volumes),
         "deploy": {
             "replicas": replicas,
-            "restart_policy": {"condition": "on-failure"},
+            "restart_policy": {
+                "condition": "on-failure",
+                "delay": 5_000_000_000,
+                "max_attempts": 5,
+                "window": 60_000_000_000,
+            },
             "update_config": {
                 "parallelism": 1,
                 "order": "start-first",
@@ -2574,7 +2579,9 @@ class SwarmRuntime:
         restart_doc = deploy_doc.get("restart_policy") or {}
         restart_policy = RestartPolicy(
             condition=restart_doc.get("condition"),
-            max_attempts=int(restart_doc.get("max_attempts") or 0),
+            delay=max(0, int(restart_doc.get("delay") or 0)),
+            max_attempts=max(0, int(restart_doc.get("max_attempts") or 0)),
+            window=max(0, int(restart_doc.get("window") or 0)),
         )
         update_doc = deploy_doc.get("update_config") or {}
         rollback_doc = deploy_doc.get("rollback_config") or {}
@@ -3286,10 +3293,29 @@ class SwarmRuntime:
 
     @staticmethod
     def _managed_service_labels(service) -> dict[str, str]:
+        """Return service ownership labels, including legacy task-template labels.
+
+        Older Swarm resources may carry PassDeployer labels only on the
+        ContainerSpec. Merge those labels only when the service-level value is
+        absent; a conflicting non-empty service label always wins and causes
+        the normal exact-owner check to fail closed.
+        """
         attrs = service.attrs or {}
         spec = attrs.get("Spec") or {}
-        labels = spec.get("Labels") or {}
-        return {str(key): str(value) for key, value in dict(labels).items()}
+        task_template = spec.get("TaskTemplate") or {}
+        container_spec = task_template.get("ContainerSpec") or {}
+        labels = {
+            str(key): str(value)
+            for key, value in dict(spec.get("Labels") or {}).items()
+        }
+        container_labels = {
+            str(key): str(value)
+            for key, value in dict(container_spec.get("Labels") or {}).items()
+        }
+        for key, value in container_labels.items():
+            if value.strip() and not str(labels.get(key) or "").strip():
+                labels[key] = value
+        return labels
 
     @staticmethod
     def is_owned_service_labels(labels: Mapping[str, Any] | None, service_id: str) -> bool:
@@ -3799,6 +3825,65 @@ class SwarmRuntime:
                     )
                     if identity:
                         candidates[identity] = service
+
+            # Some older Swarm services stored ownership only on
+            # TaskTemplate.ContainerSpec.Labels. Docker's service label filter
+            # does not discover those rows, so fall back to the deterministic
+            # name derived from the live Service row when label discovery is
+            # empty. Names are used only to find candidates; ownership is still
+            # verified from exact PassDeployer labels before any mutation.
+            if not candidates:
+                try:
+                    from services.models import Service as ServiceModel
+
+                    service_row = ServiceModel.objects.filter(pk=expected).first()
+                    expected_name = (
+                        service_row.get_docker_service_name()
+                        if service_row is not None
+                        else ""
+                    )
+                except Exception:
+                    expected_name = ""
+
+                if expected_name:
+                    named_services = self.client.services.list(
+                        filters={"name": expected_name}
+                    )
+                    for service in named_services:
+                        candidate_name = str(getattr(service, "name", "") or "")
+                        if not (
+                            candidate_name == expected_name
+                            or candidate_name.startswith(expected_name + "-")
+                        ):
+                            continue
+                        labels = self._managed_service_labels(service)
+                        if not self.is_owned_service_labels(labels, expected):
+                            raise DeploymentError(
+                                "A Swarm service matches this Service's deterministic runtime name, "
+                                "but its PassDeployer ownership labels are missing or inconsistent.",
+                                stage="swarm_ownership",
+                                code="SWARM_RESOURCE_OWNERSHIP_UNKNOWN",
+                                user_message=(
+                                    "The existing Swarm runtime cannot be safely removed because "
+                                    "its ownership labels are missing or inconsistent."
+                                ),
+                                details={
+                                    "service": candidate_name,
+                                    "service_id": expected,
+                                    "managed_by": labels.get("managed-by"),
+                                    "runtime_service_id": (
+                                        labels.get("passdeployer.service")
+                                        or labels.get("service.id")
+                                        or labels.get("io.passdeployer.service")
+                                    ),
+                                    "ownership_verified": False,
+                                },
+                            )
+                        identity = str(
+                            getattr(service, "id", "") or candidate_name
+                        )
+                        if identity:
+                            candidates[identity] = service
 
             names = []
             for service in candidates.values():
