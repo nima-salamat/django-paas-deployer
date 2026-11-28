@@ -722,6 +722,30 @@ def test_stale_worker_cleanup_is_fenced_by_current_generation_and_task_owner():
     assert projection_gate < service_projection
 
 
+def test_non_swarm_stale_recovery_requires_lock_and_current_lifecycle_authority():
+    schedules = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
+    recovery = schedules.split(
+        "def _recover_stale_running_deploys(policies)", 1
+    )[1].split("def _expected_swarm_process_replicas", 1)[0]
+
+    assert "with acquire_service_deployment_lock(deploy.service_id):" in recovery
+    assert "locked.expected_lifecycle_generation" in recovery
+    assert "locked.expected_active_revision_id" in recovery
+    assert "_finalize_superseded_stale_deploy(" in recovery
+    assert recovery.index("with acquire_service_deployment_lock") < recovery.index(
+        "container.inspect_runtime()"
+    )
+    assert recovery.index("expected_generation = locked.expected_lifecycle_generation") < recovery.index(
+        "container.stop(timeout=5)"
+    )
+
+    terminalizer = schedules.split(
+        "def _finalize_superseded_stale_deploy", 1
+    )[1].split("def _recover_stale_running_deploys", 1)[0]
+    assert "DeploymentStatusChoices.CANCELLED" in terminalizer
+    assert "project_service=False" in terminalizer
+
+
 def test_direct_service_deletion_uses_lifecycle_lock_and_owned_cleanup():
     signals = (ROOT / "services/signals.py").read_text(encoding="utf-8")
     admin = (ROOT / "services/api/admin_services.py").read_text(encoding="utf-8")
