@@ -27,9 +27,9 @@ _ASSIGNMENT_RE = re.compile(
 )
 
 
-def _split_suffix_comment(value: str) -> tuple[str, str] | None:
+def _split_suffix_comment(value: str) -> tuple[str, str]:
     """Split a trailing Compose inline comment, when separated by whitespace."""
-    match = re.search(r"\\s+#", value)
+    match = re.search(r"\s+#", value)
     if not match:
         return value, ""
     return value[: match.start()], value[match.start() :]
@@ -44,13 +44,12 @@ def _quoted_token(raw: str, quote: str) -> tuple[str, str] | None:
     closing = -1
     while index < len(raw):
         char = raw[index]
-        if quote == '"' and char == "\\\\":
-            # Preserve JSON-compatible double-quote escaping while locating
-            # the closing quote.
+        if quote == '"' and char == "\\":
+            # Skip the escaped character while locating the closing quote.
             index += 2
             continue
-        if quote == "'" and char == "\\\\" and index + 1 < len(raw) and raw[index + 1] == "'":
-            # Compose's single-quote escape is \\'.
+        if quote == "'" and char == "\\" and index + 1 < len(raw) and raw[index + 1] == "'":
+            # Compose single-quoted values escape apostrophes as \'.
             index += 2
             continue
         if char == quote:
@@ -62,7 +61,7 @@ def _quoted_token(raw: str, quote: str) -> tuple[str, str] | None:
         return None
 
     suffix = raw[closing + 1 :]
-    if suffix.strip() and not re.match(r"^\\s+#", suffix):
+    if suffix.strip() and not re.match(r"^\s+#", suffix):
         return None
     return raw[: closing + 1], suffix
 
@@ -85,7 +84,7 @@ def _literal_value(raw_value: str) -> tuple[str | None, str]:
         return None, ""
 
     if value.startswith('"'):
-        token = _quoted_token(value, '"')
+        token = _quoted_token(value, '"' )
         if token is None:
             return None, ""
         quoted, comment = token
@@ -95,10 +94,14 @@ def _literal_value(raw_value: str) -> tuple[str | None, str]:
             return None, ""
         return (decoded if isinstance(decoded, str) else None), comment
 
-    split = _split_suffix_comment(value)
-    if split is None:
-        return value, ""
-    return split
+    return _split_suffix_comment(value)
+
+
+def _single_quote(value: str) -> str | None:
+    """Encode a single-line value using Compose single-quoted literal syntax."""
+    if "\n" in value or "\r" in value:
+        return None
+    return "'" + value.replace("'", "\\'") + "'"
 
 def normalize_text(text: str) -> tuple[str, list[str]]:
     output: list[str] = []
