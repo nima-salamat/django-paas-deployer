@@ -1679,6 +1679,34 @@ class DeployService:
             # reason rather than a generic "Orchestrator compilation
             # failed" wrapper that hides the root cause.
             error_details = getattr(result, "details", {}) or {}
+            diagnostic_keys = (
+                "registry_error",
+                "registry_error_code",
+                "registry_error_message",
+                "registry_error_detail",
+                "registry_error_retryable",
+                "registry_error_retry_reason",
+                "build_error_message",
+                "build_log",
+                "base_image_refs",
+                "base_image_registries",
+                "cache_sources",
+                "build_arg_names",
+                "build_scope",
+                "build_request_tag",
+                "docker_explanation",
+                "docker_response",
+                "docker_runtime",
+                "docker_api_reached",
+                "reason_code",
+                "http_status",
+                "stage",
+            )
+            diagnostics = {
+                key: error_details[key]
+                for key in diagnostic_keys
+                if key in error_details
+            }
             raise OrchestratorDeploymentError(
                 result.message or "Orchestrator deployment failed.",
                 stage=getattr(result, "stage", None) or "orchestrator",
@@ -1704,6 +1732,7 @@ class DeployService:
                     "error_code": error_details.get("error_code"),
                     "error_category": error_details.get("error_category"),
                     "technical_message": error_details.get("technical_message"),
+                    **diagnostics,
                 },
             )
         return result
