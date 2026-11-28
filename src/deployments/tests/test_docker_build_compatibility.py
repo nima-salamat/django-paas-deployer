@@ -509,7 +509,7 @@ def test_dockerfile_generator_mirrors_only_catalog_managed_images(monkeypatch):
         lambda: "mirror.example",
     )
     generator = dockerfile_module.DockerfileGenerator()
-    dockerfile = "FROM wordpress:7.1.2-php8.5-apache\\n"
+    dockerfile = "FROM wordpress:7.1.2-php8.5-apache\n"
 
     catalog_config = SimpleNamespace(
         runtime_options={"catalog_managed": True},
@@ -523,7 +523,7 @@ def test_dockerfile_generator_mirrors_only_catalog_managed_images(monkeypatch):
         tar_stream=_empty_tar(),
         config=catalog_config,
     )
-    assert catalog_result == "FROM mirror.example/wordpress:7.1.2-php8.5-apache\\n"
+    assert catalog_result == "FROM mirror.example/wordpress:7.1.2-php8.5-apache\n"
 
     tenant_config = SimpleNamespace(
         runtime_options={},
