@@ -40,7 +40,7 @@ class IntegratedLifecycleContractTests(unittest.TestCase):
         self.assertIn("ownership mismatch", container)
         self.assertIn('labels.get("managed-by")', container)
 
-    def test_manual_selection_queues_rollout_before_revision_activation(self):
+    def test_manual_selection_is_separate_from_explicit_fenced_start(self):
         api = self.read("deploy/apis.py")
         selection = api.split("def set_deploy_apiview", 1)[1].split(
             'def unset_deploy_apiview', 1
@@ -48,11 +48,16 @@ class IntegratedLifecycleContractTests(unittest.TestCase):
         queue_start = api.split("def _queue_deploy_start", 1)[1].split(
             "class DeployViewSet", 1
         )[0]
-        self.assertIn("_queue_deploy_start(request, deploy_item)", selection)
-        self.assertIn("DeploymentStatusChoices.SUCCEEDED", selection)
+        explicit_start = api.split("def start(self, request, pk=None):", 1)[1].split(
+            "def cancel(", 1
+        )[0]
+        self.assertNotIn("_queue_deploy_start(", selection)
+        self.assertIn('"candidate_deploy": str(deploy_item.id)', selection)
+        self.assertIn('"selection_persisted": False', selection)
         self.assertIn("StateManager.transition_service", queue_start)
         self.assertIn("deploy_task.apply_async", queue_start)
         self.assertIn("run_db_deploy.apply_async", queue_start)
+        self.assertIn("return _queue_deploy_start(request, deploy)", explicit_start)
         self.assertNotIn("activate_revision_locked(", selection)
         self.assertNotIn("active_revision_id=None", selection)
 

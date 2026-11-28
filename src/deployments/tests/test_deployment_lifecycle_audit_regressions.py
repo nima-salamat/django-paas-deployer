@@ -747,19 +747,19 @@ def test_admin_start_persists_running_intent_and_revision_snapshot():
     assert "expected_active_revision_id=str(service_item.active_revision_id" in start
 
 
-def test_release_selection_cannot_change_runtime_authority_without_rollout():
+def test_release_selection_does_not_queue_or_change_runtime_authority():
     api = (ROOT / "deploy/apis.py").read_text(encoding="utf-8")
     selection = api.split("def set_deploy_apiview", 1)[1].split("def unset_deploy_apiview", 1)[0]
     unselection = api.split("def unset_deploy_apiview", 1)[1].split(
         "# ------------------------------------------------------------------\n# Credential generation", 1
     )[0]
 
-    assert "_queue_deploy_start(request, deploy_item)" in selection
-    assert "DeploymentStatusChoices.SUCCEEDED" in selection
-    assert "SERVICE_STATUS_CHOICES.RUNNING" in selection
+    assert "_queue_deploy_start(" not in selection
+    assert "selected_deploy_id=" not in selection
+    assert '"selection_persisted": False' in selection
     assert "activate_revision_locked(" not in selection
-    assert "active_revision_id=None" not in unselection
-    assert "cannot be unselected without a runtime stop or rollback" in unselection
+    assert "selected_deploy_id=None" not in unselection
+    assert '"selection_persisted": False' in unselection
 
 
 def test_database_deployment_holds_service_lock_before_claiming_rows():

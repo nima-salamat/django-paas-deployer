@@ -14,6 +14,7 @@ import re
 import traceback
 
 from deploy.models import Deploy  # type: ignore
+from django.db.utils import InterfaceError, OperationalError
 from deploy.deployment_state import DjangoDeploymentState  # type: ignore
 from core.global_settings.config import default_ports  # type: ignore
 from deployments.core.deploy import Deploy as DeployFacade
@@ -37,6 +38,7 @@ from deployments.common.config import (
     parse_workers_from_command,
 )
 from deployments.common.exceptions import (
+    DeploymentError,
     InvalidServiceStateError,
     OrchestratorDeploymentError,
     DeploymentValidationError,
@@ -240,9 +242,21 @@ class DeployService:
                 logger.warning("Deploy %s does not exist; aborting.", deploy_id)
                 return
             service_id = deploy_item.service_id
-        except Exception:
-            logger.exception("Failed to pre-fetch deploy %s for locking.", deploy_id)
-            return
+        except (OperationalError, InterfaceError) as exc:
+            logger.exception("Transient database failure pre-fetching deploy %s.", deploy_id)
+            raise DeploymentError(
+                "Deployment could not be loaded because the database is temporarily unavailable.",
+                stage="deployment_prefetch",
+                recoverable=True,
+                code="DEPLOYMENT_PREFETCH_DATABASE_UNAVAILABLE",
+                category="transient_database_error",
+                technical_message=f"Database prefetch failed ({type(exc).__name__}).",
+                user_message="Deployment processing will be retried because the database is temporarily unavailable.",
+                details={"exception_type": type(exc).__name__},
+            ) from exc
+        except Exception as exc:
+            logger.exception("Unexpected failure pre-fetching deploy %s.", deploy_id)
+            raise to_deployment_error(exc, stage="deployment_prefetch") from exc
 
         try:
             with acquire_service_deployment_lock(service_id) as deployment_lock:
@@ -1721,12 +1735,9 @@ class DeployService:
             diagnostic_keys = (
                 "registry_error",
                 "registry_error_code",
-                "registry_error_message",
-                "registry_error_detail",
                 "registry_error_retryable",
                 "registry_error_retry_reason",
                 "build_error_message",
-                "build_log",
                 "base_image_refs",
                 "base_image_registries",
                 "cache_sources",

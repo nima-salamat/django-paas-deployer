@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from app_catalog.models import ApplicationInstanceService
+from core.global_settings.config import SERVICE_STATUS_CHOICES
+from deploy.models import Deploy, DeploymentStatusChoices
+from plans.models import Plan
+from services.models import PrivateNetwork, Service, ServiceRevision, ServiceShare
+
+
+User = get_user_model()
+
+
+class DeploymentSelectionAndStartAPITests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.owner = User.objects.create_user(
+            username="selection-owner",
+            email="selection-owner@example.invalid",
+            password="password123",
+        )
+        self.other = User.objects.create_user(
+            username="selection-other",
+            email="selection-other@example.invalid",
+            password="password123",
+        )
+        self.plan = Plan.objects.create(
+            name="Selection Bronze",
+            platform="docker",
+            plan_type="APP",
+            max_cpu=1,
+            max_ram=512,
+            max_storage=10,
+            price_per_hour=1,
+            storage_type="SSD",
+        )
+        self.network = PrivateNetwork.objects.create(
+            user=self.owner,
+            name="selection-network",
+        )
+        self.service = Service.objects.create(
+            name="selection-service",
+            user=self.owner,
+            plan=self.plan,
+            network=self.network,
+        )
+        self.active_deploy = Deploy.objects.create(
+            name="active-release",
+            service=self.service,
+            created_by=self.owner,
+            config={"platform": "docker"},
+            status=DeploymentStatusChoices.SUCCEEDED,
+            stage="ready",
+            progress=100,
+        )
+        self.active_revision = ServiceRevision.objects.create(
+            service=self.service,
+            revision_number=1,
+            state=ServiceRevision.State.ACTIVE,
+            source_deploy=self.active_deploy,
+        )
+        self.active_deploy.revision = self.active_revision
+        self.active_deploy.save(update_fields=["revision"])
+
+        self.candidate = Deploy.objects.create(
+            name="historical-release",
+            service=self.service,
+            created_by=self.owner,
+            config={"platform": "docker"},
+            status=DeploymentStatusChoices.SUCCEEDED,
+            stage="ready",
+            progress=100,
+            status_message="Previously built release.",
+            execution_task_id="historical-task-owner",
+        )
+        self.candidate_revision = ServiceRevision.objects.create(
+            service=self.service,
+            revision_number=2,
+            source_deploy=self.candidate,
+        )
+        self.candidate.revision = self.candidate_revision
+        self.candidate.save(update_fields=["revision"])
+
+        self.now = timezone.now()
+        self.service.active_revision = self.active_revision
+        self.service.selected_deploy = self.active_deploy
+        self.service.status = SERVICE_STATUS_CHOICES.RUNNING
+        self.service.desired_state = "running"
+        self.service.lifecycle_generation = 7
+        self.service.task_id = "active-runtime-task"
+        self.service.deploy_started = self.now
+        self.service.save(update_fields=[
+            "active_revision",
+            "selected_deploy",
+            "status",
+            "desired_state",
+            "lifecycle_generation",
+            "task_id",
+            "deploy_started",
+        ])
+        self.client.force_authenticate(user=self.owner)
+
+    def select(self, user=None, service=None, deploy=None):
+        if user is not None:
+            self.client.force_authenticate(user=user)
+        return self.client.post(
+            "/deploy/set_deploy/",
+            {
+                "service_id": str((service or self.service).pk),
+                "deploy_id": str((deploy or self.candidate).pk),
+            },
+            format="json",
+        )
+
+    def start(self, deploy=None):
+        return self.client.post(
+            f"/deploy/{(deploy or self.candidate).pk}/start/",
+            {},
+            format="json",
+        )
+
+    def test_selecting_historical_deploy_is_acknowledged_without_runtime_mutation(self):
+        service_before = Service.objects.get(pk=self.service.pk)
+        deploy_before = Deploy.objects.get(pk=self.candidate.pk)
+
+        with (
+            patch("deploy.apis.deploy_task.apply_async") as app_task,
+            patch("deploy.apis.run_db_deploy.apply_async") as db_task,
+            patch("deploy.apis._queue_deploy_start") as queue_start,
+        ):
+            response = self.select()
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["candidate_deploy"], str(self.candidate.pk))
+        self.assertFalse(response.json()["selection_persisted"])
+        self.assertEqual(response.json()["selected_deploy"], str(self.candidate.pk))
+        app_task.assert_not_called()
+        db_task.assert_not_called()
+        queue_start.assert_not_called()
+
+        service_after = Service.objects.get(pk=self.service.pk)
+        self.assertEqual(service_after.status, service_before.status)
+        self.assertEqual(service_after.desired_state, service_before.desired_state)
+        self.assertEqual(service_after.lifecycle_generation, service_before.lifecycle_generation)
+        self.assertEqual(service_after.task_id, service_before.task_id)
+        self.assertEqual(service_after.deploy_started, service_before.deploy_started)
+        self.assertEqual(service_after.active_revision_id, self.active_revision.pk)
+        self.assertEqual(service_after.selected_deploy_id, self.active_deploy.pk)
+
+        deploy_after = Deploy.objects.get(pk=self.candidate.pk)
+        for field in ("status", "stage", "progress", "status_message", "execution_task_id"):
+            self.assertEqual(getattr(deploy_after, field), getattr(deploy_before, field))
+
+    def test_selecting_active_deploy_does_not_queue_duplicate_rollout(self):
+        with (
+            patch("deploy.apis.deploy_task.apply_async") as app_task,
+            patch("deploy.apis.run_db_deploy.apply_async") as db_task,
+        ):
+            response = self.select(deploy=self.active_deploy)
+
+        self.assertEqual(response.status_code, 200, response.content)
+        app_task.assert_not_called()
+        db_task.assert_not_called()
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.active_revision_id, self.active_revision.pk)
+        self.assertEqual(self.service.selected_deploy_id, self.active_deploy.pk)
+
+    def test_failed_candidate_unselection_does_not_clear_active_projection(self):
+        self.candidate.status = DeploymentStatusChoices.FAILED
+        self.candidate.save(update_fields=["status"])
+
+        response = self.client.post(
+            "/deploy/unset_deploy/",
+            {
+                "service_id": str(self.service.pk),
+                "deploy_id": str(self.candidate.pk),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(response.json()["selection_persisted"])
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.active_revision_id, self.active_revision.pk)
+        self.assertEqual(self.service.selected_deploy_id, self.active_deploy.pk)
+        self.assertEqual(self.service.lifecycle_generation, 7)
+
+    def test_explicit_start_queues_application_task_and_initializes_fences(self):
+        with (
+            patch("deploy.apis.deploy_task.apply_async") as app_task,
+            patch("deploy.apis.run_db_deploy.apply_async") as db_task,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.start()
+
+        self.assertEqual(response.status_code, 202, response.content)
+        self.assertEqual(app_task.call_count, 1)
+        self.assertEqual(app_task.call_args.kwargs["args"], [str(self.candidate.pk)])
+        self.assertEqual(app_task.call_args.kwargs["task_id"], response.json()["task_id"])
+        db_task.assert_not_called()
+
+        self.service.refresh_from_db()
+        self.candidate.refresh_from_db()
+        self.assertEqual(self.service.status, SERVICE_STATUS_CHOICES.QUEUED)
+        self.assertEqual(self.service.desired_state, "running")
+        self.assertEqual(self.service.lifecycle_generation, 8)
+        self.assertEqual(self.service.task_id, response.json()["task_id"])
+        self.assertEqual(self.candidate.status, DeploymentStatusChoices.PENDING)
+        self.assertEqual(self.candidate.execution_task_id, response.json()["task_id"])
+        self.assertEqual(self.candidate.expected_lifecycle_generation, 8)
+        self.assertEqual(self.candidate.expected_active_revision_id, str(self.active_revision.pk))
+        # Queueing a candidate does not activate it before runtime readiness.
+        self.assertEqual(self.service.active_revision_id, self.active_revision.pk)
+
+    def test_explicit_start_routes_database_deployments_to_database_task(self):
+        db_deploy = Deploy.objects.create(
+            name="mysql-release",
+            service=self.service,
+            created_by=self.owner,
+            config={"platform": "mysql", "root_password": "test-password"},
+        )
+
+        with (
+            patch("deploy.apis.deploy_task.apply_async") as app_task,
+            patch("deploy.apis.run_db_deploy.apply_async") as db_task,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.start(db_deploy)
+
+        self.assertEqual(response.status_code, 202, response.content)
+        app_task.assert_not_called()
+        db_task.assert_called_once()
+        self.assertEqual(db_task.call_args.kwargs["args"], [str(db_deploy.pk)])
+        self.assertEqual(db_task.call_args.kwargs["task_id"], response.json()["task_id"])
+
+    def test_selection_permission_does_not_grant_explicit_start(self):
+        ServiceShare.objects.create(
+            service=self.service,
+            target_user=self.other,
+            shared_by=self.owner,
+            rules={"can_view": True, "can_deploy_select": True, "can_start": False},
+        )
+        with (
+            patch("deploy.apis.deploy_task.apply_async") as app_task,
+            patch("deploy.apis.run_db_deploy.apply_async") as db_task,
+        ):
+            selection = self.select(user=self.other)
+            start = self.start()
+
+        self.assertEqual(selection.status_code, 200, selection.content)
+        self.assertEqual(start.status_code, 403, start.content)
+        app_task.assert_not_called()
+        db_task.assert_not_called()
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.lifecycle_generation, 7)
+        self.assertEqual(self.service.active_revision_id, self.active_revision.pk)
+
+    def test_cross_service_candidate_is_rejected_without_queueing(self):
+        other_service = Service.objects.create(
+            name="selection-other-service",
+            user=self.owner,
+            plan=self.plan,
+            network=self.network,
+        )
+        foreign_deploy = Deploy.objects.create(
+            name="foreign-release",
+            service=other_service,
+            created_by=self.owner,
+            config={"platform": "docker"},
+        )
+        with (
+            patch("deploy.apis.deploy_task.apply_async") as app_task,
+            patch("deploy.apis.run_db_deploy.apply_async") as db_task,
+        ):
+            response = self.select(deploy=foreign_deploy)
+
+        self.assertEqual(response.status_code, 400)
+        app_task.assert_not_called()
+        db_task.assert_not_called()
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.lifecycle_generation, 7)
+
+    def test_explicit_start_still_rejects_a_busy_service(self):
+        Service.objects.filter(pk=self.service.pk).update(
+            status=SERVICE_STATUS_CHOICES.QUEUED,
+        )
+        with (
+            patch("deploy.apis.deploy_task.apply_async") as app_task,
+            patch("deploy.apis.run_db_deploy.apply_async") as db_task,
+        ):
+            response = self.start()
+
+        self.assertEqual(response.status_code, 409, response.content)
+        app_task.assert_not_called()
+        db_task.assert_not_called()
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.lifecycle_generation, 7)
+        self.candidate.refresh_from_db()
+        self.assertEqual(self.candidate.status, DeploymentStatusChoices.SUCCEEDED)
+
+    def test_ready_app_child_selection_does_not_dispatch_child_deployment(self):
+        from app_catalog.models import ApplicationInstance, ApplicationStatus
+
+        instance = ApplicationInstance.objects.create(
+            name="selection-ready-app",
+            catalog_id="selection-ready-app",
+            created_by=self.owner,
+            status=ApplicationStatus.RUNNING,
+        )
+        ApplicationInstanceService.objects.create(
+            instance=instance,
+            service=self.service,
+            deploy=self.active_deploy,
+            service_key="web",
+        )
+
+        with (
+            patch("deploy.apis.deploy_task.apply_async") as app_task,
+            patch("deploy.apis.run_db_deploy.apply_async") as db_task,
+        ):
+            response = self.select()
+
+        self.assertEqual(response.status_code, 200, response.content)
+        app_task.assert_not_called()
+        db_task.assert_not_called()
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.active_revision_id, self.active_revision.pk)
+        self.assertEqual(self.service.lifecycle_generation, 7)

@@ -259,8 +259,10 @@ def test_transient_registry_stream_error_keeps_retryability_and_root_cause(monke
 
     assert exc_info.value.recoverable is True
     assert exc_info.value.code == "TRANSIENT_REGISTRY_BUILD_ERROR"
-    assert exc_info.value.technical_message == message
-    assert exc_info.value.details["registry_error_code"] == "unknown"
+    assert exc_info.value.technical_message == "Docker build stream failed."
+    assert message not in repr(exc_info.value.details)
+    assert exc_info.value.details["build_error_message"] == "Docker build stream reported an error."
+    assert exc_info.value.details["registry_error_code"] == "UNKNOWN"
 
 def test_http_400_build_request_is_retried_with_minimal_profile(monkeypatch):
     class FakeApi:
@@ -498,16 +500,17 @@ def test_catalog_dockerhub_from_rewrite_skips_empty_and_invalid_mirrors():
     ) == (dockerfile, [])
 
 
-def test_build_stream_error_is_preserved_as_technical_diagnostic(monkeypatch):
+def test_build_stream_error_does_not_persist_arbitrary_stream_content(monkeypatch):
+    secret = "private-build-secret-123"
     message = (
         "unexpected status from HEAD request to "
-        "https://registry-1.docker.io/v2/library/wordpress/manifests/test: "
-        "403 Forbidden"
+        "https://registry-1.docker.io/v2/library/wordpress/manifests/test?token="
+        f"{secret}: 403 Forbidden"
     )
 
     class FakeApi:
         def build(self, **kwargs):
-            return iter([{"error": message}])
+            return iter([{"stream": f"failed with token={secret}"}, {"error": message}])
 
         def tag(self, *args, **kwargs):
             return True
@@ -524,9 +527,11 @@ def test_build_stream_error_is_preserved_as_technical_diagnostic(monkeypatch):
     with pytest.raises(image_manager.ImageBuildError) as exc_info:
         image.create()
 
-    assert exc_info.value.technical_message == message
-    assert exc_info.value.details["technical_message"] == message
-    assert exc_info.value.details["build_log"][-1]["error"] == message
+    assert exc_info.value.technical_message == "Docker build stream failed."
+    assert exc_info.value.details["technical_message"] == "Docker build stream failed."
+    assert exc_info.value.details["build_error_message"] == "Docker build stream reported an error."
+    assert "build_log" not in exc_info.value.details
+    assert secret not in repr(exc_info.value.details)
 
 
 def test_dockerfile_generator_mirrors_only_catalog_managed_images(monkeypatch):

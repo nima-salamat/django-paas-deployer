@@ -34,6 +34,7 @@ from typing import Any
 
 from celery import shared_task
 from django.db import transaction
+from django.db.utils import InterfaceError, OperationalError
 from django.utils import timezone
 
 from core.global_settings.config import SERVICE_STATUS_CHOICES  # type: ignore
@@ -201,12 +202,9 @@ def _finalize_owned_deployment_failure(deploy_id, task_id: str, error: Deploymen
     diagnostic_keys = (
         "registry_error",
         "registry_error_code",
-        "registry_error_message",
-        "registry_error_detail",
         "registry_error_retryable",
         "registry_error_retry_reason",
         "build_error_message",
-        "build_log",
         "base_image_refs",
         "base_image_registries",
         "cache_sources",
@@ -340,6 +338,42 @@ def deploy(self, deploy_id) -> None:
             .filter(pk=deploy_id)
             .first()
         )
+    except (OperationalError, InterfaceError) as exc:
+        error = DeploymentError(
+            "Deployment could not be loaded because the database is temporarily unavailable.",
+            stage="deployment_routing",
+            recoverable=True,
+            code="DEPLOYMENT_PREFETCH_DATABASE_UNAVAILABLE",
+            category="transient_database_error",
+            technical_message=f"Database prefetch failed ({type(exc).__name__}).",
+            user_message="Deployment processing will be retried because the database is temporarily unavailable.",
+            details={"exception_type": type(exc).__name__},
+        )
+        try:
+            retry_owner = Deploy.objects.filter(
+                pk=deploy_id,
+                execution_task_id=str(self.request.id),
+                service__task_id=str(self.request.id),
+                status__in=(DeploymentStatusChoices.PENDING, DeploymentStatusChoices.RUNNING),
+                cancel_requested=False,
+            ).exists()
+        except (OperationalError, InterfaceError) as ownership_exc:
+            # Ownership is unknown, so do not terminalize. Requeue this same
+            # task id within its existing budget; execution rechecks ownership
+            # under the normal database lock before any deployment mutation.
+            if self.request.retries < self.max_retries:
+                raise self.retry(exc=error)
+            raise error from ownership_exc
+        if retry_owner and self.request.retries < self.max_retries:
+            raise self.retry(exc=error)
+        if retry_owner:
+            _finalize_owned_deployment_failure(deploy_id, str(self.request.id), error)
+        raise error from exc
+    except Exception as exc:
+        translated = to_deployment_error(exc, stage="deployment_routing")
+        logger.exception("Unexpected database-platform guard failure for deploy_id=%s", deploy_id)
+        raise translated from exc
+    try:
         if deploy_item is not None:
             cfg = parse_config(deploy_item.config)
             # The Service Plan is the authoritative runtime family.
@@ -398,8 +432,8 @@ def deploy(self, deploy_id) -> None:
         # DeploymentError with recoverable=True MAY be retried.  Others
         # are permanent.  Legacy code retried on ANY DeploymentError,
         # wasting resources on bad Dockerfiles.
-        retry_owner = (
-            Deploy.objects.filter(
+        try:
+            retry_owner = Deploy.objects.filter(
                 pk=deploy_id,
                 execution_task_id=str(self.request.id),
                 service__task_id=str(self.request.id),
@@ -409,7 +443,11 @@ def deploy(self, deploy_id) -> None:
                 ),
                 cancel_requested=False,
             ).exists()
-        )
+        except (OperationalError, InterfaceError) as ownership_exc:
+            if getattr(exc, "recoverable", False) and self.request.retries < self.max_retries:
+                raise self.retry(exc=exc)
+            # Without a successful owner check, never write terminal state.
+            raise exc from ownership_exc
         if (
             getattr(exc, "recoverable", False)
             and retry_owner

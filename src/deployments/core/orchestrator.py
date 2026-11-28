@@ -1064,12 +1064,9 @@ class DeploymentOrchestrator:
         diagnostic_keys = (
             "registry_error",
             "registry_error_code",
-            "registry_error_message",
-            "registry_error_detail",
             "registry_error_retryable",
             "registry_error_retry_reason",
             "build_error_message",
-            "build_log",
             "base_image_refs",
             "base_image_registries",
             "cache_sources",

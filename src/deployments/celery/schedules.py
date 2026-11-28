@@ -5,6 +5,7 @@ import logging
 import threading
 import time
 import uuid
+from contextvars import ContextVar
 from functools import wraps
 
 from celery import shared_task
@@ -56,6 +57,14 @@ from .monitoring.actions import (
 )
 
 logger = logging.getLogger(__name__)
+_monitor_lease_loss: ContextVar[threading.Event | None] = ContextVar(
+    "monitor_lease_loss", default=None
+)
+
+
+def _monitor_lease_lost() -> bool:
+    event = _monitor_lease_loss.get()
+    return bool(event and event.is_set())
 
 # Stages where a container is not expected yet OR is still initialising
 # (MySQL/MariaDB official entrypoint can take 30-120 s after the container
@@ -262,6 +271,7 @@ def _distributed_scheduler_gate(task):
             return {"status": "scheduler_unavailable", "error": str(exc)[:500]}
 
         stopped = threading.Event()
+        lease_lost = threading.Event()
 
         def renew_lease():
             script = (
@@ -271,9 +281,11 @@ def _distributed_scheduler_gate(task):
             while not stopped.wait(max(1, lock_seconds // 3)):
                 try:
                     if not client.eval(script, 1, lock_key, token, lock_seconds):
+                        lease_lost.set()
                         logger.error("Monitor scheduler lease ownership was lost")
                         return
                 except Exception:
+                    lease_lost.set()
                     logger.exception("Unable to renew monitor scheduler lease")
                     return
 
@@ -288,9 +300,30 @@ def _distributed_scheduler_gate(task):
             now = int(time.time())
             if now - last < interval:
                 return {"status": "throttled", "next_in": interval - (now - last)}
-            result = task(self, *args, **kwargs)
+            lease_context = _monitor_lease_loss.set(lease_lost)
+            try:
+                result = task(self, *args, **kwargs)
+            finally:
+                _monitor_lease_loss.reset(lease_context)
+            if lease_lost.is_set():
+                return {"status": "lease_lost"}
             if isinstance(result, dict) and result.get("status") == "ok":
-                client.set(run_key, int(time.time()), ex=max(lock_seconds * 3, interval * 3))
+                # Cadence is written only while this exact owner still holds
+                # the lease, in the same Redis operation that validates it.
+                wrote = client.eval(
+                    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+                    "redis.call('set', KEYS[2], ARGV[2], 'EX', ARGV[3]); return 1 "
+                    "else return 0 end",
+                    2,
+                    lock_key,
+                    run_key,
+                    token,
+                    int(time.time()),
+                    max(lock_seconds * 3, interval * 3),
+                )
+                if not wrote:
+                    lease_lost.set()
+                    return {"status": "lease_lost"}
             return result
         finally:
             stopped.set()
@@ -326,17 +359,23 @@ def monitor_services(self):
 
     # Finalize cancellations that never reached a worker. This is especially
     # important for timeout requests raised while a deployment is still pending.
+    if _monitor_lease_lost():
+        return {"status": "lease_lost"}
     _finalize_pending_cancellations()
 
     # ------------------------------------------------------------------
     # 1. Active deployments (pipeline progress / timeout)
     # ------------------------------------------------------------------
+    if _monitor_lease_lost():
+        return {"status": "lease_lost"}
     deployments = (
         Deploy.objects
         .select_related("service")
         .filter(status__in=ACTIVE_DEPLOY_STATUSES)
     )
     for deploy in deployments:
+        if _monitor_lease_lost():
+            return {"status": "lease_lost"}
         try:
             _reconcile_active_deploy(deploy)
         except Exception:
@@ -345,16 +384,28 @@ def monitor_services(self):
     # ------------------------------------------------------------------
     # 2. Services that need runtime reconciliation
     # ------------------------------------------------------------------
+    if _monitor_lease_lost():
+        return {"status": "lease_lost"}
     _retry_orphaned_queued_deploys()
+    if _monitor_lease_lost():
+        return {"status": "lease_lost"}
     _recover_stale_pending_deploys(policies)
+    if _monitor_lease_lost():
+        return {"status": "lease_lost"}
     _recover_stale_running_deploys(policies)
+    if _monitor_lease_lost():
+        return {"status": "lease_lost"}
     _reconcile_base_runtime_builds(policies)
+    if _monitor_lease_lost():
+        return {"status": "lease_lost"}
     services = (
         Service.objects
         .select_related("active_revision")
         .filter(status__in=ACTIVE_SERVICE_STATUSES)[: int(policies["monitor_batch_size"])]
     )
     for service in services:
+        if _monitor_lease_lost():
+            return {"status": "lease_lost"}
         try:
             if _reconcile_desired_state(service):
                 continue
@@ -384,6 +435,8 @@ def _finalize_pending_cancellations() -> None:
         .order_by("updated_at")[: int(runtime_policies()["monitor_batch_size"])]
     )
     for deploy in candidates:
+        if _monitor_lease_lost():
+            return
         try:
             StateManager.finalize_pending_cancellation(
                 deploy.pk,
@@ -429,6 +482,8 @@ def _retry_orphaned_queued_deploys() -> None:
         .order_by("created_at")[: int(runtime_policies()["monitor_batch_size"])]
     )
     for deploy in candidates:
+        if _monitor_lease_lost():
+            return
         service = deploy.service
         if service is None or service.status != SERVICE_STATUS_CHOICES.QUEUED:
             continue
@@ -577,6 +632,8 @@ def _recover_stale_pending_deploys(policies) -> None:
     )
     runtime = SwarmRuntime()
     for deploy in candidates:
+        if _monitor_lease_lost():
+            return
         try:
             _recover_stale_swarm_worker_without_ready_runtime(
                 deploy,
@@ -619,6 +676,8 @@ def _recover_stale_running_deploys(policies) -> None:
         .order_by("worker_heartbeat_at")[: int(policies.get("monitor_batch_size", 50))]
     )
     for deploy in candidates:
+        if _monitor_lease_lost():
+            return
         try:
             service_name = deploy.service.get_docker_service_name()
             container = Container(service_name)
@@ -1292,6 +1351,8 @@ def _recover_stale_running_deploys_swarm(policies) -> None:
     )
     runtime = SwarmRuntime()
     for deploy in candidates:
+        if _monitor_lease_lost():
+            return
         try:
             service_name = deploy.service.get_docker_service_name()
             state = runtime.inspect_service(service_name)
@@ -1512,6 +1573,8 @@ def _recover_stale_running_deploys_swarm(policies) -> None:
             logger.exception("Swarm stale deployment recovery failed for deploy=%s", deploy.pk)
 
 def _reconcile_active_deploy(deploy: Deploy) -> None:
+    if _monitor_lease_lost():
+        return
     if swarm_enabled():
         return _reconcile_active_deploy_swarm(deploy)
     """
@@ -1540,6 +1603,9 @@ def _reconcile_active_deploy(deploy: Deploy) -> None:
         is_running = False
         status_raw = "error"
 
+    if _monitor_lease_lost():
+        return
+
     now = timezone.now()
 
     with transaction.atomic():
@@ -1559,6 +1625,9 @@ def _reconcile_active_deploy(deploy: Deploy) -> None:
             # let the monitor race it by declaring a second terminal failure.
             return
 
+        if _monitor_lease_lost():
+            return
+
         service = locked.service
 
         # 1. Timeout check. The phase deadline is authoritative:
@@ -1568,6 +1637,8 @@ def _reconcile_active_deploy(deploy: Deploy) -> None:
             from deploy.base_images import deployment_phase_remaining_seconds
             remaining = deployment_phase_remaining_seconds(locked, now=now)
             if remaining is not None and remaining <= 0:
+                if _monitor_lease_lost():
+                    return
                 mark_deploy_timeout(
                     deploy=locked,
                     container_exists=exists,
@@ -1578,6 +1649,8 @@ def _reconcile_active_deploy(deploy: Deploy) -> None:
         # 2. Pending deployment
         if locked.status == DeploymentStatusChoices.PENDING:
             if is_running:
+                if _monitor_lease_lost():
+                    return
                 StateManager.transition_deploy(
                     locked.pk,
                     DeploymentStatusChoices.RUNNING,
@@ -1626,6 +1699,8 @@ def _reconcile_active_deploy(deploy: Deploy) -> None:
                     if not exists
                     else f"Deployment container is not running (status: {status_raw})."
                 )
+                if _monitor_lease_lost():
+                    return
                 mark_deploy_failed(
                     deploy=locked,
                     message=message,
@@ -1642,6 +1717,8 @@ def _reconcile_active_deploy(deploy: Deploy) -> None:
 
         # 4. Rollback
         if locked.status == DeploymentStatusChoices.ROLLING_BACK:
+            if _monitor_lease_lost():
+                return
             if is_running:
                 mark_rollback_complete(locked)
             else:
@@ -1651,6 +1728,8 @@ def _reconcile_active_deploy(deploy: Deploy) -> None:
 
 
 def _reconcile_active_deploy_swarm(deploy: Deploy) -> None:
+    if _monitor_lease_lost():
+        return
     runtime = SwarmRuntime()
     service_name = deploy.service.get_docker_service_name()
     try:
@@ -1665,6 +1744,8 @@ def _reconcile_active_deploy_swarm(deploy: Deploy) -> None:
         # The service can legitimately be missing during a user-driven stop or
         # an in-flight replacement. The lifecycle worker owns such mutations.
         return
+    if _monitor_lease_lost():
+        return
     running, group_failed, group_observations = _swarm_process_group_health(
         runtime, deploy.service, deploy=deploy
     )
@@ -1672,6 +1753,8 @@ def _reconcile_active_deploy_swarm(deploy: Deploy) -> None:
     with transaction.atomic():
         locked = Deploy.objects.select_for_update().select_related("service").filter(pk=deploy.pk).first()
         if not locked or locked.status not in ACTIVE_DEPLOY_STATUSES or locked.cancel_requested:
+            return
+        if _monitor_lease_lost():
             return
         labels = dict(getattr(state, "labels", {}) or {})
         observed_release = str(labels.get("release.id") or "")
@@ -1685,6 +1768,8 @@ def _reconcile_active_deploy_swarm(deploy: Deploy) -> None:
         )
         expected_revision = str(getattr(locked, "revision_id", "") or "")
         if expected_release and observed_release and observed_release != expected_release:
+            if _monitor_lease_lost():
+                return
             current = {
                 "reconciliation_required": True,
                 "status_message": "Runtime release identity differs from the authoritative deployment.",
@@ -1693,6 +1778,8 @@ def _reconcile_active_deploy_swarm(deploy: Deploy) -> None:
             logger.warning("Runtime release drift for deploy=%s expected=%s observed=%s", locked.pk, expected_release, observed_release)
             return
         if expected_revision and observed_revision and observed_revision != expected_revision:
+            if _monitor_lease_lost():
+                return
             Deploy.objects.filter(pk=locked.pk).update(
                 reconciliation_required=True,
                 status_message="Runtime revision identity differs from the authoritative deployment.",
@@ -1706,6 +1793,8 @@ def _reconcile_active_deploy_swarm(deploy: Deploy) -> None:
             from deploy.base_images import deployment_phase_remaining_seconds
             remaining = deployment_phase_remaining_seconds(locked, now=now)
             if remaining is not None and remaining <= 0:
+                if _monitor_lease_lost():
+                    return
                 mark_deploy_timeout(
                     deploy=locked,
                     container_exists=bool(state),
@@ -1734,6 +1823,8 @@ def _reconcile_active_deploy_swarm(deploy: Deploy) -> None:
                     group_observations,
                 )
                 return
+            if _monitor_lease_lost():
+                return
             mark_deploy_failed(
                 deploy=locked,
                 message="The Swarm service has no running task and no active restart attempt remains.",
@@ -1745,6 +1836,8 @@ def _reconcile_active_deploy_swarm(deploy: Deploy) -> None:
             )
             return
         if locked.status == DeploymentStatusChoices.ROLLING_BACK:
+            if _monitor_lease_lost():
+                return
             if running:
                 mark_rollback_complete(locked)
             else:
@@ -1772,6 +1865,8 @@ def _is_database_service(service: Service, deploy: Deploy | None = None) -> bool
 
 def _queue_desired_state_deployment(service: Service, deploy: Deploy) -> None:
     """Re-dispatch an unavailable service through its platform-specific worker."""
+    if _monitor_lease_lost():
+        return
     from deployments.celery.tasks import deploy as app_deploy, run_db_deploy
     from deployments.core.db_deployer import DB_PLATFORMS
 
@@ -1793,6 +1888,8 @@ def _queue_desired_state_deployment(service: Service, deploy: Deploy) -> None:
 
 def _reconcile_desired_state(service: Service) -> bool:
     """Drive observed runtime toward Service.desired_state."""
+    if _monitor_lease_lost():
+        return False
     if swarm_enabled() and _service_has_active_native_deployment(service):
         # A native deployment owns runtime mutation until it commits a terminal
         # state. Never queue a stop/start reconciliation from a stale Service
@@ -1826,6 +1923,8 @@ def _reconcile_desired_state(service: Service) -> bool:
                 return False
             if service.status != SERVICE_STATUS_CHOICES.STOPPING:
                 try:
+                    if _monitor_lease_lost():
+                        return False
                     from deployments.celery.tasks import stop as stop_service
                     stop_service.apply_async(
                         args=[str(service.pk)],
@@ -1868,6 +1967,8 @@ def _reconcile_desired_state(service: Service) -> bool:
             return False
         if service.status != SERVICE_STATUS_CHOICES.STOPPING:
             try:
+                if _monitor_lease_lost():
+                    return False
                 from deployments.celery.tasks import stop as stop_service
                 stop_service.delay(str(service.pk))
                 logger.info("Queued stop reconciliation for service %s.", service.pk)
@@ -1897,6 +1998,8 @@ def _reconcile_desired_state(service: Service) -> bool:
 
 
 def _reconcile_service_runtime(service: Service) -> None:
+    if _monitor_lease_lost():
+        return
     if swarm_enabled():
         _reconcile_service_runtime_swarm(service)
         return
@@ -1930,6 +2033,9 @@ def _reconcile_service_runtime(service: Service) -> None:
         is_running = False
         status_raw = "error"
 
+    if _monitor_lease_lost():
+        return
+
     now = timezone.now()
     deploy = get_active_deploy(service)
 
@@ -1958,6 +2064,8 @@ def _reconcile_service_runtime(service: Service) -> None:
         if locked.status in (SERVICE_STATUS_CHOICES.RUNNING, SERVICE_STATUS_CHOICES.SUCCEEDED):
             if not is_running:
                 message = f"Service container is not running (status: {status_raw})."
+                if _monitor_lease_lost():
+                    return
                 mark_service_failed(
                     service=locked,
                     message=message,
@@ -1970,6 +2078,8 @@ def _reconcile_service_runtime(service: Service) -> None:
                 )
             elif locked.status == SERVICE_STATUS_CHOICES.SUCCEEDED:
                 # Legacy succeeded row — upgrade to running
+                if _monitor_lease_lost():
+                    return
                 mark_service_running(locked, deploy=deploy)
             return
 
@@ -1981,6 +2091,8 @@ def _reconcile_service_runtime(service: Service) -> None:
             if locked.deploy_started:
                 minutes_elapsed = (now - locked.deploy_started).total_seconds() / 60.0
                 if minutes_elapsed >= int(policies["queued_timeout_minutes"]):
+                    if _monitor_lease_lost():
+                        return
                     mark_service_failed(
                         service=locked,
                         message="Service stuck in queue/deploying beyond timeout.",
@@ -1995,6 +2107,8 @@ def _reconcile_service_runtime(service: Service) -> None:
 
             # Container already running → transition to running
             if is_running:
+                if _monitor_lease_lost():
+                    return
                 mark_service_running(locked, deploy=deploy)
             return
 
@@ -2003,6 +2117,8 @@ def _reconcile_service_runtime(service: Service) -> None:
         # ------------------------------------------------------------------
         if locked.status == SERVICE_STATUS_CHOICES.STOPPING:
             if not is_running:
+                if _monitor_lease_lost():
+                    return
                 mark_service_stopped(locked, deploy=deploy)
                 return
 
@@ -2010,6 +2126,8 @@ def _reconcile_service_runtime(service: Service) -> None:
             if locked.deploy_started:
                 minutes_elapsed = (now - locked.deploy_started).total_seconds() / 60.0
                 if minutes_elapsed >= int(policies["stop_timeout_minutes"]):
+                    if _monitor_lease_lost():
+                        return
                     try:
                         container.stop(timeout=5)
                         container.remove()
@@ -2143,9 +2261,13 @@ def _service_has_active_native_deployment(service: Service) -> bool:
 
 
 def _reconcile_service_runtime_swarm(service: Service) -> None:
+    if _monitor_lease_lost():
+        return
 
     try:
         with acquire_service_deployment_lock(service.pk):
+            if _monitor_lease_lost():
+                return
             locked = (
                 Service.objects
                 .select_related("active_revision")
@@ -2189,6 +2311,8 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
             backend_runtime = getattr(runtime, "runtime", None) or runtime
 
             def cleanup_stopped_task_containers() -> None:
+                if _monitor_lease_lost():
+                    return
                 cleanup = getattr(
                     backend_runtime,
                     "cleanup_stopped_task_containers",
@@ -2223,6 +2347,8 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
             # broken application may still have fully inspectable terminal
             # task containers even when runtime observation cannot determine
             # the current state.
+            if _monitor_lease_lost():
+                return
             cleanup_stopped_task_containers()
 
             try:
@@ -2237,6 +2363,8 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
                 )
             except Exception as exc:
                 logger.warning("Swarm runtime observation failed for service %s: %s", service.pk, exc)
+                return
+            if _monitor_lease_lost():
                 return
 
             desired_state = str(getattr(service, "desired_state", "") or "").lower()
@@ -2398,6 +2526,8 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
                         service.pk, decision.reason_code, decision.details,
                     )
                 with transaction.atomic():
+                    if _monitor_lease_lost():
+                        return
                     locked = Service.objects.select_for_update().filter(pk=service.pk).first()
                     if not locked:
                         return
@@ -2461,6 +2591,8 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
                     resource_name=observed.identity.resource_name(),
                 )
             try:
+                if _monitor_lease_lost():
+                    return
                 result = ReconciliationExecutor().execute(
                     decision,
                     desired=desired,
@@ -2480,6 +2612,8 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
             if result is None:
                 return
             with transaction.atomic():
+                if _monitor_lease_lost():
+                    return
                 locked = Service.objects.select_for_update().filter(pk=service.pk).first()
                 if not locked:
                     return
@@ -2532,6 +2666,8 @@ def _reconcile_base_runtime_builds(policies: dict) -> None:
         build_started_at__lt=cutoff,
     ).order_by("build_started_at")[: int(policies["monitor_batch_size"])]
     for row in stale:
+        if _monitor_lease_lost():
+            return
         try:
             # retry_pending is still part of the same bounded base-image phase.
             # Once the deadline is exceeded, the build owner must be fenced

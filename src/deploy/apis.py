@@ -1804,20 +1804,6 @@ def set_deploy_apiview(request):
     try:
         with transaction.atomic():
             service_item = _lock_service_for_user(service_id, request.user)
-
-            if service_item.status in (
-                SERVICE_STATUS_CHOICES.QUEUED,
-                SERVICE_STATUS_CHOICES.DEPLOYING,
-                SERVICE_STATUS_CHOICES.STOPPING,
-            ):
-                return Response(
-                    {
-                        "result": "error",
-                        "detail": _("You can't select deploy in (queued, deploying, stopping) modes."),
-                    },
-                    status=status.HTTP_409_CONFLICT,
-                )
-
             deploy_item = Deploy.objects.select_related("service").get(id=deploy_id)
 
             if str(deploy_item.service_id) != str(service_item.id):
@@ -1829,10 +1815,9 @@ def set_deploy_apiview(request):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            # Keep the legacy selected_deploy field as a projection of runtime
-            # authority. When a different revision is chosen, perform a real
-            # rollout through the same fenced path as POST /<id>/start/ instead
-            # of pretending that selection alone activated it.
+            # Selection is a request-local candidate choice. It must not change
+            # runtime state or use selected_deploy, which is a projection of the
+            # active revision. Execution is only available through /<id>/start/.
             is_owner = str(service_item.user_id) == str(request.user.id)
             is_staff = bool(
                 getattr(request.user, "is_staff", False)
@@ -1850,25 +1835,6 @@ def set_deploy_apiview(request):
                         },
                         status=status.HTTP_403_FORBIDDEN,
                     )
-
-            is_active_and_running = (
-                deploy_item.status == DeploymentStatusChoices.SUCCEEDED
-                and bool(deploy_item.revision_id)
-                and str(service_item.active_revision_id or "") == str(deploy_item.revision_id)
-                and service_item.status == SERVICE_STATUS_CHOICES.RUNNING
-                and str(service_item.desired_state or "").lower() != "stopped"
-            )
-            if not is_active_and_running:
-                # Shared users must also hold can_start; the helper enforces it.
-                return _queue_deploy_start(request, deploy_item)
-
-            Service.objects.filter(
-                pk=service_item.pk,
-                active_revision_id=deploy_item.revision_id,
-            ).update(
-                selected_deploy_id=deploy_item.pk,
-                selected_deploy_at=timezone.now(),
-            )
 
     except Service.DoesNotExist:
         return Response(
@@ -1895,7 +1861,14 @@ def set_deploy_apiview(request):
     return Response(
         {
             "result": "success",
-            "detail": _(f"Deploy {deploy_item.name} selected."),
+            "detail": _(
+                f"Deploy {deploy_item.name} selected as a candidate. "
+                "Start it explicitly to deploy."
+            ),
+            "candidate_deploy": str(deploy_item.id),
+            "selection_persisted": False,
+            # Kept for clients of the legacy response shape. This is only the
+            # candidate acknowledged by this request, never Service authority.
             "selected_deploy": str(deploy_item.id),
         },
         status=status.HTTP_200_OK,
@@ -1918,21 +1891,16 @@ def unset_deploy_apiview(request):
     try:
         with transaction.atomic():
             service_item = _lock_service_for_user(service_id, request.user)
+            deploy_item = Deploy.objects.select_related("service").get(id=deploy_id)
 
-            if service_item.status in (
-                SERVICE_STATUS_CHOICES.QUEUED,
-                SERVICE_STATUS_CHOICES.DEPLOYING,
-                SERVICE_STATUS_CHOICES.STOPPING,
-            ):
+            if str(deploy_item.service_id) != str(service_item.id):
                 return Response(
                     {
                         "result": "error",
-                        "detail": _("You can't unselect deploy in (queued, deploying, stopping) modes."),
+                        "detail": _("Deploy does not belong to this service."),
                     },
-                    status=status.HTTP_409_CONFLICT,
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
-
-            deploy_item = Deploy.objects.select_related("service").get(id=deploy_id)
 
             is_owner = str(service_item.user_id) == str(request.user.id)
             is_staff = bool(
@@ -1951,33 +1919,6 @@ def unset_deploy_apiview(request):
                         },
                         status=status.HTTP_403_FORBIDDEN,
                     )
-
-            if (
-                str(service_item.selected_deploy_id or "")
-                != str(deploy_item.pk)
-            ):
-                return Response(
-                    {
-                        "result": "error",
-                        "detail": _("This deploy is not selected for the service."),
-                    },
-                    status=status.HTTP_409_CONFLICT,
-                )
-
-            if str(service_item.active_revision_id or "") == str(deploy_item.revision_id or ""):
-                return Response(
-                    {
-                        "result": "error",
-                        "detail": _("The active release cannot be unselected without a runtime stop or rollback."),
-                        "code": "runtime_activation_required",
-                    },
-                    status=status.HTTP_409_CONFLICT,
-                )
-
-            Service.objects.filter(pk=service_item.pk).update(
-                selected_deploy_id=None,
-                selected_deploy_at=timezone.now(),
-            )
 
     except Service.DoesNotExist:
         return Response(
@@ -2004,7 +1945,11 @@ def unset_deploy_apiview(request):
     return Response(
         {
             "result": "success",
-            "detail": _(f"Deploy {deploy_item.name} unselected."),
+            "detail": _(
+                f"Deploy {deploy_item.name} is no longer the request-local candidate. "
+                "The active Deployment projection was not changed."
+            ),
+            "selection_persisted": False,
         },
         status=status.HTTP_200_OK,
     )

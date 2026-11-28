@@ -74,7 +74,12 @@ def finish_outbox_dispatch() -> None:
         schedule_outbox_dispatch()
 SENSITIVE_KEY_RE = re.compile(r"(password|secret|token|api[_-]?key|private[_-]?key|authorization)", re.I)
 SENSITIVE_VALUE_RE = re.compile(
-    r"(?i)(password|secret|token|api[_-]?key|authorization)\s*([:=])\s*([^\s,;]+)"
+    r"(?i)(password|secret|token|api[_-]?key|authorization)\s*([:=])\s*([^\s,;&]+)"
+)
+BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
+URL_USERINFO_RE = re.compile(r"(://)[^/@\s]+@")
+SENSITIVE_QUERY_RE = re.compile(
+    r"(?i)([?&](?:password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization)=)[^&#\s]*"
 )
 
 
@@ -88,6 +93,9 @@ def sanitize(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [sanitize(item) for item in value]
     if isinstance(value, str):
+        value = BEARER_RE.sub("Bearer [REDACTED]", value)
+        value = URL_USERINFO_RE.sub(r"\1[REDACTED]@", value)
+        value = SENSITIVE_QUERY_RE.sub(r"\1[REDACTED]", value)
         return SENSITIVE_VALUE_RE.sub(r"\1\2[REDACTED]", value)
     return value
 
@@ -141,6 +149,10 @@ class DeploymentEventPipeline:
                 payload["details"] = details
         if traceback_text:
             payload["traceback"] = sanitize(traceback_text)
+
+        # Sanitize once more after every field, including exception metadata,
+        # has been assembled. This is the payload persisted and projected.
+        payload = sanitize(payload)
 
 
         # Durable outbox is the authoritative event journal. Deployment logs

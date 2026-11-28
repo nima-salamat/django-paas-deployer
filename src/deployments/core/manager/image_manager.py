@@ -360,7 +360,7 @@ def _compact_build_log_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_stream_error_metadata(build_log: list[dict[str, Any]]) -> dict[str, Any]:
-    """Extract registry code/details and conservative retry guidance from a build error."""
+    """Keep only bounded classification from an untrusted Docker build stream."""
     error_chunk = next(
         (
             item for item in reversed(build_log)
@@ -384,14 +384,14 @@ def _build_stream_error_metadata(build_log: list[dict[str, Any]]) -> dict[str, A
         combined,
         flags=re.IGNORECASE,
     )
-    registry_code = str(
+    observed_registry_code = str(
         detail.get("code")
         or (registry_match.group(1) if registry_match else "")
     ).strip()
-    normalized_code = registry_code.upper()
+    normalized_code = observed_registry_code.upper()
 
     is_registry_error = bool(
-        registry_code
+        observed_registry_code
         or "registry" in combined
         or "manifest unknown" in combined
         or "blob unknown" in combined
@@ -404,6 +404,15 @@ def _build_stream_error_metadata(build_log: list[dict[str, Any]]) -> dict[str, A
         "RATE_LIMIT_EXCEEDED",
         "REGISTRY_UNAVAILABLE",
     }
+    safe_registry_codes = transient_registry_codes | {
+        "MANIFEST_UNKNOWN",
+        "BLOB_UNKNOWN",
+        "DENIED",
+        "NAME_UNKNOWN",
+        "UNAUTHORIZED",
+        "INVALID_CREDENTIALS",
+    }
+    registry_code = normalized_code if normalized_code in safe_registry_codes else ""
     transient_markers = (
         "temporarily unavailable",
         "connection reset",
@@ -421,18 +430,13 @@ def _build_stream_error_metadata(build_log: list[dict[str, Any]]) -> dict[str, A
         )
     )
 
-    result: dict[str, Any] = {
-        "build_log": build_log[-20:],
-        "build_error_message": message[:4000],
-    }
+    # Build output can contain credentials or arbitrary source/configuration
+    # values. Do not place it in durable failure metadata.
+    result: dict[str, Any] = {"build_error_message": "Docker build stream reported an error."}
     if is_registry_error:
         result["registry_error"] = True
     if registry_code:
         result["registry_error_code"] = registry_code[:128]
-    if detail_message:
-        result["registry_error_message"] = detail_message[:4000]
-    if detail.get("detail") is not None:
-        result["registry_error_detail"] = str(detail.get("detail"))[:4000]
     if retryable:
         result["registry_error_retryable"] = True
         result["registry_error_retry_reason"] = (
@@ -655,19 +659,19 @@ class Image(Client):
             if "stream" in chunk:
                 msg = (chunk.get("stream") or "").strip()
                 if msg:
-                    logger.info(msg)
+                    logger.info("Docker build stream progress received.")
             elif "status" in chunk:
                 status = chunk.get("status")
                 progress = chunk.get("progress")
                 if progress:
-                    logger.info("%s %s", status, progress)
+                    logger.info("Docker build status update received.")
                 else:
-                    logger.info("%s", status)
+                    logger.info("Docker build status update received.")
             elif "error" in chunk:
-                logger.error(chunk.get("error"))
-                raise BuildError(chunk.get("error"), build_log=[chunk])
+                logger.error("Docker build stream reported an error.")
+                raise BuildError("Docker build stream failed.", build_log=[chunk])
             else:
-                logger.debug("Build chunk: %s", chunk)
+                logger.debug("Unclassified Docker build stream item received.")
 
 
     def _tag_image(self, image_id: str) -> None:
@@ -824,7 +828,7 @@ class Image(Client):
                 if "stream" in chunk:
                     msg = (chunk.get("stream") or "").strip()
                     if msg:
-                        logger.info(msg)
+                        logger.info("Docker build stream progress received.")
                         m = re.search(r"Successfully built ([0-9a-f]{12,})", msg, re.IGNORECASE)
                         if m:
                             image_id = m.group(1)
@@ -834,26 +838,19 @@ class Image(Client):
                 elif "status" in chunk:
                     status = chunk.get("status")
                     progress = chunk.get("progress")
-                    logger.info("%s %s" % (status, progress) if progress else "%s" % status)
+                    logger.info("Docker build status update received.")
                 elif "error" in chunk or "errorDetail" in chunk:
                     error_detail = chunk.get("errorDetail")
                     error_detail = error_detail if isinstance(error_detail, dict) else {}
-                    err = (
-                        chunk.get("error")
-                        or error_detail.get("message")
-                        or error_detail.get("detail")
-                        or "Docker image build failed without an error message."
-                    )
                     error_metadata = _build_stream_error_metadata(build_log)
                     logger.error(
-                        "Docker build stream failed: %s (registry_code=%s retryable=%s)",
-                        str(err)[:2000],
+                        "Docker build stream failed (registry_code=%s retryable=%s)",
                         error_metadata.get("registry_error_code") or "n/a",
                         error_metadata.get("registry_error_retryable", False),
                     )
-                    raise BuildError(str(err), build_log=list(build_log))
+                    raise BuildError("Docker build stream failed.", build_log=list(build_log))
                 else:
-                    logger.debug("Build chunk: %s", chunk)
+                    logger.debug("Unclassified Docker build stream item received.")
 
             if timed_out.is_set():
                 raise TimeoutError("Docker image build exceeded the configured build timeout.")
@@ -1360,7 +1357,7 @@ class Image(Client):
                     )
         except BuildError as exc:
             docker_api_reached = True
-            technical_message = str(exc).strip() or "Docker image build failed."
+            technical_message = "Docker build stream failed."
             build_log = [
                 _compact_build_log_chunk(item)
                 for item in (getattr(exc, "build_log", None) or [])

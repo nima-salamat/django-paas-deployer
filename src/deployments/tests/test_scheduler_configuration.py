@@ -1,6 +1,7 @@
 """Regression tests for deployment scheduler wiring."""
 
 from pathlib import Path
+from unittest.mock import Mock
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -58,6 +59,12 @@ def test_monitor_scheduler_lease_renews_during_long_reconciliation(monkeypatch):
 
         def eval(self, script, _numkeys, key, token, *args):
             self.get(key)
+            if "redis.call('set'" in script:
+                if self.values.get(key) != args[0]:
+                    return 0
+                self.values[token] = args[1]
+                self.deadlines[token] = time.monotonic() + int(args[2])
+                return 1
             if self.values.get(key) != token:
                 return 0
             if "expire" in script:
@@ -91,6 +98,224 @@ def test_monitor_scheduler_lease_renews_during_long_reconciliation(monkeypatch):
     assert client.renewals >= 1
     assert client.deleted
     assert "deployer:monitor:lock" not in client.values
+    assert client.get("deployer:monitor:last_run") is not None
+
+
+def test_monitor_stops_after_lease_loss_and_old_owner_cannot_release_or_write_cadence(monkeypatch):
+    import sys
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from deployments.celery import schedules
+
+    renewal_failed = threading.Event()
+
+    class FakeRedis:
+        def __init__(self):
+            self.values = {}
+            self.fail_renewal = True
+
+        def set(self, key, value, nx=False, ex=None):
+            if nx and key in self.values:
+                return False
+            self.values[key] = value
+            return True
+
+        def get(self, key):
+            return self.values.get(key)
+
+        def eval(self, script, numkeys, key, token, *args):
+            if "expire" in script:
+                # Model expiry followed by a second monitor acquiring the key.
+                self.values[key] = "second-monitor-owner"
+                renewal_failed.set()
+                return 0
+            if "redis.call('set'" in script:
+                if self.values.get(key) != token:
+                    return 0
+                self.values[args[0]] = args[1]
+                return 1
+            if self.values.get(key) == token:
+                del self.values[key]
+                return 1
+            return 0
+
+    client = FakeRedis()
+    monkeypatch.setitem(sys.modules, "redis", SimpleNamespace(
+        Redis=SimpleNamespace(from_url=lambda *_args, **_kwargs: client)
+    ))
+    monkeypatch.setattr(schedules, "runtime_policies", lambda: {
+        "monitor_enabled": True,
+        "scheduler_lock_seconds": 5,
+        "monitor_interval_seconds": 1,
+    })
+    continue_scan = threading.Event()
+    mutations = []
+
+    def blocked_scan(_self):
+        continue_scan.wait(timeout=4)
+        if not schedules._monitor_lease_lost():
+            mutations.append("unsafe-next-operation")
+        return {"status": "ok"}
+
+    task = schedules._distributed_scheduler_gate(blocked_scan)
+    result_holder = []
+    runner = threading.Thread(
+        target=lambda: result_holder.append(
+            task(SimpleNamespace(request=SimpleNamespace(id="first-monitor")))
+        )
+    )
+    runner.start()
+    assert renewal_failed.wait(timeout=3)
+    continue_scan.set()
+    runner.join(timeout=3)
+
+    assert not runner.is_alive()
+    assert mutations == []
+    assert result_holder == [{"status": "lease_lost"}]
+    assert client.get("deployer:monitor:lock") == "second-monitor-owner"
+    assert client.get("deployer:monitor:last_run") is None
+
+
+def test_monitor_redis_renewal_exception_fails_closed(monkeypatch):
+    import sys
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from deployments.celery import schedules
+
+    class FakeRedis:
+        def __init__(self):
+            self.values = {}
+            self.renewal_raised = threading.Event()
+
+        def set(self, key, value, nx=False, ex=None):
+            self.values[key] = value
+            return True
+
+        def get(self, key):
+            return self.values.get(key)
+
+        def eval(self, script, _numkeys, key, token, *args):
+            if "expire" in script:
+                self.renewal_raised.set()
+                raise ConnectionError("redis unavailable")
+            if "redis.call('set'" in script and self.values.get(key) == token:
+                return 1
+            return 0
+
+    client = FakeRedis()
+    monkeypatch.setitem(sys.modules, "redis", SimpleNamespace(
+        Redis=SimpleNamespace(from_url=lambda *_args, **_kwargs: client)
+    ))
+    monkeypatch.setattr(schedules, "runtime_policies", lambda: {
+        "monitor_enabled": True,
+        "scheduler_lock_seconds": 5,
+        "monitor_interval_seconds": 1,
+    })
+    continue_scan = threading.Event()
+    entered_scan = threading.Event()
+
+    def blocked_scan(_self):
+        entered_scan.set()
+        continue_scan.wait(timeout=4)
+        assert schedules._monitor_lease_lost()
+        return {"status": "ok"}
+
+    task = schedules._distributed_scheduler_gate(blocked_scan)
+    result_holder = []
+    runner = threading.Thread(
+        target=lambda: result_holder.append(
+            task(SimpleNamespace(request=SimpleNamespace(id="redis-error-monitor")))
+        )
+    )
+    runner.start()
+    assert entered_scan.wait(timeout=2)
+    # Renewal interval is lock_seconds // 3; wait on the shared loss signal via
+    # the Redis fake, without allowing the monitor scan to continue yet.
+    assert client.renewal_raised.wait(timeout=3)
+    continue_scan.set()
+    runner.join(timeout=3)
+    assert not runner.is_alive()
+    assert result_holder == [{"status": "lease_lost"}]
+
+
+def test_monitor_scan_does_not_start_next_recovery_phase_after_lease_loss(monkeypatch):
+    import sys
+    import threading
+    from types import SimpleNamespace
+
+    from deployments.celery import schedules
+
+    renewal_failed = threading.Event()
+
+    class FakeRedis:
+        def __init__(self):
+            self.values = {}
+
+        def set(self, key, value, nx=False, ex=None):
+            if nx and key in self.values:
+                return False
+            self.values[key] = value
+            return True
+
+        def get(self, key):
+            return self.values.get(key)
+
+        def eval(self, script, _numkeys, key, token, *args):
+            if "expire" in script:
+                self.values[key] = "second-owner"
+                renewal_failed.set()
+                return 0
+            if "redis.call('set'" in script:
+                return int(self.values.get(key) == args[0])
+            if self.values.get(key) == token:
+                self.values.pop(key, None)
+                return 1
+            return 0
+
+    client = FakeRedis()
+    monkeypatch.setitem(sys.modules, "redis", SimpleNamespace(
+        Redis=SimpleNamespace(from_url=lambda *_args, **_kwargs: client)
+    ))
+    monkeypatch.setattr(schedules, "runtime_policies", lambda: {
+        "monitor_enabled": True,
+        "scheduler_lock_seconds": 5,
+        "monitor_interval_seconds": 1,
+    })
+    phase_entered = threading.Event()
+    release_phase = threading.Event()
+    next_phase = Mock()
+
+    def blocked_first_phase():
+        phase_entered.set()
+        assert release_phase.wait(timeout=4)
+
+    monkeypatch.setattr(schedules, "_finalize_pending_cancellations", blocked_first_phase)
+    monkeypatch.setattr(schedules, "_retry_orphaned_queued_deploys", next_phase)
+    task = schedules.monitor_services
+    result_holder = []
+
+    def run_monitor():
+        task.push_request(id="actual-monitor")
+        try:
+            result_holder.append(task.run())
+        finally:
+            task.pop_request()
+
+    runner = threading.Thread(target=run_monitor)
+    runner.start()
+    assert phase_entered.wait(timeout=2)
+    assert renewal_failed.wait(timeout=3)
+    release_phase.set()
+    runner.join(timeout=3)
+
+    assert not runner.is_alive()
+    assert result_holder == [{"status": "lease_lost"}]
+    next_phase.assert_not_called()
+    assert client.get("deployer:monitor:lock") == "second-owner"
 
 
 def test_desired_state_reconciliation_skips_while_active_deploy_owns_runtime():

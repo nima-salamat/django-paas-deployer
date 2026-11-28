@@ -74,3 +74,46 @@ class DeploymentEventPipelineTests(SimpleTestCase):
         self.assertEqual(payload["deployment_id"], "deploy-1")
         self.assertEqual(payload["message"], "building image")
 
+    @patch("deploy.event_pipeline.DeploymentEventOutbox.objects")
+    def test_final_event_payload_sanitizes_nested_failure_metadata_and_stream_text(self, objects):
+        pipeline = self.make_pipeline()
+        exc = RuntimeError("build failed with token=exception-token")
+        exc.failure_metadata = {
+            "safe_code": "REGISTRY_UNAVAILABLE",
+            "metadata": [
+                {"api_key": "nested-api-secret"},
+                "Bearer nested-bearer-secret",
+                "https://user:password-secret@example.test/path?token=query-secret",
+            ],
+        }
+
+        payload = pipeline.record(
+            DeploymentEvent(
+                stage="image_build",
+                message="stream says api_key=stream-secret",
+                details={
+                    "build": [{"error": "password=stream-password", "safe": "Dockerfile step failed"}],
+                    "safe_context": "check the registry host",
+                },
+            ),
+            exception=exc,
+        )
+
+        stored = objects.create.call_args.kwargs["payload"]
+        for secret in (
+            "exception-token",
+            "nested-api-secret",
+            "nested-bearer-secret",
+            "password-secret",
+            "query-secret",
+            "stream-secret",
+            "stream-password",
+        ):
+            self.assertNotIn(secret, repr(stored))
+        self.assertEqual(stored["details"]["failure"]["safe_code"], "REGISTRY_UNAVAILABLE")
+        self.assertEqual(stored["details"]["safe_context"], "check the registry host")
+        self.assertEqual(
+            stored["details"]["build"][0]["safe"],
+            "Dockerfile step failed",
+        )
+
