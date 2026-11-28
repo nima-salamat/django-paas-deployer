@@ -1309,101 +1309,101 @@ def _recover_stale_running_deploys_swarm(policies) -> None:
                         else:
                             deploy = current_deploy
                             state = current_state
-                                    docker_service = runtime.client.services.get(service_name)
-                                    labels = ((docker_service.attrs or {}).get("Spec") or {}).get("Labels") or {}
-                                    if str(labels.get("passdeployer.deployment") or "") != str(deploy.pk):
-                                        continue
-                                    with transaction.atomic():
-                                        locked = Deploy.objects.select_for_update().select_related("service").filter(pk=deploy.pk).first()
-                                        if not locked or locked.status != DeploymentStatusChoices.RUNNING:
-                                            continue
-                                        if str(getattr(locked.service, "desired_state", "stopped") or "stopped").lower() != "running":
-                                            logger.info(
-                                                "Skipping stale Swarm recovery for deploy=%s because service desired_state is %s.",
-                                                locked.pk,
-                                                locked.service.desired_state,
-                                            )
-                                            continue
-                                        revision = ensure_revision_for_deploy(locked)
-                                        current = get_authoritative_deploy(locked.service)
-                                        is_rollback = str(getattr(locked, "operation", "") or "").lower() == "rollback"
-                                        recovery_metadata = dict(getattr(locked, "recovery_metadata", None) or {})
-                                        expected_lifecycle_generation = None
-                                        expected_previous_deploy_id = None
-                                        expected_active_revision_id = None
-                                        if is_rollback:
-                                            expected_lifecycle_generation = recovery_metadata.get("expected_lifecycle_generation")
-                                            expected_previous_deploy_id = str(
-                                                recovery_metadata.get("expected_previous_deploy_id")
-                                                or locked.previous_deploy_id
-                                                or ""
-                                            )
-                                            expected_active_revision_id = str(
-                                                recovery_metadata.get("expected_active_revision_id") or ""
-                                            )
-                                            if (
-                                                expected_lifecycle_generation is None
-                                                or int(locked.service.lifecycle_generation or 0) != int(expected_lifecycle_generation)
-                                                or str(locked.service.task_id or "") != str(locked.execution_task_id or "")
-                                                or str(getattr(current, "pk", "") or "") != expected_previous_deploy_id
-                                                or str(locked.service.active_revision_id or "") != expected_active_revision_id
-                                            ):
-                                                logger.warning(
-                                                    "Refusing stale rollback recovery for deploy=%s: lifecycle owner or active revision changed.",
-                                                    locked.pk,
-                                                )
-                                                continue
-                                        elif current is not None and current.pk != locked.pk:
-                                            logger.warning("Refusing stale Swarm recovery for deploy=%s; active deploy=%s", locked.pk, current.pk)
-                                            continue
-                                        committed = StateManager.activate_revision_and_succeed(
+                            docker_service = runtime.client.services.get(service_name)
+                            labels = ((docker_service.attrs or {}).get("Spec") or {}).get("Labels") or {}
+                            if str(labels.get("passdeployer.deployment") or "") != str(deploy.pk):
+                                continue
+                            with transaction.atomic():
+                                locked = Deploy.objects.select_for_update().select_related("service").filter(pk=deploy.pk).first()
+                                if not locked or locked.status != DeploymentStatusChoices.RUNNING:
+                                    continue
+                                if str(getattr(locked.service, "desired_state", "stopped") or "stopped").lower() != "running":
+                                    logger.info(
+                                        "Skipping stale Swarm recovery for deploy=%s because service desired_state is %s.",
+                                        locked.pk,
+                                        locked.service.desired_state,
+                                    )
+                                    continue
+                                revision = ensure_revision_for_deploy(locked)
+                                current = get_authoritative_deploy(locked.service)
+                                is_rollback = str(getattr(locked, "operation", "") or "").lower() == "rollback"
+                                recovery_metadata = dict(getattr(locked, "recovery_metadata", None) or {})
+                                expected_lifecycle_generation = None
+                                expected_previous_deploy_id = None
+                                expected_active_revision_id = None
+                                if is_rollback:
+                                    expected_lifecycle_generation = recovery_metadata.get("expected_lifecycle_generation")
+                                    expected_previous_deploy_id = str(
+                                        recovery_metadata.get("expected_previous_deploy_id")
+                                        or locked.previous_deploy_id
+                                        or ""
+                                    )
+                                    expected_active_revision_id = str(
+                                        recovery_metadata.get("expected_active_revision_id") or ""
+                                    )
+                                    if (
+                                        expected_lifecycle_generation is None
+                                        or int(locked.service.lifecycle_generation or 0) != int(expected_lifecycle_generation)
+                                        or str(locked.service.task_id or "") != str(locked.execution_task_id or "")
+                                        or str(getattr(current, "pk", "") or "") != expected_previous_deploy_id
+                                        or str(locked.service.active_revision_id or "") != expected_active_revision_id
+                                    ):
+                                        logger.warning(
+                                            "Refusing stale rollback recovery for deploy=%s: lifecycle owner or active revision changed.",
                                             locked.pk,
-                                            revision.revision_id,
-                                            task_id=locked.execution_task_id or None,
-                                            expected_lifecycle_generation=(
-                                                int(expected_lifecycle_generation)
-                                                if expected_lifecycle_generation is not None
-                                                else None
-                                            ),
-                                            expected_previous_deploy_id=expected_previous_deploy_id,
-                                            enforce_previous_deploy=is_rollback,
-                                            expected_active_revision_id=expected_active_revision_id,
-                                            allow_active_revision_replacement=is_rollback,
-                                            update_fields={
-                                                "stage": "deployment_completed",
-                                                "progress": 100,
-                                                "status_message": "Deployment recovered from a running Swarm service after worker interruption.",
-                                                "error_message": "",
-                                                "health_status": "running",
-                                                "container_status": "running",
-                                            },
-                                            event_payload={
-                                                "event_id": str(uuid.uuid4()),
-                                                "trace_id": str(locked.pk),
-                                                "deployment_id": str(locked.pk),
-                                                "service_id": str(locked.service_id),
-                                                "revision_id": str(getattr(locked, "revision_id", "") or ""),
-                                                "task_id": "stale-recovery",
-                                                "event_type": "deployment.deployment_completed.info",
-                                                "stage": "deployment_completed",
-                                                "level": "info",
-                                                "message": "Deployment recovered from a running Swarm service after worker interruption.",
-                                                "progress": 100,
-                                                "details": {"controlled_by": "stale_recovery", "health_status": "running"},
-                                            },
                                         )
-                                        if not committed:
-                                            logger.info("Refusing stale Swarm recovery success for deploy=%s", locked.pk)
-                                            continue
-                                        if is_rollback and locked.previous_deploy_id:
-                                            Deploy.objects.filter(pk=locked.previous_deploy_id).update(
-                                                rollback_status="succeeded",
-                                                updated_at=timezone.now(),
-                                            )
-                                        StateManager.transition_service(
-                                            locked.service_id, SERVICE_STATUS_CHOICES.RUNNING,
-                                            update_fields={"deployed_at": timezone.now(), "deploy_started": None, "task_id": None},
-                                        )
+                                        continue
+                                elif current is not None and current.pk != locked.pk:
+                                    logger.warning("Refusing stale Swarm recovery for deploy=%s; active deploy=%s", locked.pk, current.pk)
+                                    continue
+                                committed = StateManager.activate_revision_and_succeed(
+                                    locked.pk,
+                                    revision.revision_id,
+                                    task_id=locked.execution_task_id or None,
+                                    expected_lifecycle_generation=(
+                                        int(expected_lifecycle_generation)
+                                        if expected_lifecycle_generation is not None
+                                        else None
+                                    ),
+                                    expected_previous_deploy_id=expected_previous_deploy_id,
+                                    enforce_previous_deploy=is_rollback,
+                                    expected_active_revision_id=expected_active_revision_id,
+                                    allow_active_revision_replacement=is_rollback,
+                                    update_fields={
+                                        "stage": "deployment_completed",
+                                        "progress": 100,
+                                        "status_message": "Deployment recovered from a running Swarm service after worker interruption.",
+                                        "error_message": "",
+                                        "health_status": "running",
+                                        "container_status": "running",
+                                    },
+                                    event_payload={
+                                        "event_id": str(uuid.uuid4()),
+                                        "trace_id": str(locked.pk),
+                                        "deployment_id": str(locked.pk),
+                                        "service_id": str(locked.service_id),
+                                        "revision_id": str(getattr(locked, "revision_id", "") or ""),
+                                        "task_id": "stale-recovery",
+                                        "event_type": "deployment.deployment_completed.info",
+                                        "stage": "deployment_completed",
+                                        "level": "info",
+                                        "message": "Deployment recovered from a running Swarm service after worker interruption.",
+                                        "progress": 100,
+                                        "details": {"controlled_by": "stale_recovery", "health_status": "running"},
+                                    },
+                                )
+                                if not committed:
+                                    logger.info("Refusing stale Swarm recovery success for deploy=%s", locked.pk)
+                                    continue
+                                if is_rollback and locked.previous_deploy_id:
+                                    Deploy.objects.filter(pk=locked.previous_deploy_id).update(
+                                        rollback_status="succeeded",
+                                        updated_at=timezone.now(),
+                                    )
+                                StateManager.transition_service(
+                                    locked.service_id, SERVICE_STATUS_CHOICES.RUNNING,
+                                    update_fields={"deployed_at": timezone.now(), "deploy_started": None, "task_id": None},
+                                )
 
                 if not_ready_after_lock:
                     _recover_stale_swarm_worker_without_ready_runtime(
