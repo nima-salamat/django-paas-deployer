@@ -471,7 +471,10 @@ class ApplicationInstanceStartAPIView(CatalogPermissionMixin, APIView):
                     service.status = SERVICE_STATUS_CHOICES.QUEUED
                     service.desired_state = "running"
                     service.lifecycle_generation = generation
-                    service.task_id = ""
+                    # Service.task_id is unique and nullable. Use NULL to
+                    # represent the absence of a worker owner; an empty string
+                    # would collide across every child in a multi-service app.
+                    service.task_id = None
                     service.deploy_started = now
                     service.save(update_fields=[
                         "status", "desired_state", "lifecycle_generation",

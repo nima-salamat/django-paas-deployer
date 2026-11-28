@@ -82,7 +82,7 @@ class ReadyAppRuntimeControlTests(TestCase):
             Service.objects.filter(pk=binding.service_id).update(
                 status=status,
                 desired_state=desired_state,
-                task_id="",
+                task_id=None,
                 deploy_started=None,
             )
             type(binding.deploy).objects.filter(pk=binding.deploy_id).update(
@@ -124,6 +124,7 @@ class ReadyAppRuntimeControlTests(TestCase):
             binding.deploy.refresh_from_db()
             self.assertEqual(binding.service.status, SERVICE_STATUS_CHOICES.QUEUED)
             self.assertEqual(binding.service.desired_state, "running")
+            self.assertIsNone(binding.service.task_id)
             self.assertEqual(binding.deploy.status, DeploymentStatusChoices.PENDING)
             self.assertEqual(
                 binding.deploy.expected_lifecycle_generation,
