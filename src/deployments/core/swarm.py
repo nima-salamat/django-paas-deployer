@@ -3100,10 +3100,9 @@ class SwarmRuntime:
             if service is None:
                 operation["mutation_started"] = True
                 try:
-                    service = self.client.services.create(
-                        image_ref,
-                        **{key: value for key, value in kwargs.items() if key != "name"},
-                    )
+                    # The deterministic name is part of the resource identity and
+                    # must be passed on CREATE as well as UPDATE/inspection paths.
+                    service = self.client.services.create(image_ref, **kwargs)
                     operation["mutation_succeeded"] = True
                 except docker.errors.APIError as exc:
                     # A manager timeout can be returned after the service was

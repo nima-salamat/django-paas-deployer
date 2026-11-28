@@ -1447,8 +1447,49 @@ def _reconcile_active_deploy_swarm(deploy: Deploy) -> None:
             else:
                 mark_rollback_failed(locked)
 
+def _service_platform(service: Service, deploy: Deploy | None = None) -> str:
+    """Resolve the deployment platform from the immutable deploy config first."""
+    config = getattr(deploy, "config", None) if deploy is not None else None
+    if isinstance(config, dict):
+        from deployments.common import parse_config
+        config = parse_config(config)
+    else:
+        config = {}
+    return str(
+        (config or {}).get("platform")
+        or getattr(getattr(service, "plan", None), "platform", "")
+        or ""
+    ).strip().lower()
+
+
+def _is_database_service(service: Service, deploy: Deploy | None = None) -> bool:
+    from deployments.core.db_deployer import DB_PLATFORMS
+    return _service_platform(service, deploy) in DB_PLATFORMS
+
+
+def _queue_desired_state_deployment(service: Service, deploy: Deploy) -> None:
+    """Re-dispatch a stopped database through its specialized worker."""
+    from deployments.celery.tasks import deploy as app_deploy, run_db_deploy
+    from deployments.core.db_deployer import DB_PLATFORMS
+
+    platform = _service_platform(service, deploy)
+    task = run_db_deploy if platform in DB_PLATFORMS else app_deploy
+    StateManager.transition_service(
+        service.pk,
+        SERVICE_STATUS_CHOICES.QUEUED,
+        update_fields={"deploy_started": timezone.now()},
+    )
+    task.delay(str(deploy.pk))
+    logger.info(
+        "Queued desired-state %s deployment for service %s from revision %s.",
+        "database" if task is run_db_deploy else "application",
+        service.pk,
+        deploy.revision_id,
+    )
+
+
 def _reconcile_desired_state(service: Service) -> bool:
-    """Drive observed runtime toward Service.desired_state."""
+    """Drive observed runtime toward Service.desired_state."
     if swarm_enabled() and _service_has_active_native_deployment(service):
         # A native deployment owns runtime mutation until it commits a terminal
         # state. Never queue a stop/start reconciliation from a stale Service
@@ -1503,13 +1544,7 @@ def _reconcile_desired_state(service: Service) -> bool:
                 DeploymentStatusChoices.CANCELLED,
             }:
                 try:
-                    from deployments.celery.tasks import deploy as deploy_task
-                    StateManager.transition_service(
-                        service.pk,
-                        SERVICE_STATUS_CHOICES.QUEUED,
-                        update_fields={"deploy_started": timezone.now()},
-                    )
-                    deploy_task.delay(str(revision_deploy.pk))
+                    _queue_desired_state_deployment(service, revision_deploy)
                     return True
                 except Exception:
                     logger.exception("Could not queue Swarm desired-state deployment for service %s", service.pk)
@@ -1551,18 +1586,7 @@ def _reconcile_desired_state(service: Service) -> bool:
         }:
             return False
         try:
-            from deployments.celery.tasks import deploy as deploy_task
-            StateManager.transition_service(
-                service.pk,
-                SERVICE_STATUS_CHOICES.QUEUED,
-                update_fields={"deploy_started": timezone.now()},
-            )
-            deploy_task.delay(str(revision_deploy.pk))
-            logger.info(
-                "Queued desired-state deployment for service %s from revision %s.",
-                service.pk,
-                revision_deploy.revision_id,
-            )
+            _queue_desired_state_deployment(service, revision_deploy)
             return True
         except Exception:
             logger.exception("Could not queue desired-state deployment for service %s", service.pk)
@@ -1841,6 +1865,14 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
                 )
                 return
 
+            db_deploy = get_authoritative_deploy(service)
+            if _is_database_service(service, db_deploy):
+                logger.debug(
+                    "Skipping generic Swarm reconciliation for database service=%s; DBDeployer owns its runtime.",
+                    service.pk,
+                )
+                return
+
             resolver = DjangoRuntimeSelectionResolver()
             selection = resolver.resolve(
                 service=service,
@@ -1954,6 +1986,23 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
                 return
 
             decision = ReconciliationPlanner().decide(desired, observed, selection)
+            if (
+                decision.action in {
+                    ReconciliationAction.CREATE,
+                    ReconciliationAction.UPDATE,
+                    ReconciliationAction.REPAIR,
+                }
+                and plan is None
+            ):
+                logger.warning(
+                    "Skipping Swarm reconciliation for service=%s action=%s: "
+                    "no native DeploymentPlan is available (observed=%s).",
+                    service.pk,
+                    decision.action.value,
+                    observed.status.value,
+                )
+                return
+
             generation = getattr(service, "lifecycle_generation", 0)
 
             def _journal_reconciled_resources(*, state, plan=None, handle=None, error=""):

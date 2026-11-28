@@ -576,6 +576,7 @@ class StateManager:
     ) -> bool:
         """Commit a monitor/operator terminal transition with a durable event."""
         from deploy.models import Deploy, DeploymentEventOutbox  # type: ignore
+        from services.models import Service  # type: ignore
 
         with transaction.atomic():
             deploy = Deploy.objects.select_for_update().filter(pk=deploy_id).first()
