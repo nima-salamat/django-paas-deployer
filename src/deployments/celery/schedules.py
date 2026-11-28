@@ -1331,6 +1331,8 @@ def _recover_stale_running_deploys_swarm(policies) -> None:
                                 expected_lifecycle_generation = None
                                 expected_previous_deploy_id = None
                                 expected_active_revision_id = None
+                                enforce_previous_deploy = False
+                                allow_active_revision_replacement = False
                                 if is_rollback:
                                     expected_lifecycle_generation = recovery_metadata.get("expected_lifecycle_generation")
                                     expected_previous_deploy_id = str(
@@ -1353,9 +1355,30 @@ def _recover_stale_running_deploys_swarm(policies) -> None:
                                             locked.pk,
                                         )
                                         continue
-                                elif current is not None and current.pk != locked.pk:
-                                    logger.warning("Refusing stale Swarm recovery for deploy=%s; active deploy=%s", locked.pk, current.pk)
-                                    continue
+                                    enforce_previous_deploy = True
+                                    allow_active_revision_replacement = True
+                                else:
+                                    # During a normal replacement the previous
+                                    # deployment remains authoritative until this
+                                    # exact revision is activated. Accept only that
+                                    # recorded predecessor, never an unrelated newer
+                                    # deployment.
+                                    expected_lifecycle_generation = locked.expected_lifecycle_generation
+                                    expected_previous_deploy_id = str(locked.previous_deploy_id or "")
+                                    expected_active_revision_id = str(locked.expected_active_revision_id or "")
+                                    enforce_previous_deploy = True
+                                    allow_active_revision_replacement = True
+                                    current_id = str(getattr(current, "pk", "") or "")
+                                    allowed_previous = {str(locked.pk), expected_previous_deploy_id}
+                                    if current_id not in allowed_previous:
+                                        logger.warning(
+                                            "Refusing stale Swarm recovery for deploy=%s; "
+                                            "authoritative deploy=%s is not the expected previous release=%s.",
+                                            locked.pk,
+                                            current_id or None,
+                                            expected_previous_deploy_id or None,
+                                        )
+                                        continue
                                 committed = StateManager.activate_revision_and_succeed(
                                     locked.pk,
                                     revision.revision_id,
@@ -1366,9 +1389,9 @@ def _recover_stale_running_deploys_swarm(policies) -> None:
                                         else None
                                     ),
                                     expected_previous_deploy_id=expected_previous_deploy_id,
-                                    enforce_previous_deploy=is_rollback,
+                                    enforce_previous_deploy=enforce_previous_deploy,
                                     expected_active_revision_id=expected_active_revision_id,
-                                    allow_active_revision_replacement=is_rollback,
+                                    allow_active_revision_replacement=allow_active_revision_replacement,
                                     update_fields={
                                         "stage": "deployment_completed",
                                         "progress": 100,
