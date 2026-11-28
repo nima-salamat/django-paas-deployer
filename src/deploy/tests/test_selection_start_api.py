@@ -133,13 +133,18 @@ class DeploymentSelectionAndStartAPITests(TestCase):
             patch("deploy.apis.deploy_task.apply_async") as app_task,
             patch("deploy.apis.run_db_deploy.apply_async") as db_task,
             patch("deploy.apis._queue_deploy_start") as queue_start,
+            patch("core.app_cache.invalidate_all_services") as invalidate_cache,
         ):
             response = self.select()
+
+        invalidate_cache.assert_called_once()
 
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()["candidate_deploy"], str(self.candidate.pk))
         self.assertTrue(response.json()["selection_persisted"])
-        self.assertEqual(response.json()["selected_deploy"], str(self.candidate.pk))
+        # The legacy selected_deploy key consistently denotes the active
+        # revision projection; candidate_deploy is the pending UI selection.
+        self.assertEqual(response.json()["selected_deploy"], str(self.active_deploy.pk))
         app_task.assert_not_called()
         db_task.assert_not_called()
         queue_start.assert_not_called()
@@ -158,6 +163,12 @@ class DeploymentSelectionAndStartAPITests(TestCase):
         self.assertEqual(detail.status_code, 200, detail.content)
         self.assertEqual(detail.json()["candidate_deploy"], str(self.candidate.pk))
         self.assertEqual(detail.json()["selected_deploy"], str(self.active_deploy.pk))
+
+        deploy_list = self.client.get(f"/deploy/?service_id={self.service.pk}")
+        self.assertEqual(deploy_list.status_code, 200, deploy_list.content)
+        listed = {str(item["id"]): item for item in deploy_list.json()["results"]}
+        self.assertTrue(listed[str(self.candidate.pk)]["is_candidate"])
+        self.assertFalse(listed[str(self.active_deploy.pk)]["is_candidate"])
 
         deploy_after = Deploy.objects.get(pk=self.candidate.pk)
         for field in ("status", "stage", "progress", "status_message", "execution_task_id"):
@@ -183,15 +194,17 @@ class DeploymentSelectionAndStartAPITests(TestCase):
         selected = self.select()
         self.assertEqual(selected.status_code, 200, selected.content)
 
-        response = self.client.post(
-            "/deploy/unset_deploy/",
-            {
-                "service_id": str(self.service.pk),
-                "deploy_id": str(self.candidate.pk),
-            },
-            format="json",
-        )
+        with patch("core.app_cache.invalidate_all_services") as invalidate_cache:
+            response = self.client.post(
+                "/deploy/unset_deploy/",
+                {
+                    "service_id": str(self.service.pk),
+                    "deploy_id": str(self.candidate.pk),
+                },
+                format="json",
+            )
 
+        invalidate_cache.assert_called_once()
         self.assertEqual(response.status_code, 200, response.content)
         self.assertTrue(response.json()["selection_persisted"])
         self.assertIsNone(response.json()["candidate_deploy"])
