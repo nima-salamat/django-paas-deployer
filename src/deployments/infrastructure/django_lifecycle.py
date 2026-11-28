@@ -72,7 +72,17 @@ class DjangoDeploymentLifecycleStore:
             return False
         updates = {"status_message": message[:500]}
         if details:
-            updates["error_message"] = str(details.get("error_message") or "")[:1000]
+            raw_error_message = (
+                details.get("technical_message")
+                or details.get("error_message")
+                or ""
+            )
+            if raw_error_message:
+                from deploy.event_pipeline import sanitize
+
+                updates["error_message"] = str(sanitize(str(raw_error_message)))[:1000]
+            else:
+                updates["error_message"] = str(details.get("error_message") or "")[:1000]
             if "reconciliation_required" in details:
                 updates["reconciliation_required"] = bool(details.get("reconciliation_required"))
             if "cleanup_failed" in details:
