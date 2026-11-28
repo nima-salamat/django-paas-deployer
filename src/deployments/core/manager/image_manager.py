@@ -294,14 +294,9 @@ def _dockerfile_external_image_references(dockerfile_text: str | None) -> list[s
         if source in known_stages:
             continue
         first_component = source.split("/", 1)[0]
-        is_registry_reference = (
-            "/" in source
-            or "." in first_component
-            or ":" in first_component
-            or first_component.lower() == "localhost"
-            or source.startswith("$")
-        )
-        if is_registry_reference:
+        # A non-numeric value not matching a preceding stage alias is resolved
+        # by Docker as an external image, including shorthand names such as alpine.
+        if not source.isdigit():
             references.append(source)
 
     return list(dict.fromkeys(references))
