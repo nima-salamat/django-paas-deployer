@@ -3689,6 +3689,20 @@ class DockerfileGenerator:
                         "rewritten_base_images": mirrored_from_images,
                     },
                 )
+        resolved_base_images = dict(getattr(config, "base_images", {}) or {}) if config is not None else {}
+        if platform in _PYTHON_BUILD_PLATFORMS or resolved_base_images:
+            final_from_stages = [
+                line.strip()
+                for line in rendered.splitlines()
+                if re.match(r"^\\s*FROM\\s+", line, flags=re.IGNORECASE)
+            ]
+            _module_logger.info(
+                "Final Dockerfile base-image resolution platform=%s resolved_bases=%s from_stages=%s",
+                platform,
+                resolved_base_images or {},
+                final_from_stages,
+            )
+
         unresolved = re.findall(r"__[^\s]+__", rendered)
         if unresolved:
             raise DeploymentValidationError(

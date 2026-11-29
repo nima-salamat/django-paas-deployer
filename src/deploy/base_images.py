@@ -535,21 +535,26 @@ def _can_use_compatible_local_base_image(
     *,
     local_exists: bool,
     local_compatible: bool,
+    local_image_id: str = "",
+    recorded_image_definition_matches: bool = False,
 ) -> bool:
-    """Allow a valid local base image even while a same-definition renewal is pending.
+    """Accept a labelled match or an exact, previously recorded local image ID.
 
-    BUILDING and rebuild_requested describe the registry lifecycle, not
-    the usability of an already-built image. A service deployment may safely use
-    the local image when its operator definition fingerprint matches. An active
-    renewal can continue in the background, while stale/gapped worker state no
-    longer blocks unrelated application deployments.
+    The separate recorded_definition flag is captured before updating a registry
+    row for a pending definition change. This prevents a last-known-good image
+    from being mistaken for a newly requested definition.
     """
+    recorded_image_matches = bool(
+        recorded_image_definition_matches
+        and str(getattr(row, "image_id", "") or "")
+        and local_image_id
+        and str(getattr(row, "image_id", "")) == str(local_image_id)
+    )
     return bool(
         local_exists
-        and local_compatible
+        and (local_compatible or recorded_image_matches)
         and row.definition_fingerprint == fingerprint
     )
-
 
 def _can_use_last_known_good_local_base_image(
     row: BaseRuntimeImage,
@@ -1260,7 +1265,8 @@ def ensure_base_images(
             if not row.enabled:
                 raise RuntimeError(f"Base runtime image {key} is disabled by an administrator.")
 
-            definition_changed = row.definition_fingerprint != fingerprint
+            recorded_definition_matches = row.definition_fingerprint == fingerprint
+            definition_changed = not recorded_definition_matches
             if row.status == BaseRuntimeImage.Status.BUILDING:
                 if definition_changed:
                     pending = dict(row.last_error_details or {})
@@ -1312,11 +1318,34 @@ def ensure_base_images(
 
             local_image = _get_local_base_image(row.image_ref)
             local_exists = local_image is not None
-            local_compatible = (
-                local_exists
-                and (
-                    ((getattr(local_image, "attrs", {}) or {}).get("Config") or {}).get("Labels") or {}
-                ).get("io.passdeployer.base-definition") == fingerprint
+            local_image_id = str(getattr(local_image, "id", "") or "")
+            local_labels = (
+                ((getattr(local_image, "attrs", {}) or {}).get("Config") or {}).get("Labels") or {}
+                if local_exists else {}
+            )
+            local_fingerprint = str(local_labels.get("io.passdeployer.base-definition") or "")
+            local_compatible = bool(local_exists and local_fingerprint == fingerprint)
+            recorded_image_matches = bool(
+                recorded_definition_matches
+                and row.image_id
+                and local_image_id
+                and str(row.image_id) == local_image_id
+            )
+            logger.info(
+                "Base-image cache inspection ref=%s host=%s status=%s auto_register=%s "
+                "auto_build=%s local_exists=%s row_fingerprint_match=%s label_fingerprint_match=%s "
+                "recorded_image_id_match=%s expected_fingerprint=%s local_fingerprint=%s",
+                row.image_ref,
+                host,
+                row.status,
+                bool(policy["auto_register_existing"]),
+                bool(row.auto_build and policy["auto_build"]),
+                local_exists,
+                recorded_definition_matches,
+                local_compatible,
+                recorded_image_matches,
+                fingerprint,
+                local_fingerprint or "missing",
             )
 
             if (
@@ -1326,15 +1355,22 @@ def ensure_base_images(
                     fingerprint,
                     local_exists=local_exists,
                     local_compatible=local_compatible,
+                    local_image_id=local_image_id,
+                    recorded_image_definition_matches=recorded_definition_matches,
                 )
             ):
-                # A matching local image is already a valid artifact. Do not
-                # let BUILDING/rebuild_requested registry state block an
-                # application deployment; an active operator renewal may keep
-                # running independently, and stale state can no longer create
-                # a false "wait for shared build" dependency.
+                # An exact image ID recorded under the same definition fingerprint
+                # remains trusted even if an older image lacks the fingerprint label.
                 if row.status != BaseRuntimeImage.Status.BUILDING:
-                    _mark_local_image_ready(row, expected_fingerprint=fingerprint)
+                    marked = _mark_local_image_ready(row, expected_fingerprint=fingerprint)
+                    if not marked and recorded_image_matches:
+                        row.status = BaseRuntimeImage.Status.READY
+                        row.save(update_fields=["status", "updated_at"])
+                logger.info(
+                    "Using compatible local base image ref=%s cache=compatible-local recorded_image_id_match=%s",
+                    row.image_ref,
+                    recorded_image_matches,
+                )
                 result[logical_key(spec)] = row.image_ref
                 if deployment_id:
                     acquire_base_image_leases([row.image_ref], deployment_id)
@@ -1413,6 +1449,28 @@ def ensure_base_images(
                         details={"image": row.image_ref, "runtime": key, "cache": "hit", "definition_fingerprint": fingerprint},
                     )
                 continue
+
+            if not local_exists:
+                cache_miss_reason = "image-not-present-on-build-daemon"
+            elif not policy["auto_register_existing"]:
+                cache_miss_reason = "auto-register-existing-disabled"
+            elif not recorded_definition_matches:
+                cache_miss_reason = "database-definition-fingerprint-mismatch"
+            elif not local_compatible and not recorded_image_matches:
+                cache_miss_reason = "local-image-fingerprint-unverified"
+            else:
+                cache_miss_reason = "registry-state-or-rebuild-request"
+            logger.warning(
+                "Base-image cache miss ref=%s reason=%s status=%s rebuild_requested=%s "
+                "auto_register=%s local_image_id=%s row_image_id=%s",
+                row.image_ref,
+                cache_miss_reason,
+                row.status,
+                bool(row.rebuild_requested),
+                bool(policy["auto_register_existing"]),
+                local_image_id or "missing",
+                str(row.image_id or "missing"),
+            )
 
             if deployment_id:
                 mark_base_image_phase_started(deployment_id)
