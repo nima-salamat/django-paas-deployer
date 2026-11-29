@@ -383,6 +383,18 @@ def compile_compose_service(config, *, image_ref: str, replicas: int = 1) -> dic
     catalog_managed = bool(runtime_options.get("catalog_managed"))
     image_entrypoint_owned = contract.entrypoint_source == "IMAGE"
 
+    # Give every managed Swarm container a writable XDG runtime directory.
+    # Gunicorn 25.1+ creates its control socket there by default, but user
+    # Dockerfiles may launch Gunicorn through an entrypoint script that cannot
+    # be detected from the stored command contract. /tmp is mounted as tmpfs
+    # below for every service, so this fallback also covers those wrapped starts.
+    runtime_environment = {
+        str(key): str(value)
+        for key, value in dict(config.environment or {}).items()
+    }
+    if not str(runtime_environment.get("XDG_RUNTIME_DIR") or "").strip():
+        runtime_environment["XDG_RUNTIME_DIR"] = "/tmp"
+
     service = {
         "image": image_ref,
         "command": list(contract.command) if contract.command is not None else None,
@@ -393,15 +405,7 @@ def compile_compose_service(config, *, image_ref: str, replicas: int = 1) -> dic
         "entrypoint": None,
         "working_dir": config.working_directory or "/app",
         "read_only": bool(config.read_only),
-        "environment": _env_list({
-            **dict(config.environment or {}),
-            **(
-                {"XDG_RUNTIME_DIR": "/tmp"}
-                if _uses_gunicorn_runtime(contract)
-                and not str((config.environment or {}).get("XDG_RUNTIME_DIR") or "").strip()
-                else {}
-            ),
-        }),
+        "environment": _env_list(runtime_environment),
         "healthcheck": healthcheck,
         "networks": network_names,
         "volumes": _mount_strings(config.volumes),
