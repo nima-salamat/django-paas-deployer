@@ -919,9 +919,10 @@ class SwarmLegacyOwnershipAndTaskCleanupTests(unittest.TestCase):
 
     def test_service_discovery_includes_legacy_exact_owner_label(self):
         service = _FakeService(image="app:image", tasks=[])
+        service_id = "2d1f6510-52cc-4f1e-9a7f-8c2931a4b724"
         service.attrs["Spec"]["Labels"] = {
             "managed-by": "passdeployer",
-            "service.id": "svc-1",
+            "service.id": service_id,
         }
         client = MagicMock()
         client.services.list.side_effect = [
@@ -933,7 +934,7 @@ class SwarmLegacyOwnershipAndTaskCleanupTests(unittest.TestCase):
         runtime = SwarmRuntime.__new__(SwarmRuntime)
         runtime.client = client
 
-        self.assertEqual(runtime.service_names_for_service("svc-1"), ["demo"])
+        self.assertEqual(runtime.service_names_for_service(service_id), ["demo"])
         self.assertEqual(client.services.list.call_count, 3)
 
     def test_managed_service_labels_include_legacy_container_spec_ownership(self):
