@@ -194,7 +194,7 @@ def _uses_gunicorn_runtime(contract: RuntimeExecutionContract) -> bool:
         *(contract.command or ()),
         *contract.args,
     )
-    pattern = re.compile(r"(?<![A-Za-z0-9_.-])gunicorn(?=$|[\\s;&|])", re.IGNORECASE)
+    pattern = re.compile(r"(?<![A-Za-z0-9_.-])gunicorn(?=$|[\s;&|])", re.IGNORECASE)
     return any(pattern.search(str(item)) for item in candidates)
 
 
