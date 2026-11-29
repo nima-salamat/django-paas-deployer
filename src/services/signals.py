@@ -260,7 +260,7 @@ def delete_deploy_before_delete_service(sender, instance: Service, **kwargs):
         instance.desired_state = "deleted"
         cleanup_service_resources(instance)
 
-def _cleanup_service_cache_images(service: Service) -> None:
+def _cleanup_service_cache_images(service: Service) -> dict:
     """Release all local images owned by a deleting Service, including native Swarm tags.
 
     Native Swarm builds historically bypassed BuildCacheArtifact registration;
@@ -334,7 +334,12 @@ def _cleanup_service_cache_images(service: Service) -> None:
                     refs_by_image[image_id].add(str(image_ref).strip())
 
     if not image_ids:
-        return
+        return {
+            "candidates": 0,
+            "removed": 0,
+            "retained": 0,
+            "retained_image_ids": [],
+        }
 
     # A recorded reference belonging to any other Service protects the image
     # regardless of the other row's reclaimed marker.
@@ -447,6 +452,7 @@ def _cleanup_service_cache_images(service: Service) -> None:
         | other_swarm_service_ids
         | running_ids
     )
+    removed_count = 0
     for image_id in sorted(image_ids - protected_ids):
         ok, detail = release_application_image_references(
             image_id,
@@ -455,8 +461,9 @@ def _cleanup_service_cache_images(service: Service) -> None:
             client=client,
         )
         if ok:
+            removed_count += 1
             logger.info(
-                "Released application image '%s' for deleted service '%s': %s",
+                "Released application image '%s' for service '%s': %s",
                 image_id,
                 service.name,
                 detail,
@@ -472,6 +479,15 @@ def _cleanup_service_cache_images(service: Service) -> None:
         raise RuntimeError(
             f"Failed to remove application image(s) for service '{service.name}': {detail}"
         )
+
+    retained_ids = sorted(image_ids & protected_ids)
+    return {
+        "candidates": len(image_ids),
+        "removed": removed_count,
+        "retained": len(retained_ids),
+        "retained_image_ids": retained_ids,
+    }
+
 
 def _cleanup_service_volumes(service: Service) -> None:
     """
