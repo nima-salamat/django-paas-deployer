@@ -592,13 +592,41 @@ def test_remove_runtime_reclaims_versioned_owned_images_after_swarm_task_drain()
         "def _parse_deploy_config", 1
     )[0]
 
-    assert "runtime.remove_service_group(service_id)" in purge
+    assert "runtime.remove_service_group(service_id, timeout=60.0)" in purge
     assert "cleanup_result = _cleanup_service_cache_images(" in purge
     assert "image_repository=name" in purge
     assert "client.images.remove(ref, force=True)" not in purge
     assert purge.index("runtime.remove_service_group(service_id)") < purge.index(
         "cleanup_result = _cleanup_service_cache_images("
     )
+
+
+def test_force_rebuild_teardown_releases_previous_service_application_images():
+    source = (ROOT / "services" / "lifecycle" / "rebuild.py").read_text(encoding="utf-8")
+    teardown = source.split("def fence_and_teardown_service_runtime", 1)[1].split(
+        "def record_force_rebuild_teardown_failure", 1
+    )[0]
+
+    assert "SwarmRuntime().remove_service_group(service_id, timeout=60.0)" in teardown
+    assert "from services.signals import _cleanup_service_cache_images" in teardown
+    assert "_cleanup_service_cache_images(" in teardown
+    assert "image_repository=service_name" in teardown
+    assert teardown.index("remove_service_group") < teardown.index("_cleanup_service_cache_images(")
+
+
+def test_stop_runtime_journal_imports_django_timezone():
+    source = (ROOT / "deployments" / "celery" / "services" / "stop_service.py").read_text(encoding="utf-8")
+    assert "from django.utils import timezone" in source
+
+
+def test_remove_runtime_waits_for_swarm_removal_and_verifies_convergence():
+    source = (ROOT / "services" / "api" / "common.py").read_text(encoding="utf-8")
+    purge = source.split("def _purge_service_runtime", 1)[1].split(
+        "def _parse_deploy_config", 1
+    )[0]
+    assert "runtime.remove_service_group(service_id, timeout=60.0)" in purge
+    assert "remaining_names = runtime.service_names_for_service(service_id)" in purge
+    assert "client.containers.get(name)" in purge
 
 
 def test_force_rebuild_intent_reaches_no_cache_image_build():

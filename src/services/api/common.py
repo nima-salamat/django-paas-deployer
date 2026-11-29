@@ -249,7 +249,13 @@ def _purge_service_runtime(service) -> dict:
             names = runtime.service_names_for_service(service_id)
             # Swarm deletion is asynchronous. This helper waits for tasks to
             # drain and removes their stopped containers before image cleanup.
-            runtime.remove_service_group(service_id)
+            runtime.remove_service_group(service_id, timeout=60.0)
+            remaining_names = runtime.service_names_for_service(service_id)
+            if remaining_names:
+                raise RuntimeError(
+                    "Swarm still reports service resources after removal: "
+                    + ", ".join(sorted(remaining_names))
+                )
             if names:
                 report["services"] = [
                     {"name": service_name, "result": "removed"}
@@ -272,12 +278,36 @@ def _purge_service_runtime(service) -> dict:
             try:
                 container.reload()
                 if str(getattr(container, "status", "") or "").lower() == "running":
-                    container.stop(timeout=15)
-            except Exception as exc:
-                report["errors"].append(f"stop container: {exc}")
+                    try:
+                        container.stop(timeout=15)
+                    except Exception as stop_exc:
+                        # Force removal below is the authoritative operation.
+                        logger.warning(
+                            "Graceful stop failed for container %s; attempting force removal: %s",
+                            name,
+                            stop_exc,
+                        )
+            except Exception as inspect_exc:
+                logger.warning(
+                    "Container inspection failed for %s; attempting force removal: %s",
+                    name,
+                    inspect_exc,
+                )
             try:
                 container.remove(force=True)
-                report["container"] = "removed"
+                # Verify against the daemon rather than trusting an accepted
+                # remove request; image cleanup must not race a live container.
+                try:
+                    client.containers.get(name)
+                except DockerNotFound:
+                    report["container"] = "removed"
+                    report["runtime_converged"] = True
+                else:
+                    raise RuntimeError(
+                        f"Container {name!r} still exists after force removal."
+                    )
+            except DockerNotFound:
+                report["container"] = "absent"
                 report["runtime_converged"] = True
             except Exception as exc:
                 report["container"] = "failed"

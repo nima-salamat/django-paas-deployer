@@ -33,9 +33,29 @@ def fence_and_teardown_service_runtime(service, *, platform: str) -> tuple[int, 
             if normalized_platform in DB_PLATFORMS:
                 DBDeployer().remove(service_name)
             elif swarm_enabled():
-                SwarmRuntime().remove_service_group(service_id)
+                SwarmRuntime().remove_service_group(service_id, timeout=60.0)
             else:
                 OrchestratorDeploy.remove_all(service_name)
+
+            # Runtime deletion alone does not release immutable/versioned image
+            # tags created by native Swarm builds. Reuse the same ownership-aware
+            # cleanup as the explicit Remove Runtime operation before building
+            # the replacement image. Shared/base images remain protected.
+            if normalized_platform not in DB_PLATFORMS:
+                from services.signals import _cleanup_service_cache_images
+
+                cleanup_result = _cleanup_service_cache_images(
+                    service,
+                    image_repository=service_name,
+                ) or {}
+                logger.info(
+                    "Force-rebuild image cleanup completed for service=%s: "
+                    "candidates=%s removed=%s retained=%s",
+                    service_id,
+                    cleanup_result.get("candidates", 0),
+                    cleanup_result.get("removed", 0),
+                    cleanup_result.get("retained", 0),
+                )
         except Exception as exc:
             logger.exception(
                 "Force-rebuild runtime teardown failed for service=%s platform=%s; "

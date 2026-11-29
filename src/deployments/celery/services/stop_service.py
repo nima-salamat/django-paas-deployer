@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 
 from django.db import transaction
+from django.utils import timezone
 
 from core.global_settings.config import SERVICE_STATUS_CHOICES
 from deployments.core.deploy import Deploy as DeployFacade

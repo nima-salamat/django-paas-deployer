@@ -825,18 +825,52 @@ class SwarmRuntimeCleanupTests(unittest.TestCase):
         container.attrs = {"Image": "sha256:image"}
         container.id = "container-1"
 
+        from docker.errors import NotFound
         client = MagicMock()
         client.services = _FakeServices(service)
-        client.containers.get.return_value = container
+        client.containers.list.return_value = []
+        client.containers.get.side_effect = [container, NotFound("container removed")]
 
         runtime.client = client
-        runtime.service_names_for_service = MagicMock(return_value=["demo"])
+        runtime.service_names_for_service = MagicMock(side_effect=[["demo"], []])
         runtime.remove = MagicMock()
 
         runtime.remove_service_group("svc-1")
 
         runtime.remove.assert_called_once_with("demo", service_id="svc-1")
         container.remove.assert_called_once_with(force=True)
+
+    def test_remove_service_group_discovers_owned_local_container_when_swarm_omits_task_id(self):
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        service = _FakeService(image="app:image", tasks=[])
+        service.attrs["Spec"]["Labels"] = {
+            "managed-by": "django-paas-deployer",
+            "passdeployer.service": "svc-1",
+        }
+        service.tasks = lambda filters=None: []
+
+        container = MagicMock()
+        container.id = "orphaned-container"
+        container.status = "running"
+        container.labels = {
+            "managed-by": "django-paas-deployer",
+            "passdeployer.service": "svc-1",
+        }
+
+        from docker.errors import NotFound
+        client = MagicMock()
+        client.services = _FakeServices(service)
+        client.containers.list.side_effect = [[container], [], []]
+        client.containers.get.side_effect = [container, NotFound("container removed")]
+        runtime.client = client
+        runtime.service_names_for_service = MagicMock(side_effect=[["demo"], []])
+        runtime.remove = MagicMock()
+
+        runtime.remove_service_group("svc-1")
+
+        runtime.remove.assert_called_once_with("demo", service_id="svc-1")
+        container.remove.assert_called_once_with(force=True)
+
 
 
 class SwarmRuntimeStopWaitTests(unittest.TestCase):

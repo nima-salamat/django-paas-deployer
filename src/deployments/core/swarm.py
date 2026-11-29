@@ -4113,27 +4113,29 @@ class SwarmRuntime:
                 },
             )
 
-    def remove_service_group(self, service_id: str, *, timeout: float = 30.0) -> None:
-        """Remove every managed Swarm service and wait for its task containers to stop.
+    def remove_service_group(self, service_id: str, *, timeout: float = 60.0) -> None:
+        """Force-remove one owned Swarm process group and its local task containers.
 
-        Swarm service deletion is asynchronous. Ready App cleanup may need to
-        remove node-local Docker volumes immediately afterwards, so returning
-        as soon as Service.remove() accepts the request is not sufficient:
-        the old task can still hold the volume open and make cleanup fail.
+        Swarm service removal is asynchronous and its task inventory can omit
+        containers during restart/failure races. Capture task IDs first, then
+        also discover local containers using exact PassDeployer ownership labels.
+        Do not report convergence until the Swarm services and all locally
+        visible, service-owned containers are gone.
         """
-        names = self.service_names_for_service(service_id)
-        if not names:
+        expected_service_id = str(service_id or "").strip()
+        if not expected_service_id:
             return
 
-        # Capture task container IDs before removing the Swarm services.
-        # Service objects may disappear from the manager API immediately
-        # while their task containers are still draining.
+        names = self.service_names_for_service(expected_service_id)
         task_container_ids: set[str] = set()
+
+        # Capture task IDs before deleting the service; after removal, Swarm may
+        # immediately stop exposing the task history through Service.tasks().
         for name in names:
             try:
                 service = self.client.services.get(_validate_service_name(name))
                 service.reload()
-                self._assert_service_owned(service, service_id=str(service_id))
+                self._assert_service_owned(service, service_id=expected_service_id)
                 for task in service.tasks() or ():
                     status = task.get("Status") or {}
                     container_id = str(
@@ -4151,21 +4153,88 @@ class SwarmRuntime:
                     recoverable=True,
                     details={
                         "service": name,
-                        "service_id": str(service_id),
+                        "service_id": expected_service_id,
                         "error": str(exc),
                         "error_type": type(exc).__name__,
                     },
                 ) from exc
 
-        for name in names:
-            self.remove(name, service_id=str(service_id))
+        def _local_owned_task_container_ids() -> set[str]:
+            """Find node-local task containers even if Swarm omitted task IDs."""
+            try:
+                try:
+                    containers = self.client.containers.list(all=True)
+                except TypeError:
+                    containers = self.client.containers.list()
+            except Exception as exc:
+                raise DeploymentError(
+                    "Unable to enumerate local Docker containers during Swarm cleanup.",
+                    stage="swarm_cleanup",
+                    code="SWARM_CONTAINER_INVENTORY_UNKNOWN",
+                    recoverable=True,
+                    details={
+                        "service_id": expected_service_id,
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                    },
+                ) from exc
 
-        if not task_container_ids:
-            return
+            found: set[str] = set()
+            for container in containers or ():
+                attrs = getattr(container, "attrs", None) or {}
+                config = attrs.get("Config") or {}
+                labels = dict(
+                    getattr(container, "labels", None)
+                    or config.get("Labels")
+                    or {}
+                )
+                if not self.is_owned_service_labels(labels, expected_service_id):
+                    continue
+                container_id = str(
+                    getattr(container, "id", "")
+                    or attrs.get("Id")
+                    or attrs.get("ID")
+                    or ""
+                ).strip()
+                if container_id:
+                    found.add(container_id)
+            return found
+
+        # A fallback inventory is essential for older Swarm task records and
+        # orphaned local containers. Ownership must match both managed-by and
+        # the exact service UUID before any force removal is attempted.
+        task_container_ids.update(_local_owned_task_container_ids())
+
+        for name in names:
+            self.remove(name, service_id=expected_service_id)
 
         deadline = time.monotonic() + max(float(timeout), 1.0)
+        active_statuses = {"created", "running", "restarting", "paused"}
+        last_remaining_services: list[str] = []
+        last_remaining_containers: list[str] = []
+        container_remove_errors: dict[str, str] = {}
+
         while True:
-            active_containers: list[str] = []
+            try:
+                last_remaining_services = self.service_names_for_service(
+                    expected_service_id
+                )
+            except Exception as exc:
+                raise DeploymentError(
+                    "Unable to verify Swarm service removal.",
+                    stage="swarm_cleanup",
+                    code="SWARM_SERVICE_REMOVAL_UNKNOWN",
+                    recoverable=True,
+                    details={
+                        "service_id": expected_service_id,
+                        "error": str(exc),
+                        "error_type": type(exc).__name__,
+                    },
+                ) from exc
+
+            task_container_ids.update(_local_owned_task_container_ids())
+            pending_containers: list[str] = []
+
             for container_id in sorted(task_container_ids):
                 try:
                     container = self.client.containers.get(container_id)
@@ -4174,79 +4243,89 @@ class SwarmRuntime:
                     continue
                 except docker.errors.DockerException as exc:
                     raise DeploymentError(
-                        f"Unable to inspect Swarm task container '{container_id}' during deletion.",
+                        f"Unable to inspect task container {container_id!r} during Swarm removal.",
                         stage="swarm_cleanup",
                         code="SWARM_TASK_CONTAINER_INSPECTION_UNKNOWN",
                         recoverable=True,
                         details={
-                            "service_id": str(service_id),
+                            "service_id": expected_service_id,
                             "container_id": container_id,
                             "error": str(exc),
                             "error_type": type(exc).__name__,
                         },
                     ) from exc
 
-                status = str(getattr(container, "status", "") or "").strip().lower()
-                if status in {"created", "running", "restarting", "paused"}:
-                    active_containers.append(container_id)
+                container_status = str(
+                    getattr(container, "status", "") or ""
+                ).strip().lower()
 
-            if not active_containers:
-                # A Swarm task can be stopped but remain as a Docker container.
-                # Such a container still holds a reference to its image and can
-                # make subsequent cache-image cleanup fail with HTTP 409.
-                # These IDs were captured before deletion, so they are safe to
-                # remove explicitly once the task is no longer active.
-                for container_id in sorted(task_container_ids):
-                    try:
-                        container = self.client.containers.get(container_id)
-                    except docker.errors.NotFound:
-                        continue
-                    except docker.errors.DockerException as exc:
-                        raise DeploymentError(
-                            f"Unable to inspect stopped Swarm task container '{container_id}'.",
-                            stage="swarm_cleanup",
-                            code="SWARM_TASK_CONTAINER_INSPECTION_UNKNOWN",
-                            recoverable=True,
-                            details={
-                                "service_id": str(service_id),
-                                "container_id": container_id,
-                                "error": str(exc),
-                                "error_type": type(exc).__name__,
-                            },
-                        ) from exc
-                    try:
-                        container.remove(force=True)
-                        logger.info(
-                            "Removed drained Swarm task container '%s' for service group '%s'.",
-                            container_id,
-                            service_id,
-                        )
-                    except docker.errors.NotFound:
-                        continue
-                    except docker.errors.DockerException as exc:
-                        raise DeploymentError(
-                            f"Unable to remove drained Swarm task container '{container_id}'.",
-                            stage="swarm_cleanup",
-                            code="SWARM_TASK_CONTAINER_REMOVE_FAILED",
-                            recoverable=True,
-                            details={
-                                "service_id": str(service_id),
-                                "container_id": container_id,
-                                "error": str(exc),
-                                "error_type": type(exc).__name__,
-                            },
-                        ) from exc
+                # Wait until Swarm has removed its Service objects before
+                # force-removing task containers; otherwise a live scheduler
+                # could recreate a task while its service still exists.
+                if last_remaining_services and container_status in active_statuses:
+                    pending_containers.append(container_id)
+                    continue
+
+                try:
+                    container.remove(force=True)
+                    container_remove_errors.pop(container_id, None)
+                except docker.errors.NotFound:
+                    container_remove_errors.pop(container_id, None)
+                    continue
+                except docker.errors.DockerException as exc:
+                    # Swarm can briefly retain an internal task reference after
+                    # the service disappears. Retry until the cleanup deadline.
+                    container_remove_errors[container_id] = str(exc)[:1000]
+                    pending_containers.append(container_id)
+                    continue
+
+                # Verify the Docker daemon actually removed the container. A
+                # successful API response alone is not treated as convergence.
+                try:
+                    remaining = self.client.containers.get(container_id)
+                    remaining.reload()
+                    pending_containers.append(container_id)
+                except docker.errors.NotFound:
+                    continue
+                except docker.errors.DockerException as exc:
+                    raise DeploymentError(
+                        f"Unable to verify removal of task container {container_id!r}.",
+                        stage="swarm_cleanup",
+                        code="SWARM_TASK_CONTAINER_REMOVE_VERIFY_FAILED",
+                        recoverable=True,
+                        details={
+                            "service_id": expected_service_id,
+                            "container_id": container_id,
+                            "error": str(exc),
+                            "error_type": type(exc).__name__,
+                        },
+                    ) from exc
+
+            # Rescan after removals so containers created during the initial
+            # teardown race cannot be mistaken for a fully-clean runtime.
+            local_remaining = _local_owned_task_container_ids()
+            last_remaining_containers = sorted(
+                set(pending_containers) | local_remaining
+            )
+
+            if not last_remaining_services and not last_remaining_containers:
+                logger.info(
+                    "Removed Swarm runtime for service %s; task containers are absent.",
+                    expected_service_id,
+                )
                 return
 
             if time.monotonic() >= deadline:
                 raise DeploymentError(
-                    f"Swarm task containers for service group {service_id!r} did not stop before the cleanup deadline.",
+                    f"Swarm runtime for service {expected_service_id!r} did not fully converge before the cleanup deadline.",
                     stage="swarm_cleanup",
-                    code="SWARM_TASK_STOP_TIMEOUT",
+                    code="SWARM_GROUP_REMOVE_TIMEOUT",
                     recoverable=True,
                     details={
-                        "service_id": str(service_id),
-                        "container_ids": active_containers,
+                        "service_id": expected_service_id,
+                        "remaining_services": list(last_remaining_services),
+                        "remaining_container_ids": list(last_remaining_containers),
+                        "container_remove_errors": dict(container_remove_errors),
                         "timeout_seconds": float(timeout),
                     },
                 )
