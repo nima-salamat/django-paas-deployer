@@ -1279,11 +1279,17 @@ class Image(Client):
                                         previous_application_image_id
                                     )
                                     previous_attrs = getattr(previous, "attrs", {}) or {}
-                                    previous_tags = list(
-                                        getattr(previous, "tags", None)
-                                        or previous_attrs.get("RepoTags")
-                                        or []
-                                    )
+                                    previous_tags = [
+                                        str(tag).strip()
+                                        for tag in (
+                                            getattr(previous, "tags", None)
+                                            or previous_attrs.get("RepoTags")
+                                            or []
+                                        )
+                                        if str(tag).strip()
+                                        and str(tag).strip() != "<none>:<none>"
+                                        and not str(tag).strip().startswith("<none>:")
+                                    ]
                                     if not previous_tags:
                                         # Do not use force=True: Docker must refuse
                                         # removal if a stopped/running container or
