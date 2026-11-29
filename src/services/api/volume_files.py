@@ -33,6 +33,7 @@ from deployments.core.deploy import Deploy as OrchestratorDeploy
 from deployments.core.manager.container_manager import Container
 from deployments.core.manager.client_manager import Client
 from docker.errors import NotFound as DockerNotFound
+from deployments.common.exceptions import DeploymentLockError
 
 
 logger = logging.getLogger(__name__)
@@ -517,7 +518,17 @@ def purge_service_runtime_apiview(request):
             status=status.HTTP_409_CONFLICT,
         )
 
-    report = _purge_service_runtime(service)
+    try:
+        report = _purge_service_runtime(service)
+    except DeploymentLockError as exc:
+        return Response(
+            {
+                "result": "error",
+                "code": "service_busy",
+                "detail": str(exc),
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
     # The shared helper reports convergence differently for Docker and
     # Swarm: Docker uses "container", while Swarm records "services".
     # runtime_converged is the authoritative result for both backends.
