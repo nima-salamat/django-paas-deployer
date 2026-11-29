@@ -1452,7 +1452,8 @@ def ensure_base_images(
                     continue
                 continue
             current = BaseRuntimeImage.objects.filter(pk=row_id).values(
-                "status", "image_ref", "last_error", "last_error_details"
+                "status", "image_ref", "last_error", "last_error_details",
+                "build_task_id", "build_started_at",
             ).first()
             if current and current["status"] == BaseRuntimeImage.Status.FAILED:
                 _raise_base_image_failure(image_ref, current, waiting_for_concurrent=True)
