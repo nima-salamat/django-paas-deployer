@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 
+from django.test import override_settings
+
 from deployments.celery.services.deploy_service import _ensure_legacy_app_public_endpoint
+from deployments.core.swarm import _service_labels
 from deployments.core.types import EndpointSpec
 
 
@@ -41,6 +44,42 @@ def test_legacy_app_with_no_process_snapshot_uses_default_web_process():
     assert len(endpoints) == 1
     assert endpoints[0].process == "web"
     assert endpoints[0].exposure == "public"
+
+
+@override_settings(DEPLOYMENT_DOMAIN="deploy.echonode.website")
+def test_legacy_default_endpoint_generates_traefik_swarm_service_labels():
+    graph = SimpleNamespace(
+        processes=(SimpleNamespace(name="web", enabled=True),),
+    )
+    endpoints = _ensure_legacy_app_public_endpoint(
+        [],
+        runtime_graph=graph,
+        plan_type="APP",
+        port=8000,
+    )
+    config = SimpleNamespace(
+        name="app-9dba8749-something2",
+        labels={
+            "service.id": "9dba8749-13db-4f10-8a6d-2f455b2d8823",
+            "deployment.id": "40e3c451-8c6f-44fd-9ae4-3076ca145628",
+            "process.name": "web",
+        },
+        endpoints=endpoints,
+        public_host=None,
+    )
+
+    labels = _service_labels(config)
+
+    assert labels["traefik.enable"] == "true"
+    assert labels["traefik.swarm.network"] == "proxy_net"
+    assert (
+        labels["traefik.http.routers.app-9dba8749-something2-http.rule"]
+        == "Host(`app-9dba8749-something2.deploy.echonode.website`)"
+    )
+    assert (
+        labels["traefik.http.services.app-9dba8749-something2-http.loadbalancer.server.port"]
+        == "8000"
+    )
 
 
 def test_legacy_app_does_not_override_explicit_internal_endpoint():
