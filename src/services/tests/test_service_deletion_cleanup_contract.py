@@ -74,7 +74,7 @@ def test_service_delete_reclaims_only_unshared_application_cache_images():
     source = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
     build_cache = (ROOT / "deploy" / "build_cache.py").read_text(encoding="utf-8")
 
-    assert "def _cleanup_service_cache_images(service: Service)" in source
+    assert "def _cleanup_service_cache_images(service: Service, *, image_repository:" in source
     assert "BuildCacheArtifact.objects.filter(" in source
     assert "BaseRuntimeImage.objects.filter(" in source
     assert "client.containers.list(all=True)" in source
@@ -593,12 +593,11 @@ def test_remove_runtime_reclaims_versioned_owned_images_after_swarm_task_drain()
     )[0]
 
     assert "runtime.remove_service_group(service_id)" in purge
-    assert "_cleanup_service_cache_images(service)" in purge
-    assert "_cleanup_service_cache_images(" in purge
+    assert "cleanup_result = _cleanup_service_cache_images(" in purge
     assert "image_repository=name" in purge
     assert "client.images.remove(ref, force=True)" not in purge
     assert purge.index("runtime.remove_service_group(service_id)") < purge.index(
-        "_cleanup_service_cache_images(service)"
+        "cleanup_result = _cleanup_service_cache_images("
     )
 
 
