@@ -85,3 +85,9 @@ def test_managed_python_build_replaces_stale_apt_sources():
     assert "deb http://apt-mirror.example/debian/ trixie main" in rendered
     assert "deb http://apt-mirror.example/debian/ trixie-updates main" in rendered
     assert "deb http://deb.debian.org/debian/" not in rendered
+
+
+
+def test_managed_python_apt_mirror_leaves_dockerfile_unchanged_when_empty():
+    source = "FROM python:3.11-slim\\nRUN apt-get update\\n"
+    assert _apply_operator_apt_mirror(source, "") == source

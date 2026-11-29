@@ -771,7 +771,7 @@ class SettingsServiceMirrorTests(unittest.TestCase):
             "core", "settings_service.py"
         ).read_text(encoding="utf-8")
         function = source.split("def mirror_apt()", 1)[1].split(
-            "\\ndef mirror_composer()", 1
+            "\ndef mirror_composer()", 1
         )[0]
 
         assert '_wagtail_core_value("mirror_apt", None)' in function

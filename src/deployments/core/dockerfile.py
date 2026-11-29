@@ -3514,9 +3514,10 @@ def _resolve_operator_apt_mirror() -> str:
 
 def _apply_operator_apt_mirror(dockerfile: str, mirror: str) -> str:
     """Replace stale public Debian source URLs in managed Python Dockerfiles."""
-    mirror = str(mirror or "").strip().rstrip("/") + "/"
+    mirror = str(mirror or "").strip()
     if not mirror:
         return dockerfile
+    mirror = mirror.rstrip("/") + "/"
     source_url = re.compile(
         r"(?P<prefix>\bdeb\s+|^\s*URIs:\s*)"
         r"(?P<url>https?://[^\s'\";]+)",
@@ -3706,7 +3707,7 @@ class DockerfileGenerator:
             if logger is not None:
                 logger.info(
                     "dockerfile_generation",
-                    "Applied the current operator PyPI mirror to the managed Python build.",
+                    "Applied the current operator APT and PyPI mirrors to the managed Python build.",
                     progress=16,
                     details={
                         "python_mirror_host": mirror_host,
