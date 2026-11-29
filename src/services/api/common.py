@@ -230,78 +230,104 @@ def _get_service_for_user_or_share(
 
 
 def _purge_service_runtime(service) -> dict:
-    """Stop/remove the service runtime using the active Docker runtime backend."""
+    """Stop/remove the runtime, then release only application images owned by this service."""
     name = service.get_docker_service_name()
-    report = {"runtime": "docker-swarm" if swarm_enabled() else "docker", "services": [], "container": None, "images": [], "errors": [], "runtime_converged": False}
+    service_id = str(service.pk)
+    using_swarm = swarm_enabled()
+    report = {
+        "runtime": "docker-swarm" if using_swarm else "docker",
+        "services": [],
+        "container": None,
+        "images": [],
+        "errors": [],
+        "runtime_converged": False,
+    }
 
-    if swarm_enabled():
+    if using_swarm:
         try:
             runtime = SwarmRuntime()
-            names = runtime.service_names_for_service(str(service.pk))
-            for service_name in names:
-                try:
-                    runtime.stop(service_name)
-                    runtime.remove(service_name)
-                    report["services"].append({"name": service_name, "result": "removed"})
-                except Exception as exc:
-                    report["errors"].append(f"swarm service {service_name}: {exc}")
-            if not names:
+            names = runtime.service_names_for_service(service_id)
+            # Swarm deletion is asynchronous. This helper waits for tasks to
+            # drain and removes their stopped containers before image cleanup.
+            runtime.remove_service_group(service_id)
+            if names:
+                report["services"] = [
+                    {"name": service_name, "result": "removed"}
+                    for service_name in names
+                ]
+            else:
                 report["services"] = [{"name": name, "result": "absent"}]
-            report["runtime_converged"] = not bool(report["errors"])
+            report["runtime_converged"] = True
         except Exception as exc:
             report["errors"].append(f"swarm runtime: {exc}")
-        try:
-            client = Client()()
-            for ref in (name, f"{name}:latest"):
-                try:
-                    client.images.remove(ref, force=True)
-                    report["images"].append({"ref": ref, "result": "removed"})
-                except Exception as exc:
-                    msg = str(exc).lower()
-                    result = "absent" if "no such image" in msg or "not found" in msg else f"error: {exc}"
-                    report["images"].append({"ref": ref, "result": result})
-                    if result.startswith("error"):
-                        report["errors"].append(f"image {ref}: {exc}")
-        except Exception as exc:
-            report["errors"].append(f"docker client: {exc}")
     else:
         try:
             client = Client()()
         except Exception as exc:
-            report["errors"].append(str(exc))
+            report["errors"].append(f"docker client: {exc}")
             return report
+
         try:
-            c = client.containers.get(name)
+            container = client.containers.get(name)
             try:
-                c.reload()
-                if getattr(c, "status", "") == "running":
-                    c.stop(timeout=15)
+                container.reload()
+                if str(getattr(container, "status", "") or "").lower() == "running":
+                    container.stop(timeout=15)
             except Exception as exc:
-                report["errors"].append(f"stop: {exc}")
+                report["errors"].append(f"stop container: {exc}")
             try:
-                c.remove(force=True)
+                container.remove(force=True)
                 report["container"] = "removed"
                 report["runtime_converged"] = True
             except Exception as exc:
-                report["errors"].append(f"remove container: {exc}")
                 report["container"] = "failed"
+                report["errors"].append(f"remove container: {exc}")
         except DockerNotFound:
             report["container"] = "absent"
             report["runtime_converged"] = True
         except Exception as exc:
-            report["errors"].append(f"container: {exc}")
             report["container"] = "error"
+            report["errors"].append(f"container: {exc}")
 
-        for ref in (name, f"{name}:latest"):
-            try:
-                client.images.remove(ref, force=True)
-                report["images"].append({"ref": ref, "result": "removed"})
-            except Exception as exc:
-                msg = str(exc).lower()
-                result = "absent" if "no such image" in msg or "not found" in msg else f"error: {exc}"
-                report["images"].append({"ref": ref, "result": result})
-                if result.startswith("error"):
+    # Image refs are removed only after the service runtime has converged.
+    # The previous implementation tried just <service>:latest and used
+    # force=True, while native Swarm images are tagged with immutable
+    # version/release suffixes (for example app-...:1.00-r<release>). Reuse
+    # the ownership-aware cleanup used by Service deletion to discover those
+    # tags, preserve shared/base images, and protect images referenced elsewhere.
+    if report["runtime_converged"]:
+        try:
+            from deployments.core.manager.image_manager import Image
+
+            for ref in (name, f"{name}:latest"):
+                try:
+                    removed = Image.remove_by_name(ref)
+                    report["images"].append({
+                        "ref": ref,
+                        "result": "removed" if removed else "absent",
+                    })
+                except Exception as exc:
+                    report["images"].append({
+                        "ref": ref,
+                        "result": "error",
+                        "detail": str(exc)[:500],
+                    })
                     report["errors"].append(f"image {ref}: {exc}")
+
+            from services.signals import _cleanup_service_cache_images
+
+            _cleanup_service_cache_images(service)
+            report["images"].append({
+                "service_id": service_id,
+                "result": "owned_application_images_released",
+            })
+        except Exception as exc:
+            report["images"].append({
+                "service_id": service_id,
+                "result": "error",
+                "detail": str(exc)[:500],
+            })
+            report["errors"].append(f"application image cleanup: {exc}")
 
     if report["runtime_converged"]:
         try:
