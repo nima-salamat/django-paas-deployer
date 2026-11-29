@@ -3543,6 +3543,18 @@ def _apply_operator_python_mirror(dockerfile: str, mirror: str) -> str:
         return f"{match.group('option')}{match.group('separator')}{shell_mirror}"
 
     dockerfile = index_option.sub(_replace_index, dockerfile)
+    trusted_host_expression = re.compile(
+        r"(?P<prefix>--trusted-host\s+\$\(echo\s+)"
+        r"(?P<url>https?://[^\s|)]+)"
+        r"(?P<suffix>\s*\|\s*sed\s+-E\s+'[^']+'\))",
+        flags=re.IGNORECASE,
+    )
+    dockerfile = trusted_host_expression.sub(
+        lambda match: (
+            f"{match.group('prefix')}{shell_mirror}{match.group('suffix')}"
+        ),
+        dockerfile,
+    )
     dockerfile = dockerfile.replace("{MIRROR_PYTHON}", shell_mirror)
 
     env_line = f"ENV PIP_INDEX_URL={json.dumps(mirror)}"

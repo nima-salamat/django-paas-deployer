@@ -28,6 +28,7 @@ def test_managed_python_mirror_refreshes_stale_index_and_all_stages():
         "FROM python:3.11-slim AS builder\n"
         "ENV PIP_INDEX_URL=https://mirror-pypi.runflare.com/simple\n"
         "RUN pip install -i https://mirror-pypi.runflare.com/simple --no-cache-dir pip\n"
+        "RUN pip install -i https://mirror-pypi.runflare.com/simple --trusted-host $(echo https://mirror-pypi.runflare.com/simple | sed -E 's|https?://([^/]+).*|\\1|') wheel\n"
         "RUN pip install --no-cache-dir pipenv\n"
         "FROM python:3.11-slim AS runtime\n"
         "RUN pip install --index-url=https://old.example/simple wheel\n"
@@ -41,6 +42,7 @@ def test_managed_python_mirror_refreshes_stale_index_and_all_stages():
     )
 
     assert "runflare" not in rendered
+    assert "trusted-host $(echo https://packages.example/simple" in rendered
     assert "old.example" not in rendered
     assert "-i https://packages.example/simple" in rendered
     assert "--index-url=https://packages.example/simple" in rendered
