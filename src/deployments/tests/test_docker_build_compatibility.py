@@ -574,3 +574,157 @@ def test_dockerfile_generator_mirrors_only_catalog_managed_images(monkeypatch):
         config=tenant_config,
     )
     assert tenant_result == dockerfile
+
+
+def test_no_cache_application_rebuild_removes_only_the_replaced_dangling_image(monkeypatch):
+    old_id = "sha256:old-application-image"
+    new_id = "sha256:new-application-image"
+    target_ref = "app/example-service:v1"
+
+    class FakeImage:
+        def __init__(self, image_id, tags):
+            self.id = image_id
+            self.tags = list(tags)
+            self.attrs = {
+                "RepoTags": list(tags),
+                "RepoDigests": [],
+                "Config": {"Labels": {}},
+            }
+
+    old_image = FakeImage(old_id, [target_ref])
+    new_image = FakeImage(new_id, [])
+
+    class FakeImages:
+        def __init__(self):
+            self.by_id = {old_id: old_image, new_id: new_image}
+            self.by_ref = {target_ref: old_image}
+            self.removals = []
+
+        def get(self, ref):
+            if ref in self.by_id:
+                return self.by_id[ref]
+            if ref in self.by_ref:
+                return self.by_ref[ref]
+            raise image_manager.ImageNotFound(ref)
+
+        def remove(self, ref, force=False):
+            self.removals.append((ref, force))
+            self.by_id.pop(ref, None)
+
+        def tag_new(self, image_id, repository, tag):
+            ref = f"{repository}:{tag}"
+            previous = self.by_ref.get(ref)
+            if previous is not None and previous.id != image_id:
+                previous.tags = ["<none>:<none>"]
+                previous.attrs["RepoTags"] = ["<none>:<none>"]
+            image = self.by_id[image_id]
+            image.tags = [ref]
+            image.attrs["RepoTags"] = [ref]
+            self.by_ref[ref] = image
+
+    class FakeApi:
+        def __init__(self):
+            self.images = None
+
+        def build(self, **kwargs):
+            return iter([{"aux": {"ID": new_id}}])
+
+        def tag(self, image_id, repository, tag, force=False):
+            self.images.tag_new(image_id, repository, tag)
+            return True
+
+    api = FakeApi()
+    client = _FakeDockerClient(api)
+    images = FakeImages()
+    client.images = images
+    api.images = images
+    _patch_image_client(monkeypatch, [client])
+
+    image = image_manager.Image(
+        "app/example-service",
+        "v1",
+        "FROM alpine\nCMD [\"true\"]",
+        _empty_tar(),
+        build_options={"no_cache": True},
+    )
+    built = image.create()
+
+    assert built.id == new_id
+    assert images.removals == [(old_id, False)]
+
+
+def test_no_cache_base_runtime_build_never_removes_existing_base_image(monkeypatch):
+    old_id = "sha256:old-base-image"
+    new_id = "sha256:new-base-image"
+    target_ref = "paas-base/python-slim:3.11-r1"
+
+    class FakeImage:
+        def __init__(self, image_id, tags):
+            self.id = image_id
+            self.tags = list(tags)
+            self.attrs = {
+                "RepoTags": list(tags),
+                "RepoDigests": [],
+                "Config": {"Labels": {}},
+            }
+
+    old_image = FakeImage(old_id, [target_ref])
+    new_image = FakeImage(new_id, [])
+
+    class FakeImages:
+        def __init__(self):
+            self.by_id = {old_id: old_image, new_id: new_image}
+            self.by_ref = {target_ref: old_image}
+            self.removals = []
+
+        def get(self, ref):
+            if ref in self.by_id:
+                return self.by_id[ref]
+            if ref in self.by_ref:
+                return self.by_ref[ref]
+            raise image_manager.ImageNotFound(ref)
+
+        def remove(self, ref, force=False):
+            self.removals.append((ref, force))
+            self.by_id.pop(ref, None)
+
+        def tag_new(self, image_id, repository, tag):
+            ref = f"{repository}:{tag}"
+            previous = self.by_ref.get(ref)
+            if previous is not None and previous.id != image_id:
+                previous.tags = []
+                previous.attrs["RepoTags"] = []
+            image = self.by_id[image_id]
+            image.tags = [ref]
+            image.attrs["RepoTags"] = [ref]
+            self.by_ref[ref] = image
+
+    class FakeApi:
+        def __init__(self):
+            self.images = None
+
+        def build(self, **kwargs):
+            return iter([{"aux": {"ID": new_id}}])
+
+        def tag(self, image_id, repository, tag, force=False):
+            self.images.tag_new(image_id, repository, tag)
+            return True
+
+    api = FakeApi()
+    client = _FakeDockerClient(api)
+    images = FakeImages()
+    client.images = images
+    api.images = images
+    _patch_image_client(monkeypatch, [client])
+
+    image = image_manager.Image(
+        "paas-base/python-slim",
+        "3.11-r1",
+        "FROM python:3.11-slim\nCMD [\"python\"]",
+        _empty_tar(),
+        build_options={"no_cache": True},
+        build_scope="base_image",
+    )
+    image.create()
+
+    assert images.removals == []
