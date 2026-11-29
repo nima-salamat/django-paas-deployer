@@ -117,6 +117,24 @@ def _config(**overrides):
     return replace(base, **overrides)
 
 
+class ContainerRuntimeEnvironmentTests(unittest.TestCase):
+    def test_docker_container_defaults_xdg_runtime_dir_to_writable_tmp(self):
+        from unittest.mock import patch
+        from deployments.core.manager.container_manager import Container
+
+        with patch("deployments.core.manager.client_manager.get_docker_client"):
+            container = Container(name="runtime-env-default")
+            custom = Container(
+                name="runtime-env-custom",
+                environment={"XDG_RUNTIME_DIR": "/run/user/1000"},
+            )
+
+        self.assertEqual(container.environment["XDG_RUNTIME_DIR"], "/tmp")
+        self.assertEqual(custom.environment["XDG_RUNTIME_DIR"], "/run/user/1000")
+
+
+
+
 class SwarmRuntimeCompilerTests(unittest.TestCase):
     def test_compiles_one_replica_stack_shape(self):
         spec = compile_compose_service(_config(), image_ref="demo:r1")
@@ -133,7 +151,10 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
         )
         self.assertEqual(service["deploy"]["placement"]["constraints"], ["node.labels.region == eu"])
         self.assertEqual(service["image"], "demo:r1")
-        self.assertEqual(service["environment"], ["APP_ENV=production"])
+        self.assertEqual(
+            service["environment"],
+            ["APP_ENV=production", "XDG_RUNTIME_DIR=/tmp"],
+        )
         self.assertEqual(service["volumes"], ["vol-demo:/data:rw"])
         labels = service["deploy"]["labels"]
         self.assertEqual(labels["passdeployer.service"], "svc-1")
@@ -934,7 +955,9 @@ class SwarmLegacyOwnershipAndTaskCleanupTests(unittest.TestCase):
         runtime = SwarmRuntime.__new__(SwarmRuntime)
         runtime.client = client
 
-        self.assertEqual(runtime.service_names_for_service(service_id), ["demo"])
+        with patch("services.models.Service.objects.filter") as service_query:
+            service_query.return_value.first.return_value = None
+            self.assertEqual(runtime.service_names_for_service(service_id), ["demo"])
         self.assertEqual(client.services.list.call_count, 3)
 
     def test_managed_service_labels_include_legacy_container_spec_ownership(self):

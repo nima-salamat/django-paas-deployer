@@ -30,7 +30,7 @@ def test_service_runtime_cleanup_fails_closed_for_owned_resources():
     assert "Refusing to delete service" in source
     assert "Failed to remove application image(s)" in source
     assert "list_images(all=True)" in source
-    assert "label_owner != owner_id" in source
+    assert "owned_by_label = label_owner == owner_id" in source
     assert "other_deployment_ids" in source
     assert "other_swarm_service_ids" in source
     assert "raise" in source.split("def delete_deploy_before_delete_service", 1)[1].split(
@@ -592,11 +592,11 @@ def test_remove_runtime_reclaims_versioned_owned_images_after_swarm_task_drain()
         "def _parse_deploy_config", 1
     )[0]
 
-    assert "runtime.remove_service_group(service_id, timeout=60.0)" in purge
+    assert "runtime.remove_service_group(service_id)" in purge
     assert "cleanup_result = _cleanup_service_cache_images(" in purge
     assert "image_repository=name" in purge
     assert "client.images.remove(ref, force=True)" not in purge
-    assert purge.index("runtime.remove_service_group(service_id, timeout=60.0)") < purge.index(
+    assert purge.index("runtime.remove_service_group(service_id)") < purge.index(
         "cleanup_result = _cleanup_service_cache_images("
     )
 
@@ -607,7 +607,7 @@ def test_force_rebuild_teardown_releases_previous_service_application_images():
         "def record_force_rebuild_teardown_failure", 1
     )[0]
 
-    assert "SwarmRuntime().remove_service_group(service_id, timeout=60.0)" in teardown
+    assert "SwarmRuntime().remove_service_group(service_id)" in teardown
     assert "from services.signals import _cleanup_service_cache_images" in teardown
     assert "_cleanup_service_cache_images(" in teardown
     assert "image_repository=service_name" in teardown

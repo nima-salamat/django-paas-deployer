@@ -249,7 +249,7 @@ def _purge_service_runtime(service) -> dict:
             names = runtime.service_names_for_service(service_id)
             # Swarm deletion is asynchronous. This helper waits for tasks to
             # drain and removes their stopped containers before image cleanup.
-            runtime.remove_service_group(service_id, timeout=60.0)
+            runtime.remove_service_group(service_id)
             remaining_names = runtime.service_names_for_service(service_id)
             if remaining_names:
                 raise RuntimeError(

@@ -83,7 +83,13 @@ class Container(Client):
         self.read_only = read_only
         self.command = command
         self.entrypoint = entrypoint
-        self.environment = environment or {}
+        self.environment = dict(environment or {})
+        # Gunicorn >=25.1 creates a control socket by default. With a
+        # read-only root filesystem its fallback ($HOME/.gunicorn) is not
+        # writable; /tmp is mounted as tmpfs by this manager. Preserve an
+        # explicit operator/application runtime directory when supplied.
+        if not str(self.environment.get("XDG_RUNTIME_DIR") or "").strip():
+            self.environment["XDG_RUNTIME_DIR"] = "/tmp"
         self.exposed_ports = exposed_ports or {}
         self.port_bindings = port_bindings or {}
         self.entry_port = entry_port

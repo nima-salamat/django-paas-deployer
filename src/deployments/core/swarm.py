@@ -382,6 +382,16 @@ def compile_compose_service(config, *, image_ref: str, replicas: int = 1) -> dic
     }
     catalog_managed = bool(runtime_options.get("catalog_managed"))
     image_entrypoint_owned = contract.entrypoint_source == "IMAGE"
+    runtime_environment = {
+        str(key): str(value)
+        for key, value in dict(config.environment or {}).items()
+    }
+    # Swarm services use read-only root filesystems by default and already
+    # mount /tmp as tmpfs. Gunicorn 25.1+ defaults its control socket below
+    # $HOME when XDG_RUNTIME_DIR is absent; always route that transient socket
+    # into the writable runtime area, even for custom/indirect entrypoints.
+    if not str(runtime_environment.get("XDG_RUNTIME_DIR") or "").strip():
+        runtime_environment["XDG_RUNTIME_DIR"] = "/tmp"
 
     service = {
         "image": image_ref,
@@ -393,15 +403,7 @@ def compile_compose_service(config, *, image_ref: str, replicas: int = 1) -> dic
         "entrypoint": None,
         "working_dir": config.working_directory or "/app",
         "read_only": bool(config.read_only),
-        "environment": _env_list({
-            **dict(config.environment or {}),
-            **(
-                {"XDG_RUNTIME_DIR": "/tmp"}
-                if _uses_gunicorn_runtime(contract)
-                and not str((config.environment or {}).get("XDG_RUNTIME_DIR") or "").strip()
-                else {}
-            ),
-        }),
+        "environment": _env_list(runtime_environment),
         "healthcheck": healthcheck,
         "networks": network_names,
         "volumes": _mount_strings(config.volumes),
@@ -4183,11 +4185,12 @@ class SwarmRuntime:
             for container in containers or ():
                 attrs = getattr(container, "attrs", None) or {}
                 config = attrs.get("Config") or {}
-                labels = dict(
-                    getattr(container, "labels", None)
-                    or config.get("Labels")
-                    or {}
-                )
+                labels = dict(config.get("Labels") or attrs.get("Labels") or {})
+                if not labels:
+                    try:
+                        labels = dict(getattr(container, "labels", None) or {})
+                    except Exception:
+                        labels = {}
                 if not self.is_owned_service_labels(labels, expected_service_id):
                     continue
                 container_id = str(
