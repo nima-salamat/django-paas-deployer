@@ -357,6 +357,7 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
         runtime = SwarmRuntime.__new__(SwarmRuntime)
         with patch.object(runtime, "_apply_local_volume_pin", return_value=[]):
             kwargs = runtime._create_kwargs(config, image_ref="demo:r1", compose_spec=spec)
+        self.assertIn("XDG_RUNTIME_DIR=/tmp", kwargs["env"])
         tmpfs_mounts = {
             mount["Target"]: mount
             for mount in kwargs["mounts"]
