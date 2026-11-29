@@ -5,7 +5,8 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from plans.models import Plan
-from services.models import PrivateNetwork, Service, Volume
+from services.models import PrivateNetwork, Service, ServiceShare, Volume
+from unittest.mock import patch
 from users.models import Rule
 
 User = get_user_model()
@@ -96,6 +97,48 @@ class ServiceAdminAPIPermissionTests(TestCase):
                 user=self.owner,
                 name="admin-created-network",
             ).exists()
+        )
+
+    def test_unshare_returns_success_and_refreshes_lists_when_audit_write_fails(self):
+        recipient = User.objects.create_user(
+            username="svc-share-recipient",
+            email="svc-share-recipient@example.com",
+            password="password123",
+        )
+        share = ServiceShare.objects.create(
+            service=self.service,
+            target_user=recipient,
+            shared_by=self.owner,
+            rules={"can_view": True},
+        )
+        self.client.force_authenticate(user=self.owner)
+
+        # Reproduce the reported false-negative: the share row is updated,
+        # but the separate audit event write raises after that update.
+        with patch(
+            "services.api.sharing.ServiceShareEvent.objects.create",
+            side_effect=RuntimeError("audit store unavailable"),
+        ):
+            response = self.client.delete(
+                f"/services/services/shares/{share.pk}/"
+            )
+
+        self.assertEqual(response.status_code, 200, response.content)
+        share.refresh_from_db()
+        self.assertFalse(share.is_active)
+
+        created = self.client.get("/services/services/shared/?scope=created")
+        self.assertEqual(created.status_code, 200, created.content)
+        self.assertNotIn(
+            str(share.pk),
+            {row["id"] for row in created.json().get("shares", [])},
+        )
+
+        unified = self.client.get("/services/services/unified/")
+        self.assertEqual(unified.status_code, 200, unified.content)
+        self.assertNotIn(
+            str(share.pk),
+            {row["id"] for row in unified.json().get("shared_by_me", [])},
         )
 
     def test_service_admin_list_cache_is_used(self):
