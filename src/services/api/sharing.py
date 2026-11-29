@@ -163,13 +163,17 @@ def record_share_event(
     client to repeat an action that has already taken effect.
     """
     try:
-        event = ServiceShareEvent.objects.create(
-            share=share,
-            actor=actor,
-            action=action,
-            message=message or "",
-            metadata=metadata or {},
-        )
+        # Keep audit failures isolated even when the request itself is wrapped
+        # in ATOMIC_REQUESTS: a failed INSERT must not poison the transaction
+        # that already performed the primary share mutation.
+        with transaction.atomic():
+            event = ServiceShareEvent.objects.create(
+                share=share,
+                actor=actor,
+                action=action,
+                message=message or "",
+                metadata=metadata or {},
+            )
     except Exception:
         logger.exception(
             "Failed to persist service share event share=%s action=%s.",
