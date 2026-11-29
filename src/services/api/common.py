@@ -316,11 +316,21 @@ def _purge_service_runtime(service) -> dict:
 
             from services.signals import _cleanup_service_cache_images
 
-            _cleanup_service_cache_images(service)
+            cleanup_result = _cleanup_service_cache_images(service) or {}
             report["images"].append({
                 "service_id": service_id,
                 "result": "owned_application_images_released",
+                "cleanup": cleanup_result,
             })
+            retained = int(cleanup_result.get("retained") or 0)
+            if retained:
+                report["images"].append({
+                    "service_id": service_id,
+                    "result": "retained",
+                    "count": retained,
+                    "image_ids": list(cleanup_result.get("retained_image_ids") or []),
+                    "detail": "Some images are still referenced by another deployment, base runtime, Swarm service, or container.",
+                })
         except Exception as exc:
             report["images"].append({
                 "service_id": service_id,
