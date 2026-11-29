@@ -151,7 +151,7 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
         )
         self.assertEqual(service["deploy"]["placement"]["constraints"], ["node.labels.region == eu"])
         self.assertEqual(service["image"], "demo:r1")
-        self.assertEqual(service["environment"], ["APP_ENV=production"])
+        self.assertEqual(service["environment"], ["APP_ENV=production", "XDG_RUNTIME_DIR=/tmp"])
         self.assertEqual(service["volumes"], ["vol-demo:/data:rw"])
         labels = service["deploy"]["labels"]
         self.assertEqual(labels["passdeployer.service"], "svc-1")
