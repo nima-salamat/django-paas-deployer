@@ -761,7 +761,7 @@ class SettingsServiceMirrorTests(unittest.TestCase):
         assert function.index('_wagtail_core_value("mirror_python", None)') < function.index(
             'get_str("mirror.python"'
         )
-        assert "CoreSettings.objects.order_by(\\"pk\\").first()" in source
+        assert 'CoreSettings.objects.order_by("pk").first()' in source
         assert "No persisted Wagtail CoreSettings row found" in source
 
     def test_mirror_functions_are_defined(self):
