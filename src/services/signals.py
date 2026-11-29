@@ -276,11 +276,10 @@ def delete_service_with_runtime_cleanup(service_id) -> None:
 
     with transaction.atomic():
         with acquire_service_deployment_transaction_lock(service_id):
-            service = (
-                Service.objects.select_for_update()
-                .select_related("plan", "selected_deploy")
-                .get(pk=service_id)
-            )
+            # Lock only the Service row. selected_deploy is nullable, so
+            # joining it into SELECT FOR UPDATE can fail on PostgreSQL's
+            # nullable-outer-join restriction.
+            service = Service.objects.select_for_update().get(pk=service_id)
             status_now = str(getattr(service, "status", "") or "").strip().lower()
             if status_now in blocked_statuses:
                 raise ServiceDeletionConflict(
