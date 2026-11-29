@@ -161,7 +161,7 @@ def test_swarm_compilation_preserves_current_runtime_identity_and_resources():
     service = spec["services"]["demo"]
 
     assert service["image"] == "demo:r4"
-    assert service["environment"] == ["APP_ENV=production"]
+    assert service["environment"] == ["APP_ENV=production", "XDG_RUNTIME_DIR=/tmp"]
     assert service["volumes"] == ["demo-data:/data:rw"]
     assert service["deploy"]["labels"]["passdeployer.service"] == "service-1"
     assert service["deploy"]["labels"]["passdeployer.deployment"] == "deployment-1"
