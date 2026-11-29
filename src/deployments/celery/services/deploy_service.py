@@ -217,6 +217,60 @@ def _apply_explicit_docker_source_process_override(
 
 
 
+def _ensure_legacy_app_public_endpoint(
+    endpoints,
+    *,
+    runtime_graph,
+    plan_type: str,
+    port: int | None,
+):
+    """Restore the historical public web route for APP revisions without endpoint rows.
+
+    An empty endpoint snapshot means this revision predates declarative
+    ServiceEndpoint publication. For APP plans with an enabled web process,
+    preserve the platform's default public HTTP port. An explicit endpoint
+    (including an internal-only endpoint) always remains authoritative.
+    """
+    resolved_endpoints = list(endpoints or ())
+    if resolved_endpoints:
+        return resolved_endpoints
+
+    if str(plan_type or "").strip().upper() not in {"APP", "APPLICATION"}:
+        return resolved_endpoints
+
+    try:
+        target_port = int(port or 0)
+    except (TypeError, ValueError):
+        target_port = 0
+    if target_port < 1 or target_port > 65535:
+        return resolved_endpoints
+
+    processes = list(getattr(runtime_graph, "processes", ()) or ())
+    has_enabled_web = any(
+        str(getattr(process, "name", "") or "").strip().lower() == "web"
+        and bool(getattr(process, "enabled", True))
+        for process in processes
+    )
+    if not has_enabled_web:
+        return resolved_endpoints
+
+    return [
+        EndpointSpec(
+            name="http",
+            target_port=target_port,
+            published_port=None,
+            protocol="http",
+            exposure="public",
+            hostname="",
+            path="",
+            tls=False,
+            enabled=True,
+            process="web",
+            metadata={"compatibility": "legacy-app-default-http"},
+        )
+    ]
+
+
 class DeployService:
     """Orchestrates deployment execution flows coupled with state logging."""
 
@@ -1470,6 +1524,19 @@ class DeployService:
                         metadata=raw_endpoint.metadata,
                     )
                 )
+
+        # Older APP revisions can have a web process and a platform default
+        # port but no endpoint_snapshot. The native Swarm adapter only receives
+        # revision endpoints, so without this compatibility bridge its Swarm
+        # Service gets no Traefik labels and is unreachable from outside.
+        endpoint_specs = _ensure_legacy_app_public_endpoint(
+            endpoint_specs,
+            runtime_graph=runtime_graph,
+            plan_type=str(
+                getattr(getattr(service, "plan", None), "plan_type", "") or ""
+            ),
+            port=port,
+        )
 
         # Keep catalog executable identity explicit in the runtime options.
         # This is intentionally repeated after Docker-source normalization because
