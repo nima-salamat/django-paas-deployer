@@ -9,6 +9,7 @@ from .models import Service, ServiceRevision, ServiceNetworkAttachment, Volume, 
 from deployments.core.manager.container_manager import Container
 from deployments.core.swarm import SwarmRuntime, swarm_enabled
 from deployments.core.manager.volume_manager import Volume as DockerVolume
+from deployments.core.manager.image_manager import Image
 from deployments.core.manager.network_manager import Network
 from core.global_settings.config import PlanTypeChoices
 
@@ -262,10 +263,10 @@ def delete_deploy_before_delete_service(sender, instance: Service, **kwargs):
         cleanup_service_resources(instance)
 
 def _cleanup_service_cache_images(service: Service, *, image_repository: str | None = None) -> dict:
-    """Release all local images owned by a deleting Service, including native Swarm tags.
+    """Release local application images owned by one Service, including legacy tags.
 
     Native Swarm builds historically bypassed BuildCacheArtifact registration;
-    prior cleanup runs could therefore leave release-tagged app images behind.
+    ownership labels and exact service-repository matching also recover those tags.
     Image ownership labels provide a recovery path, but candidates are still
     checked against other service artifacts, base images and runtime containers.
     """
