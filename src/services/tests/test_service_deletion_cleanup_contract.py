@@ -596,7 +596,7 @@ def test_remove_runtime_reclaims_versioned_owned_images_after_swarm_task_drain()
     assert "cleanup_result = _cleanup_service_cache_images(" in purge
     assert "image_repository=name" in purge
     assert "client.images.remove(ref, force=True)" not in purge
-    assert purge.index("runtime.remove_service_group(service_id)") < purge.index(
+    assert purge.index("runtime.remove_service_group(service_id, timeout=60.0)") < purge.index(
         "cleanup_result = _cleanup_service_cache_images("
     )
 
