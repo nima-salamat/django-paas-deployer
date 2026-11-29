@@ -291,3 +291,25 @@ def test_python_base_uses_wagtail_apt_and_pypi_mirrors(monkeypatch):
     assert "--index-url https://pypi-mirror.example/simple" in spec.dockerfile
     assert "deb http://deb.debian.org/debian/" not in spec.dockerfile
     assert "https://pypi.org/simple" not in spec.dockerfile
+
+
+
+def test_python_base_uses_wagtail_apt_and_pypi_mirrors(monkeypatch):
+    import deploy.base_images as base_images
+
+    values = {
+        "mirror_apt": "http://apt-mirror.example/debian/",
+        "mirror_python": "https://pypi-mirror.example/simple",
+    }
+    monkeypatch.setattr(
+        base_images,
+        "_operator_package_mirror",
+        lambda name, fallback: values[name],
+    )
+
+    spec = base_images._python("3.11")
+    assert "apt-mirror.example/debian/" in spec.dockerfile
+    assert '"deb http://apt-mirror.example/debian/ $codename main"' in spec.dockerfile
+    assert "--index-url https://pypi-mirror.example/simple" in spec.dockerfile
+    assert "deb http://deb.debian.org/debian/" not in spec.dockerfile
+    assert "https://pypi.org/simple" not in spec.dockerfile

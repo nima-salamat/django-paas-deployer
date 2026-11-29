@@ -174,3 +174,30 @@ def test_ready_row_does_not_accept_unverified_local_base_image():
         local_image=local_image,
         expected_runtime="php:8.4:apache",
     )
+
+
+def test_recorded_image_id_is_reused_only_for_the_same_definition():
+    from types import SimpleNamespace
+
+    from deploy.base_images import _can_use_compatible_local_base_image
+
+    row = SimpleNamespace(
+        definition_fingerprint="same-definition",
+        image_id="sha256:recorded-image",
+    )
+    assert _can_use_compatible_local_base_image(
+        row,
+        "same-definition",
+        local_exists=True,
+        local_compatible=False,
+        local_image_id="sha256:recorded-image",
+        recorded_image_definition_matches=True,
+    )
+    assert not _can_use_compatible_local_base_image(
+        row,
+        "new-definition",
+        local_exists=True,
+        local_compatible=False,
+        local_image_id="sha256:recorded-image",
+        recorded_image_definition_matches=False,
+    )

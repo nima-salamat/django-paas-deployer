@@ -761,8 +761,23 @@ class SettingsServiceMirrorTests(unittest.TestCase):
         assert function.index('_wagtail_core_value("mirror_python", None)') < function.index(
             'get_str("mirror.python"'
         )
-        assert 'CoreSettings.objects.order_by("pk").first()' in source
-        assert "No persisted Wagtail CoreSettings row found" in source
+        assert "CoreSettings.load()" in source
+        assert "Could not read Wagtail CoreSettings.%s for the default site" in source
+
+    def test_apt_mirror_reads_wagtail_before_legacy_fallback(self):
+        from pathlib import Path
+
+        source = Path(__file__).parents[2].joinpath(
+            "core", "settings_service.py"
+        ).read_text(encoding="utf-8")
+        function = source.split("def mirror_apt()", 1)[1].split(
+            "\\ndef mirror_composer()", 1
+        )[0]
+
+        assert '_wagtail_core_value("mirror_apt", None)' in function
+        assert function.index('_wagtail_core_value("mirror_apt", None)') < function.index(
+            'get_str("mirror.apt"'
+        )
 
     def test_mirror_functions_are_defined(self):
         # Read the source file so the test doesn't need Django's app
@@ -1091,3 +1106,29 @@ class FastAPIProfileRegressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_runtime_mirrors_survive_unrelated_settings_reader_failure(monkeypatch):
+    import core
+    import sys
+    import types
+
+    from deployments.celery.helpers import DeploymentHelper
+
+    service = types.ModuleType("core.settings_service")
+    service.mirror_docker = lambda: "docker-mirror.example"
+    service.mirror_python = lambda: "https://pypi-mirror.example/simple"
+    service.mirror_npm = lambda: "https://npm-mirror.example/"
+    service.mirror_apt = lambda: "http://apt-mirror.example/debian/"
+    service.mirror_composer = lambda: ""
+    service.default_runtime_versions = lambda: (_ for _ in ()).throw(RuntimeError("versions unavailable"))
+    service.default_ports_map = lambda: {}
+    service.default_expose_port = lambda: 80
+    service.default_spa_build_dir = lambda: "dist"
+    service.get_int = lambda *args: 120
+    monkeypatch.setitem(sys.modules, "core.settings_service", service)
+    monkeypatch.setattr(core, "settings_service", service, raising=False)
+
+    values = DeploymentHelper._runtime_format_kwargs(platform="django")
+    assert values["MIRROR_APT"] == "http://apt-mirror.example/debian/"
+    assert values["MIRROR_PYTHON"] == "https://pypi-mirror.example/simple"
