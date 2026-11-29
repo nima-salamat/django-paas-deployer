@@ -329,7 +329,7 @@ def expire_idle_shell_sessions_task() -> dict:
 
 
 @shared_task(bind=True, max_retries=3, default_retry_delay=15)
-def deploy(self, deploy_id) -> None:
+def deploy(self, deploy_id, force_rebuild=False) -> None:
     logger.info("Initializing background processing for deploy_id: %s", deploy_id)
 
     # Guard: never run the app/zip pipeline for DB platforms
@@ -423,6 +423,7 @@ def deploy(self, deploy_id) -> None:
             deploy_id,
             task_id=str(self.request.id),
             allow_owned_retry=bool(self.request.retries),
+            force_rebuild=bool(force_rebuild),
         )
     except InvalidServiceStateError:
         logger.info(
