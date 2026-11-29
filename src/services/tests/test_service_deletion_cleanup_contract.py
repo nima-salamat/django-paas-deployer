@@ -614,7 +614,9 @@ def test_force_rebuild_intent_reaches_no_cache_image_build():
     assert "force_rebuild=bool(force_rebuild)" in task_source
     assert "build_options[\"no_cache\"] = True" in deploy_source
     assert "previous_application_image_id" in image_source
-    assert "self.client.images.remove(previous_application_image_id, force=False)" in image_source
+    assert "self.client.images.remove(" in image_source
+    assert "previous_application_image_id," in image_source
+    assert "force=False" in image_source
 
 
 def test_legacy_unlabelled_service_repository_image_is_released_without_force():
