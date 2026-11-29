@@ -131,6 +131,7 @@ class ContainerRuntimeEnvironmentTests(unittest.TestCase):
 
         self.assertEqual(container.environment["XDG_RUNTIME_DIR"], "/tmp")
         self.assertEqual(custom.environment["XDG_RUNTIME_DIR"], "/run/user/1000")
+        self.assertIn("/tmp", container._host_config_kwargs()["tmpfs"])
 
 
 
