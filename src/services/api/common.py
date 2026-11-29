@@ -230,6 +230,95 @@ def _get_service_for_user_or_share(
 
 
 def _purge_service_runtime(service) -> dict:
+    """Fence the service as stopped, then purge its runtime under the lifecycle lock.
+
+    The desired-state fence must commit before runtime/image cleanup. Otherwise
+    the periodic reconciler can observe the intentionally removed Swarm service
+    as unhealthy and try to recreate it from an image that purge has just deleted.
+    """
+    from deployments.common.exceptions import DeploymentLockError
+    from deployments.core.state.locks import acquire_service_deployment_lock
+    from services.lifecycle import bump_lifecycle
+
+    service_id = str(service.pk)
+    with acquire_service_deployment_lock(service_id):
+        # The object may have been loaded before waiting for the lock. Re-read it
+        # so the busy-state check and lifecycle generation are based on current DB state.
+        service = type(service).objects.select_related("plan").get(pk=service.pk)
+        status_now = str(getattr(service, "status", "") or "").lower()
+        if status_now in {"queued", "deploying", "stopping"}:
+            raise DeploymentLockError(
+                f"Service is busy ({status_now}); runtime purge was not started.",
+                details={
+                    "service_id": service_id,
+                    "status": status_now,
+                    "operation": "purge_runtime",
+                },
+            )
+
+        generation = bump_lifecycle(service.pk, desired_state="stopped")
+        StateManager.transition_service(
+            service.pk,
+            SERVICE_STATUS_CHOICES.STOPPING,
+            update_fields={
+                "desired_state": "stopped",
+                "task_id": None,
+                "deploy_started": None,
+            },
+            expected_lifecycle_generation=generation,
+            expected_desired_state="stopped",
+        )
+
+        try:
+            report = _purge_service_runtime_resources(service)
+        except Exception as exc:
+            logger.exception(
+                "Unexpected runtime purge failure for service=%s.",
+                service_id,
+            )
+            report = {
+                "runtime": "docker-swarm" if swarm_enabled() else "docker",
+                "services": [],
+                "container": None,
+                "images": [],
+                "errors": [f"runtime purge: {exc}"],
+                "runtime_converged": False,
+            }
+
+        final_status = (
+            SERVICE_STATUS_CHOICES.STOPPED
+            if report.get("runtime_converged")
+            else SERVICE_STATUS_CHOICES.FAILED
+        )
+        try:
+            StateManager.transition_service(
+                service.pk,
+                final_status,
+                update_fields={
+                    "desired_state": "stopped",
+                    "task_id": None,
+                    "deploy_started": None,
+                },
+                expected_lifecycle_generation=generation,
+                expected_desired_state="stopped",
+            )
+        except Exception as exc:
+            logger.exception(
+                "Could not persist final runtime purge state for service=%s.",
+                service_id,
+            )
+            report.setdefault("errors", []).append(
+                f"state transition: {exc}"
+            )
+
+        report["lifecycle_generation"] = generation
+        report["service_status"] = (
+            "stopped" if final_status == SERVICE_STATUS_CHOICES.STOPPED else "failed"
+        )
+        return report
+
+
+def _purge_service_runtime_resources(service) -> dict:
     """Stop/remove the runtime, then release only application images owned by this service."""
     name = service.get_docker_service_name()
     service_id = str(service.pk)
@@ -355,24 +444,6 @@ def _purge_service_runtime(service) -> dict:
             })
             report["errors"].append(f"application image cleanup: {exc}")
 
-    if report["runtime_converged"]:
-        try:
-            StateManager.transition_service(
-                service.pk,
-                SERVICE_STATUS_CHOICES.STOPPED,
-                update_fields={
-                    "desired_state": "stopped",
-                    "task_id": None,
-                    "deploy_started": None,
-                },
-            )
-        except Exception as exc:
-            report["errors"].append(f"state transition: {exc}")
-            report["runtime_converged"] = False
-    else:
-        report["errors"].append(
-            "Runtime state could not be proven converged; service state was left unchanged."
-        )
 
     return report
 
