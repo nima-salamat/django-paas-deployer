@@ -615,3 +615,75 @@ def test_force_rebuild_intent_reaches_no_cache_image_build():
     assert "build_options[\"no_cache\"] = True" in deploy_source
     assert "previous_application_image_id" in image_source
     assert "self.client.images.remove(previous_application_image_id, force=False)" in image_source
+
+
+def test_legacy_unlabelled_service_repository_image_is_released_without_force():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+
+    from services import signals
+
+    class FakeImage:
+        id = "sha256:" + "d" * 64
+
+        def __init__(self):
+            self.tags = ["app-svc-legacy:1.00-rabc", "shared/repository:1"]
+            self.attrs = {
+                "RepoTags": list(self.tags),
+                "Config": {"Labels": {}},
+            }
+
+    image = FakeImage()
+    removed = []
+
+    class Images:
+        def list(self, all=True):
+            return [image]
+
+        def get(self, ref):
+            if ref == image.id or ref in image.tags:
+                return image
+            from docker.errors import ImageNotFound
+            raise ImageNotFound(ref)
+
+        def remove(self, ref, force=False):
+            assert force is False
+            removed.append(ref)
+            if ref in image.tags:
+                image.tags.remove(ref)
+                image.attrs["RepoTags"] = list(image.tags)
+
+    empty_rows = MagicMock()
+    empty_rows.values_list.return_value = []
+    no_other_refs = MagicMock()
+    no_other_refs.exclude.return_value.values_list.return_value = []
+    no_base_images = MagicMock()
+    no_base_images.values_list.return_value = []
+    artifact_manager = MagicMock()
+    artifact_manager.filter.side_effect = [empty_rows, no_other_refs]
+    base_manager = MagicMock()
+    base_manager.filter.return_value = no_base_images
+    deploy_manager = MagicMock()
+    deploy_manager.exclude.return_value.exclude.return_value.values_list.return_value = []
+
+    client = SimpleNamespace(
+        images=Images(),
+        containers=SimpleNamespace(list=MagicMock(return_value=[])),
+    )
+    service = SimpleNamespace(pk="svc-legacy", name="legacy")
+
+    with (
+        patch("deploy.build_cache.BuildCacheArtifact.objects", artifact_manager),
+        patch("deploy.models.BaseRuntimeImage.objects", base_manager),
+        patch("deploy.models.Deploy.objects", deploy_manager),
+        patch("deployments.core.manager.client_manager.get_docker_client", return_value=client),
+        patch.object(signals, "swarm_enabled", return_value=False),
+    ):
+        result = signals._cleanup_service_cache_images(
+            service,
+            image_repository="app-svc-legacy",
+        )
+
+    assert removed == ["app-svc-legacy:1.00-rabc"]
+    assert image.tags == ["shared/repository:1"]
+    assert result["removed"] == 1
