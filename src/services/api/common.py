@@ -297,26 +297,12 @@ def _purge_service_runtime(service) -> dict:
     # tags, preserve shared/base images, and protect images referenced elsewhere.
     if report["runtime_converged"]:
         try:
-            from deployments.core.manager.image_manager import Image
-
-            for ref in (name, f"{name}:latest"):
-                try:
-                    removed = Image.remove_by_name(ref)
-                    report["images"].append({
-                        "ref": ref,
-                        "result": "removed" if removed else "absent",
-                    })
-                except Exception as exc:
-                    report["images"].append({
-                        "ref": ref,
-                        "result": "error",
-                        "detail": str(exc)[:500],
-                    })
-                    report["errors"].append(f"image {ref}: {exc}")
-
             from services.signals import _cleanup_service_cache_images
 
-            cleanup_result = _cleanup_service_cache_images(service) or {}
+            cleanup_result = _cleanup_service_cache_images(
+                service,
+                image_repository=name,
+            ) or {}
             report["images"].append({
                 "service_id": service_id,
                 "result": "owned_application_images_released",
