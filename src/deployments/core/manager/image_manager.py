@@ -1006,6 +1006,26 @@ class Image(Client):
         build_shm_size = max(1, int(build_policy.get("shm_size_mb", 64))) * 1024 * 1024
         target_ref = self.image_ref
         docker_api_reached: bool | None = False
+        # A forced application rebuild reuses the same immutable target tag.
+        # Remember the old image ID before Docker moves that tag to the new
+        # result, so the now-dangling predecessor can be reclaimed afterwards.
+        # Base runtime images and ordinary cache-enabled builds are never pruned.
+        previous_application_image_id = ""
+        if self.build_scope == "application" and bool(self.build_options.get("no_cache")):
+            try:
+                previous_image = self.client.images.get(target_ref)
+                previous_application_image_id = str(
+                    getattr(previous_image, "id", "") or ""
+                ).strip()
+            except ImageNotFound:
+                pass
+            except Exception as exc:
+                logger.warning(
+                    "Could not inspect previous application image %s before a no-cache rebuild; "
+                    "the new image will still be built: %s",
+                    target_ref,
+                    exc,
+                )
         base_image_refs = _dockerfile_external_image_references(self.dockerfile_text)
         base_image_registries = _registry_hosts_for_image_references(base_image_refs)
 
@@ -1250,6 +1270,52 @@ class Image(Client):
                                     }),
                                 ) from exc
                             logger.info("Docker image built and tagged: %s", target_ref)
+                            if (
+                                previous_application_image_id
+                                and previous_application_image_id != str(image_id)
+                            ):
+                                try:
+                                    previous = self.client.images.get(
+                                        previous_application_image_id
+                                    )
+                                    previous_attrs = getattr(previous, "attrs", {}) or {}
+                                    previous_tags = list(
+                                        getattr(previous, "tags", None)
+                                        or previous_attrs.get("RepoTags")
+                                        or []
+                                    )
+                                    if not previous_tags:
+                                        # Do not use force=True: Docker must refuse
+                                        # removal if a stopped/running container or
+                                        # another protected reference still uses it.
+                                        self.client.images.remove(
+                                            previous_application_image_id,
+                                            force=False,
+                                        )
+                                        logger.info(
+                                            "Removed replaced, untagged application image id=%s target=%s",
+                                            previous_application_image_id,
+                                            target_ref,
+                                        )
+                                    else:
+                                        logger.info(
+                                            "Preserving replaced application image id=%s because it still has tags=%s",
+                                            previous_application_image_id,
+                                            previous_tags,
+                                        )
+                                except ImageNotFound:
+                                    pass
+                                except Exception as cleanup_exc:
+                                    # Image cleanup is post-build housekeeping. A
+                                    # successful replacement must not be reported
+                                    # as failed solely because Docker retained an
+                                    # image that is still referenced elsewhere.
+                                    logger.warning(
+                                        "Could not remove replaced application image id=%s target=%s: %s",
+                                        previous_application_image_id,
+                                        target_ref,
+                                        cleanup_exc,
+                                    )
                             try:
                                 return self.client.images.get(target_ref)
                             except ImageNotFound:
