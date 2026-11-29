@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 
 from app_catalog.models import ApplicationInstanceService
 from core.global_settings.config import SERVICE_STATUS_CHOICES
-from deploy.models import Deploy, DeploymentStatusChoices
+from deploy.models import Deploy, DeploymentStatusChoices, Release
 from plans.models import Plan
 from services.models import PrivateNetwork, Service, ServiceRevision, ServiceShare
 
@@ -123,6 +123,43 @@ class DeploymentSelectionAndStartAPITests(TestCase):
             f"/deploy/{(deploy or self.candidate).pk}/start/",
             {},
             format="json",
+        )
+
+    def test_delete_stopped_service_removes_protected_releases_before_revision_cascade(self):
+        Service.objects.filter(pk=self.service.pk).update(
+            status=SERVICE_STATUS_CHOICES.STOPPED,
+            desired_state="stopped",
+        )
+        first = Release.objects.create(
+            service=self.service,
+            revision=self.active_revision,
+            identity_fingerprint="a" * 64,
+        )
+        second = Release.objects.create(
+            service=self.service,
+            revision=self.candidate_revision,
+            identity_fingerprint="b" * 64,
+        )
+
+        with (
+            patch("services.signals._cancel_active_deployments_for_service"),
+            patch("services.signals.swarm_enabled", return_value=False),
+            patch("services.signals._cleanup_service_cache_images"),
+            patch("services.signals._cleanup_service_volumes"),
+            patch("services.signals.Container") as container_class,
+        ):
+            container_class.return_value.exists.return_value = False
+            response = self.client.delete(f"/services/service/{self.service.pk}/")
+
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(Service.objects.filter(pk=self.service.pk).exists())
+        self.assertFalse(
+            Release.objects.filter(pk__in=(first.pk, second.pk)).exists()
+        )
+        self.assertFalse(
+            ServiceRevision.objects.filter(
+                pk__in=(self.active_revision.pk, self.candidate_revision.pk)
+            ).exists()
         )
 
     def test_selecting_historical_deploy_is_acknowledged_without_runtime_mutation(self):
