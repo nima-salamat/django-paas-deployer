@@ -510,6 +510,7 @@ def start_service_apiview(request):
                     try:
                         task.apply_async(
                             args=[str(deploy_item.id)],
+                            kwargs={"force_rebuild": True} if force_rebuild and not is_db else {},
                             task_id=task_id,
                             retry=True,
                             retry_policy={
