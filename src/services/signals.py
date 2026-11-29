@@ -244,6 +244,61 @@ def delete_service_row_after_cleanup(service: Service) -> None:
     service.delete()
 
 
+class ServiceDeletionConflict(RuntimeError):
+    """A Service changed to a state in which deletion must not proceed."""
+
+    code = "service_deletion_conflict"
+
+
+def delete_service_with_runtime_cleanup(service_id) -> None:
+    """Delete a normal Service only after safe cleanup, before Django collects cascades.
+
+    Release.revision uses PROTECT while ServiceRevision.service uses CASCADE.
+    Django's deletion Collector checks that protected relation before emitting
+    Service.pre_delete, so deleting Releases in that signal is too late. This
+    operation performs the owned-resource cleanup (including Release deletion)
+    under the lifecycle transaction lock, then deletes the now-unblocked row.
+    """
+    from django.db import transaction
+    from deployments.core.state.locks import acquire_service_deployment_transaction_lock
+    from services.lifecycle import bump_lifecycle
+
+    blocked_statuses = {
+        str(SERVICE_STATUS_CHOICES.QUEUED).lower(),
+        str(SERVICE_STATUS_CHOICES.DEPLOYING).lower(),
+        str(SERVICE_STATUS_CHOICES.STOPPING).lower(),
+        str(SERVICE_STATUS_CHOICES.RUNNING).lower(),
+        "queued",
+        "deploying",
+        "stopping",
+        "running",
+    }
+
+    with transaction.atomic():
+        with acquire_service_deployment_transaction_lock(service_id):
+            service = (
+                Service.objects.select_for_update()
+                .select_related("plan", "selected_deploy")
+                .get(pk=service_id)
+            )
+            status_now = str(getattr(service, "status", "") or "").strip().lower()
+            if status_now in blocked_statuses:
+                raise ServiceDeletionConflict(
+                    f"Service is '{status_now}'. Stop it before deleting the service."
+                )
+
+            generation = bump_lifecycle(service.pk, desired_state="deleted")
+            service.lifecycle_generation = generation
+            service.desired_state = "deleted"
+
+            # This must finish before service.delete() starts Django's
+            # deletion Collector; _cleanup_service_releases() removes the
+            # Release rows that protect the ServiceRevision cascade.
+            cleanup_service_resources(service)
+            delete_service_row_after_cleanup(service)
+
+
+
 @receiver(pre_delete, sender=Service)
 def delete_deploy_before_delete_service(sender, instance: Service, **kwargs):
     """Remove owned runtime resources under the Service lifecycle lock."""
