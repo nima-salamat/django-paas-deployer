@@ -1048,6 +1048,9 @@ class DeployService:
             dockerfile_text = DeploymentHelper.get_dockerfile_text(
                 platform, version_overrides=version_overrides or None,
             )
+            # Refresh operator mirrors at the final Dockerfile render boundary.
+            # Uploaded/archive Dockerfiles deliberately do not receive this flag.
+            cfg.setdefault("runtime_options", {})["operator_generated_dockerfile"] = True
 
         DeploymentValidator.validate_for_deploy(deploy_item, dockerfile_text)
 

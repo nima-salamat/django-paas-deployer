@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import base64
+import json
+import logging
 import re
+import shlex
+from urllib.parse import urlsplit
 
 from .entrypoints import (
     check_package_json,
@@ -21,6 +25,8 @@ from .project_model import (
 )
 
 from core.global_settings.config import MIRROR_DOCKER
+
+_module_logger = logging.getLogger(__name__)
 
 # Security: validate user-supplied celery_app + entry_point overrides
 # before they reach supervisord command= lines (which are parsed by sh).
@@ -3474,6 +3480,90 @@ def _rewrite_dockerhub_from_references(
     return "".join(output), rewritten
 
 
+
+_PYTHON_BUILD_PLATFORMS = {"django", "flask", "python", "fastapi"}
+
+
+def _resolve_operator_python_mirror() -> str:
+    """Resolve the current operator PyPI mirror from Wagtail CoreSettings."""
+    try:
+        from core import settings_service
+
+        mirror = str(settings_service.mirror_python() or "").strip()
+    except Exception as exc:
+        _module_logger.warning(
+            "Could not resolve the operator PyPI mirror; using public PyPI (%s).",
+            type(exc).__name__,
+        )
+        mirror = ""
+    return mirror or "https://pypi.org/simple"
+
+
+def _apply_operator_python_mirror(dockerfile: str, mirror: str) -> str:
+    """Apply the live operator PyPI mirror to every stage of a managed build.
+
+    Catalog snapshots can contain a mirror URL rendered at an earlier date.
+    Refresh configured pip index options while preserving explicit public
+    PyPI fallback commands, and set PIP_INDEX_URL for injected pip commands.
+    """
+    mirror = str(mirror or "").strip()
+    parsed = urlsplit(mirror)
+    if (
+        any(char in mirror for char in ("\r", "\n", "\x00"))
+        or parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.hostname
+    ):
+        raise DeploymentValidationError(
+            "The configured PyPI mirror must be an absolute HTTP(S) URL.",
+            stage="dockerfile_generation",
+            details={"setting": "CoreSettings.mirror_python"},
+        )
+
+    shell_mirror = shlex.quote(mirror)
+    index_option = re.compile(
+        r"(?P<option>--index-url|-i)(?P<separator>\s+|=)"
+        r"(?P<value>'[^']*'|\"[^\"]*\"|https?://[^\s\\]+)",
+        flags=re.IGNORECASE,
+    )
+
+    def _replace_index(match: re.Match) -> str:
+        # Keep an explicit public-index retry after the configured mirror
+        # fails. Its preceding echo line is emitted by the platform templates.
+        start = match.start()
+        line_start = dockerfile.rfind("\n", 0, start)
+        previous_line_start = (
+            dockerfile.rfind("\n", 0, line_start) + 1 if line_start >= 0 else 0
+        )
+        previous_line = dockerfile[previous_line_start:line_start] if line_start >= 0 else ""
+        if (
+            "retrying" in previous_line.lower()
+            and "https://pypi.org/simple" in previous_line.lower()
+        ):
+            return match.group(0)
+        return f"{match.group('option')}{match.group('separator')}{shell_mirror}"
+
+    dockerfile = index_option.sub(_replace_index, dockerfile)
+    dockerfile = dockerfile.replace("{MIRROR_PYTHON}", shell_mirror)
+
+    env_line = f"ENV PIP_INDEX_URL={json.dumps(mirror)}"
+    output: list[str] = []
+    stage_count = 0
+    for line in dockerfile.splitlines():
+        if re.match(r"^\s*ENV\s+PIP_INDEX_URL(?:=|\s)", line, flags=re.IGNORECASE):
+            continue
+        output.append(line)
+        if re.match(r"^\s*FROM\s+", line, flags=re.IGNORECASE):
+            output.append(env_line)
+            stage_count += 1
+
+    if stage_count == 0:
+        output.insert(0, env_line)
+    rendered = "\n".join(output)
+    if dockerfile.endswith("\n"):
+        rendered += "\n"
+    return rendered
+
+
 class DockerfileGenerator:
     def render(
         self,
@@ -3531,6 +3621,46 @@ class DockerfileGenerator:
             if config is not None
             else {}
         )
+        python_package_build = (
+            platform in _PYTHON_BUILD_PLATFORMS
+            or bool(
+                re.search(
+                    r"\b(?:pip3?|pipenv|poetry|uv)\s+(?:install|sync)\b",
+                    rendered,
+                    flags=re.IGNORECASE,
+                )
+            )
+        )
+        if (
+            python_package_build
+            and (
+                runtime_options.get("operator_generated_dockerfile")
+                or runtime_options.get("catalog_managed")
+            )
+        ):
+            python_mirror = _resolve_operator_python_mirror()
+            rendered = _apply_operator_python_mirror(rendered, python_mirror)
+            mirror_host = urlsplit(python_mirror).hostname or "unknown"
+            stage_count = len(
+                re.findall(r"^\s*FROM\s+", rendered, flags=re.MULTILINE | re.IGNORECASE)
+            )
+            if logger is not None:
+                logger.info(
+                    "dockerfile_generation",
+                    "Applied the current operator PyPI mirror to the managed Python build.",
+                    progress=16,
+                    details={
+                        "python_mirror_host": mirror_host,
+                        "python_mirror_source": "operator_settings",
+                        "python_build_stages": stage_count,
+                    },
+                )
+            else:
+                _module_logger.info(
+                    "Applied operator PyPI mirror host=%s to managed build (%d stage(s)).",
+                    mirror_host,
+                    stage_count,
+                )
         if runtime_options.get("catalog_managed"):
             registry_mirror = _resolve_docker_registry_mirror()
             rendered, mirrored_from_images = _rewrite_dockerhub_from_references(

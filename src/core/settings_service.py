@@ -202,13 +202,26 @@ def build_resource_mode() -> str:
 
 
 def _wagtail_core_value(field: str, default: Any) -> Any:
-    """Read operator settings from the unified Wagtail CoreSettings page."""
+    """Read the persisted global Wagtail CoreSettings singleton.
+
+    Query the saved row directly instead of silently creating/loading a new
+    object. The fallback remains for migrations or a temporarily unavailable
+    database, but such failures are now visible in worker logs.
+    """
     try:
         from core.models import CoreSettings
-        obj = CoreSettings.load()
+
+        obj = CoreSettings.objects.order_by("pk").first()
+        if obj is None:
+            return default
         value = getattr(obj, field, None)
         return default if value is None else value
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "Could not read Wagtail CoreSettings.%s; using legacy setting/default (%s).",
+            field,
+            type(exc).__name__,
+        )
         return default
 
 
