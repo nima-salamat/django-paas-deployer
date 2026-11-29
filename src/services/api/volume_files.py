@@ -522,8 +522,8 @@ def purge_service_runtime_apiview(request):
     # Swarm: Docker uses "container", while Swarm records "services".
     # runtime_converged is the authoritative result for both backends.
     runtime_ok = bool(report.get("runtime_converged")) and not report.get("errors")
-    images_ok = not any(
-        str(item.get("result", "")).startswith("error")
+    images_ok = all(
+        str(item.get("result", "")) not in {"error", "retained"}
         for item in report.get("images", [])
     )
     ok = runtime_ok and images_ok
