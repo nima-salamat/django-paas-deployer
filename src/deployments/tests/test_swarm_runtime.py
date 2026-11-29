@@ -1190,3 +1190,47 @@ class SwarmExternalImageSpecMatchingTests(unittest.TestCase):
                 environment={"MARIADB_ROOT_PASSWORD": "new"},
             )
         )
+
+
+    def test_gunicorn_control_socket_uses_writable_tmpfs_runtime_directory(self):
+        config = _config(
+            read_only=True,
+            start_command="gunicorn app:application --bind 0.0.0.0:8000",
+        )
+        spec = compile_compose_service(config, image_ref="demo:r1")
+        service = spec["services"]["demo"]
+        environment = dict(
+            item.split("=", 1) for item in service["environment"]
+        )
+
+        self.assertEqual(environment["XDG_RUNTIME_DIR"], "/tmp")
+        self.assertIn(
+            {"target": "/tmp", "size": 64 * 1024 * 1024, "mode": 0o1777},
+            service["tmpfs"],
+        )
+
+    def test_gunicorn_runtime_preserves_explicit_xdg_runtime_dir(self):
+        config = _config(
+            start_command="gunicorn app:application --bind 0.0.0.0:8000",
+            environment={
+                "APP_ENV": "production",
+                "XDG_RUNTIME_DIR": "/run/my-app",
+            },
+        )
+        spec = compile_compose_service(config, image_ref="demo:r1")
+        environment = dict(
+            item.split("=", 1)
+            for item in spec["services"]["demo"]["environment"]
+        )
+
+        self.assertEqual(environment["XDG_RUNTIME_DIR"], "/run/my-app")
+
+    def test_non_gunicorn_runtime_does_not_get_gunicorn_runtime_directory(self):
+        config = _config(start_command="python app.py")
+        spec = compile_compose_service(config, image_ref="demo:r1")
+        environment = dict(
+            item.split("=", 1)
+            for item in spec["services"]["demo"]["environment"]
+        )
+
+        self.assertNotIn("XDG_RUNTIME_DIR", environment)
