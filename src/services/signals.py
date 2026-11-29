@@ -9,7 +9,6 @@ from .models import Service, ServiceRevision, ServiceNetworkAttachment, Volume, 
 from deployments.core.manager.container_manager import Container
 from deployments.core.swarm import SwarmRuntime, swarm_enabled
 from deployments.core.manager.volume_manager import Volume as DockerVolume
-from deployments.core.manager.image_manager import Image
 from deployments.core.manager.network_manager import Network
 from core.global_settings.config import PlanTypeChoices
 
@@ -219,13 +218,15 @@ def cleanup_service_resources(service: Service) -> None:
             logger.exception("Failed to remove owned container '%s'", service_name)
             raise
 
-    if getattr(service, "plan", None) and getattr(
-        service.plan, "plan_type", None
-    ) != PlanTypeChoices.DB:
-        Image.remove_by_name(service_name)
-        Image.remove_by_name(f"{service_name}:latest")
-
-    _cleanup_service_cache_images(service)
+    _cleanup_service_cache_images(
+        service,
+        image_repository=(
+            service_name
+            if getattr(service, "plan", None)
+            and getattr(service.plan, "plan_type", None) != PlanTypeChoices.DB
+            else None
+        ),
+    )
     _cleanup_service_volumes(service)
     _cleanup_service_releases(service)
 
@@ -260,7 +261,7 @@ def delete_deploy_before_delete_service(sender, instance: Service, **kwargs):
         instance.desired_state = "deleted"
         cleanup_service_resources(instance)
 
-def _cleanup_service_cache_images(service: Service) -> dict:
+def _cleanup_service_cache_images(service: Service, *, image_repository: str | None = None) -> dict:
     """Release all local images owned by a deleting Service, including native Swarm tags.
 
     Native Swarm builds historically bypassed BuildCacheArtifact registration;
@@ -317,21 +318,38 @@ def _cleanup_service_cache_images(service: Service) -> dict:
                 or labels.get("service.id")
                 or ""
             ).strip()
-            if label_owner != owner_id:
-                continue
-
             image_id = str(getattr(image, "id", "") or "").strip()
             if not image_id:
                 continue
-            image_ids.add(image_id)
 
-            # Never auto-discover foreign-repository aliases, even if they
-            # share the immutable image ID; only app-* refs prove app ownership.
-            for image_ref in (
-                getattr(image, "tags", None) or attrs.get("RepoTags") or []
-            ):
-                if is_platform_application_image_ref(str(image_ref)):
-                    refs_by_image[image_id].add(str(image_ref).strip())
+            # Image labels are authoritative for modern builds. For legacy
+            # unlabeled builds, an exact repository match to this Service's
+            # canonical Docker name is also sufficient ownership evidence.
+            owned_by_label = label_owner == owner_id
+            image_tags = [
+                str(tag).strip()
+                for tag in (
+                    getattr(image, "tags", None) or attrs.get("RepoTags") or []
+                )
+                if str(tag).strip()
+                and str(tag).strip() != "<none>:<none>"
+            ]
+            owned_refs = set()
+            for image_ref in image_tags:
+                if owned_by_label and is_platform_application_image_ref(image_ref):
+                    owned_refs.add(image_ref)
+                if image_repository:
+                    candidate = image_ref.split("@", 1)[0]
+                    slash = candidate.rfind("/")
+                    colon = candidate.rfind(":")
+                    repository = candidate[:colon] if colon > slash else candidate
+                    if repository == str(image_repository).strip():
+                        owned_refs.add(image_ref)
+
+            if not owned_refs:
+                continue
+            image_ids.add(image_id)
+            refs_by_image[image_id].update(owned_refs)
 
     if not image_ids:
         return {
