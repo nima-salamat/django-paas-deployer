@@ -99,7 +99,8 @@ def test_wordpress_catalog_executable_paths_reach_swarm_unchanged():
     # time, not merely accepted as a string in Swarm Args.
     assert "test -x /usr/local/bin/apache2-foreground" in dockerfile
     assert service["environment"] == [
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "XDG_RUNTIME_DIR=/tmp",
     ]
 
 
