@@ -9,6 +9,7 @@ import hashlib
 import io
 import logging
 import os
+import shlex
 import re
 import socket
 import tarfile
@@ -274,13 +275,68 @@ CMD ["apache2-foreground"]
 '''
     )
 
+def _operator_package_mirror(setting_name: str, fallback: str) -> str:
+    """Read one package mirror independently from the Wagtail settings service."""
+    try:
+        from core import settings_service
+
+        value = str(getattr(settings_service, setting_name)() or "").strip()
+    except Exception as exc:
+        logger.warning(
+            "Could not resolve %s for the Python base image; using the public fallback (%s).",
+            setting_name,
+            type(exc).__name__,
+        )
+        value = ""
+    if (
+        not value
+        or any(char in value for char in ("\r", "\n", "\x00", "\"", "'"))
+        or not re.match(
+            r"^https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~:/%+-]*)?$",
+            value,
+            re.IGNORECASE,
+        )
+    ):
+        return fallback
+    return value
+
+
 def _python(version: str) -> BaseImageSpec:
     src = f"{_docker_mirror()}/python:{version}-slim"
+    apt_mirror = _operator_package_mirror(
+        "mirror_apt",
+        "http://deb.debian.org/debian/",
+    ).rstrip("/") + "/"
+    python_mirror = _operator_package_mirror(
+        "mirror_python",
+        "https://pypi.org/simple",
+    )
+    apt_host = re.sub(r"^https?://", "", apt_mirror, flags=re.IGNORECASE).split("/", 1)[0]
+    python_host = re.sub(r"^https?://", "", python_mirror, flags=re.IGNORECASE).split("/", 1)[0]
+    logger.info(
+        "Resolved Python base-image package mirrors apt_host=%s pypi_host=%s",
+        apt_host or "unknown",
+        python_host or "unknown",
+    )
     return BaseImageSpec(
         "python", version, "slim", src, "paas-base/python-slim", f"{_tag_token(version)}-r1",
-        f'''FROM {src}\nENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1\nWORKDIR /app\nRUN apt-get update && apt-get install -y --no-install-recommends build-essential gcc curl ca-certificates \\\n    && python -m pip install --no-cache-dir --upgrade pip wheel setuptools \\\n    && rm -rf /var/lib/apt/lists/*\nCMD ["python"]\n'''
+        f'''FROM {src}
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /app
+RUN set -eux; \\
+    codename="$(. /etc/os-release && printf '%s' "$VERSION_CODENAME")"; \\
+    rm -f /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list; \\
+    printf '%s\\n' \\
+        "deb {apt_mirror} $codename main" \\
+        "deb {apt_mirror} $codename-updates main" \\
+        > /etc/apt/sources.list; \\
+    apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update; \\
+    apt-get install -y --no-install-recommends build-essential gcc curl ca-certificates; \\
+    python -m pip install --no-cache-dir --retries 2 --timeout 60 --index-url {shlex.quote(python_mirror)} --upgrade pip wheel setuptools; \\
+    rm -rf /var/lib/apt/lists/*
+CMD ["python"]
+'''
     )
-
 
 def _node(version: str) -> BaseImageSpec:
     src = f"{_docker_mirror()}/node:{version}-alpine"

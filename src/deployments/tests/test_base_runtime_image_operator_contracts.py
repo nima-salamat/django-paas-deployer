@@ -271,3 +271,23 @@ def test_base_image_lease_helpers_and_error_type_are_defined():
     assert "def logical_key(" in source
     assert "from deployments.common.exceptions import BaseImageBuildError" in source
     assert "except BaseImageBuildError:" in source
+
+
+
+def test_python_base_uses_wagtail_apt_and_pypi_mirrors(monkeypatch):
+    import sys
+    import types
+
+    from deploy.base_images import _python
+
+    service = types.ModuleType("core.settings_service")
+    service.mirror_apt = lambda: "http://apt-mirror.example/debian/"
+    service.mirror_python = lambda: "https://pypi-mirror.example/simple"
+    monkeypatch.setitem(sys.modules, "core.settings_service", service)
+
+    spec = _python("3.11")
+    assert "apt-mirror.example/debian/" in spec.dockerfile
+    assert '"deb http://apt-mirror.example/debian/ $codename main"' in spec.dockerfile
+    assert "--index-url https://pypi-mirror.example/simple" in spec.dockerfile
+    assert "deb http://deb.debian.org/debian/" not in spec.dockerfile
+    assert "https://pypi.org/simple" not in spec.dockerfile
