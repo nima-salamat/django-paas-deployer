@@ -246,7 +246,9 @@ def _ensure_legacy_app_public_endpoint(
         return resolved_endpoints
 
     processes = list(getattr(runtime_graph, "processes", ()) or ())
-    has_enabled_web = any(
+    # SwarmRuntime.apply_processes() creates a default enabled "web"
+    # process when the revision has no process snapshot at all.
+    has_enabled_web = not processes or any(
         str(getattr(process, "name", "") or "").strip().lower() == "web"
         and bool(getattr(process, "enabled", True))
         for process in processes
