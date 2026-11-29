@@ -576,6 +576,7 @@ def admin_start_service_apiview(request):
                         functools.partial(
                             start_service.apply_async,
                             args=[str(deploy_item.id)],
+                            kwargs={"force_rebuild": True} if force_rebuild else {},
                             task_id=task_id,
                         )
                     )
