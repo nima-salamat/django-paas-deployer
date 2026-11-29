@@ -186,6 +186,18 @@ def _env_list(environment: dict[str, Any] | None) -> list[str]:
     return [f"{key}={value}" for key, value in sorted((environment or {}).items())]
 
 
+def _uses_gunicorn_runtime(contract: RuntimeExecutionContract) -> bool:
+    """Detect Gunicorn in the effective executable contract, including shell commands."""
+    candidates = (
+        *contract.image_entrypoint,
+        *contract.image_cmd,
+        *(contract.command or ()),
+        *contract.args,
+    )
+    pattern = re.compile(r"(?<![A-Za-z0-9_.-])gunicorn(?=$|[\\s;&|])", re.IGNORECASE)
+    return any(pattern.search(str(item)) for item in candidates)
+
+
 def _command(value: Any) -> list[str] | None:
     if value in (None, "", []):
         return None
@@ -381,7 +393,15 @@ def compile_compose_service(config, *, image_ref: str, replicas: int = 1) -> dic
         "entrypoint": None,
         "working_dir": config.working_directory or "/app",
         "read_only": bool(config.read_only),
-        "environment": _env_list(config.environment),
+        "environment": _env_list({
+            **dict(config.environment or {}),
+            **(
+                {"XDG_RUNTIME_DIR": "/tmp"}
+                if _uses_gunicorn_runtime(contract)
+                and not str((config.environment or {}).get("XDG_RUNTIME_DIR") or "").strip()
+                else {}
+            ),
+        }),
         "healthcheck": healthcheck,
         "networks": network_names,
         "volumes": _mount_strings(config.volumes),
