@@ -242,7 +242,8 @@ RUN rm -f /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list \\
         > /etc/apt/sources.list \\
     && apt-get update \\
     && apt-get install -y --no-install-recommends \\
-        build-essential libpq-dev python3-dev libjpeg-dev zlib1g-dev \\
+        build-essential pkg-config default-libmysqlclient-dev \\
+        libpq-dev python3-dev libjpeg-dev zlib1g-dev \\
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt /app/
