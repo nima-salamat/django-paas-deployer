@@ -430,7 +430,10 @@ def _cleanup_service_cache_images(service: Service) -> None:
                 other_swarm_service_ids.add(referenced_id)
 
     running_ids = set()
-    for container in client.containers.list():
+    # Stopped containers retain image references too. Protect them from
+    # cleanup just like running containers; Docker will otherwise reject a
+    # non-force image removal or leave a dangling historical dependency.
+    for container in client.containers.list(all=True):
         # Prefer the image ID returned in Container.attrs; container.image
         # performs another inspect and can fail on a stale missing image.
         image_id = str((getattr(container, "attrs", {}) or {}).get("Image") or "")
