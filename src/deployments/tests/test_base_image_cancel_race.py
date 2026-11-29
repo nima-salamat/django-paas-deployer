@@ -117,3 +117,20 @@ def test_base_image_monitor_revokes_task_after_fencing_it():
     source = (ROOT / "deployments" / "celery" / "schedules.py").read_text(encoding="utf-8")
     reconcile = source.split("def _reconcile_base_runtime_builds", 1)[1]
     assert 'current_app.control.revoke(previous_task_id, terminate=False)' in reconcile
+
+
+
+def test_deployment_base_image_dispatch_pins_task_to_dedicated_queue_and_logs_publish():
+    source = (ROOT / "deploy" / "base_images.py").read_text(encoding="utf-8")
+    assert 'queue=BASE_IMAGE_TASK_QUEUE' in source
+    assert 'routing_key=BASE_IMAGE_TASK_QUEUE' in source
+    assert 'Published deployment-required base-image task' in source
+    assert 'Timed out waiting for dispatched base-image task' in source
+
+
+def test_base_image_worker_logs_task_receipt_and_execution_boundary():
+    source = (ROOT / "deployments" / "celery" / "tasks.py").read_text(encoding="utf-8")
+    block = source.split("def build_base_runtime_image", 1)[1].split("@shared_task", 1)[0]
+    assert "Base-image worker accepted task" in block
+    assert "Base-image worker starting registered build" in block
+    assert "Base-image worker completed task" in block

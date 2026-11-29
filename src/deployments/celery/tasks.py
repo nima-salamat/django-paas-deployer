@@ -877,8 +877,29 @@ def build_base_runtime_image(self, base_image_id, force_rebuild=False, build_pol
     image builds. force_rebuild is a build option, never a resource-policy field.
     """
     from deploy.base_images import build_registered_base_image
+    from deploy.models import BaseRuntimeImage
     from deployments.common.exceptions import StaleDeploymentWorkerError
     from deployments.common.resource_policy import resolve_build_policy
+
+    delivery = dict(getattr(self.request, "delivery_info", {}) or {})
+    row_info = (
+        BaseRuntimeImage.objects.filter(pk=base_image_id)
+        .values("image_ref", "status", "build_task_id", "build_started_at")
+        .first()
+        or {}
+    )
+    logger.info(
+        "Base-image worker accepted task task_id=%s base_image_id=%s image=%s status=%s registry_owner=%s queue=%s routing_key=%s retries=%s hostname=%s",
+        self.request.id,
+        base_image_id,
+        row_info.get("image_ref") or "",
+        row_info.get("status") or "missing",
+        row_info.get("build_task_id") or "",
+        delivery.get("exchange") or "",
+        delivery.get("routing_key") or "",
+        self.request.retries,
+        self.request.hostname or "",
+    )
 
     try:
         effective_policy = resolve_build_policy(build_policy)
@@ -892,11 +913,23 @@ def build_base_runtime_image(self, base_image_id, force_rebuild=False, build_pol
         raise
 
     try:
+        logger.info(
+            "Base-image worker starting registered build task_id=%s base_image_id=%s image=%s",
+            self.request.id,
+            base_image_id,
+            row_info.get("image_ref") or "",
+        )
         build_registered_base_image(
             base_image_id,
             task_id=str(self.request.id),
             force_rebuild=bool(force_rebuild),
             build_policy=effective_policy,
+        )
+        logger.info(
+            "Base-image worker completed task task_id=%s base_image_id=%s image=%s",
+            self.request.id,
+            base_image_id,
+            row_info.get("image_ref") or "",
         )
     except StaleDeploymentWorkerError as exc:
         # A monitor/replacement worker has already fenced this task. Retrying

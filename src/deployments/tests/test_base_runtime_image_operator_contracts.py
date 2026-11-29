@@ -123,6 +123,10 @@ def test_manual_and_automatic_operator_builds_share_one_request_helper():
     request_block = source.split("def request_base_runtime_image_build", 1)[1].split("def build_registered_base_image", 1)[0]
     assert "build_base_runtime_image.apply_async" in request_block
     assert 'kwargs={"force_rebuild": requested_force' in request_block
+    assert 'queue=BASE_IMAGE_TASK_QUEUE' in request_block
+    assert 'routing_key=BASE_IMAGE_TASK_QUEUE' in request_block
+    assert 'BASE_IMAGE_TASK_QUEUE = "base-images"' in source
+    assert "Published operator base-image build task" in source
     assert "client.api.build" not in request_block
 
 

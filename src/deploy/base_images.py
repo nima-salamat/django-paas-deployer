@@ -28,6 +28,10 @@ from deployments.common.docker_identity import canonical_image_ref, canonical_im
 
 logger = logging.getLogger(__name__)
 
+# Keep the producer's destination explicit. The base-image worker is the only
+# consumer of this queue; application workers wait synchronously for its result.
+BASE_IMAGE_TASK_QUEUE = "base-images"
+
 _PUBLIC_DEFAULT_DOCKER = "docker.io"
 
 
@@ -644,12 +648,34 @@ def request_base_runtime_image_build(
         ])
     try:
         effective_policy = resolve_build_policy(None)
-        build_base_runtime_image.apply_async(
+        logger.info(
+            "Publishing operator base-image build task task_id=%s image=%s queue=%s deployment=%s",
+            task_id,
+            spec.image_ref,
+            BASE_IMAGE_TASK_QUEUE,
+            str(deployment_id or ""),
+        )
+        published = build_base_runtime_image.apply_async(
             args=[str(row.pk)],
             kwargs={"force_rebuild": requested_force, "build_policy": effective_policy},
             task_id=task_id,
+            queue=BASE_IMAGE_TASK_QUEUE,
+            routing_key=BASE_IMAGE_TASK_QUEUE,
+        )
+        logger.info(
+            "Published operator base-image build task requested_id=%s broker_task_id=%s image=%s queue=%s",
+            task_id,
+            getattr(published, "id", None),
+            spec.image_ref,
+            BASE_IMAGE_TASK_QUEUE,
         )
     except Exception as exc:
+        logger.exception(
+            "Failed to publish operator base-image build task task_id=%s image=%s queue=%s",
+            task_id,
+            spec.image_ref,
+            BASE_IMAGE_TASK_QUEUE,
+        )
         BaseRuntimeImage.objects.filter(
             pk=row.pk, status=BaseRuntimeImage.Status.BUILDING, build_task_id=task_id
         ).update(
@@ -695,11 +721,19 @@ def build_registered_base_image(
             BaseRuntimeImage.Status.READY,
             BaseRuntimeImage.Status.FAILED,
         } and row.build_task_id and row.build_task_id != task_id:
+            logger.warning(
+                "Skipping superseded base-image task task_id=%s image_id=%s current_owner=%s status=%s",
+                task_id, base_image_id, row.build_task_id, row.status,
+            )
             return
         if task_id and row.status in {
             BaseRuntimeImage.Status.READY,
             BaseRuntimeImage.Status.FAILED,
         } and not row.build_task_id:
+            logger.info(
+                "Skipping base-image task because registry row is already terminal task_id=%s image_id=%s status=%s",
+                task_id, base_image_id, row.status,
+            )
             return
         if row.status == BaseRuntimeImage.Status.BUILDING and row.build_task_id:
             if task_id and row.build_task_id != task_id:
@@ -1370,6 +1404,13 @@ def ensure_base_images(
                 row.save(update_fields=["status", "build_started_at", "build_completed_at", "last_error", "last_error_details", "updated_at"])
 
         if not owner:
+            logger.info(
+                "Deployment waiting for existing base-image task image=%s task_id=%s started_at=%s deployment=%s",
+                image_ref,
+                str(row.build_task_id or ""),
+                row.build_started_at.isoformat() if row.build_started_at else "",
+                str(deployment_id or ""),
+            )
             if logger_sink:
                 logger_sink.info(
                     "base_image",
@@ -1415,6 +1456,15 @@ def ensure_base_images(
             ).first()
             if current and current["status"] == BaseRuntimeImage.Status.FAILED:
                 _raise_base_image_failure(image_ref, current, waiting_for_concurrent=True)
+            logger.error(
+                "Timed out waiting for shared base-image task image=%s task_id=%s status=%s celery_state=%s timeout_seconds=%s error=%s",
+                image_ref,
+                str((current or {}).get("build_task_id") or ""),
+                (current or {}).get("status"),
+                (current or {}).get("last_error_details", {}).get("celery_state", "unknown"),
+                timeout,
+                (current or {}).get("last_error") or "",
+            )
             raise BaseImageBuildError(
                 f"The required base runtime image {image_ref} could not become ready within the base-image build/wait limit.",
                 stage="base_image",
@@ -1425,6 +1475,11 @@ def ensure_base_images(
                     "timeout_minutes": round(timeout / 60, 2),
                     "retry_pending": bool((current or {}).get("last_error_details", {}).get("retry_pending")),
                     "builder_state": (current or {}).get("status"),
+                    "builder_task_id": str((current or {}).get("build_task_id") or ""),
+                    "builder_started_at": (
+                        row.build_started_at.isoformat() if row.build_started_at else None
+                    ),
+                    "dispatch_diagnostics": dict((current or {}).get("last_error_details") or {}),
                     "docker_api_reached": (current or {}).get("last_error_details", {}).get("docker_api_reached"),
                 },
             )
@@ -1452,12 +1507,28 @@ def ensure_base_images(
                 updated_at=timezone.now(),
             )
             from deployments.celery.tasks import build_base_runtime_image
-            build_base_runtime_image.apply_async(
+            logger.info(
+                "Publishing deployment-required base-image task task_id=%s image=%s queue=%s deployment=%s",
+                task_id,
+                spec.image_ref,
+                BASE_IMAGE_TASK_QUEUE,
+                str(deployment_id or ""),
+            )
+            published = build_base_runtime_image.apply_async(
                 args=[str(row.pk)],
                 kwargs={"build_policy": effective_build_policy},
                 task_id=task_id,
+                queue=BASE_IMAGE_TASK_QUEUE,
+                routing_key=BASE_IMAGE_TASK_QUEUE,
             )
             task_dispatched = True
+            logger.info(
+                "Published deployment-required base-image task requested_id=%s broker_task_id=%s image=%s queue=%s",
+                task_id,
+                getattr(published, "id", None),
+                spec.image_ref,
+                BASE_IMAGE_TASK_QUEUE,
+            )
             timeout = _base_image_wait_timeout_seconds(deployment_id)
             if not _wait_for_existing_build(
                 row.pk,
@@ -1471,6 +1542,14 @@ def ensure_base_images(
                 ).first()
                 if current and current["status"] == BaseRuntimeImage.Status.FAILED:
                     _raise_base_image_failure(spec.image_ref, current)
+                logger.error(
+                    "Timed out waiting for dispatched base-image task image=%s task_id=%s status=%s timeout_seconds=%s error=%s",
+                    spec.image_ref,
+                    task_id,
+                    (current or {}).get("status"),
+                    timeout,
+                    (current or {}).get("last_error") or "",
+                )
                 raise BaseImageBuildError(
                     f"The required base runtime image {spec.image_ref} could not become ready within the base-image build/wait limit.",
                     stage="base_image",
@@ -1479,6 +1558,9 @@ def ensure_base_images(
                         "resource_policy_source": "server_owned",
                         "timeout_phase": "base_image",
                         "timeout_minutes": round(timeout / 60, 2),
+                        "builder_task_id": task_id,
+                        "builder_started_at": row.build_started_at.isoformat() if row.build_started_at else None,
+                        "dispatch_diagnostics": dict((current or {}).get("last_error_details") or {}),
                         "retry_pending": bool((current or {}).get("last_error_details", {}).get("retry_pending")),
                     },
                 )
@@ -1488,6 +1570,11 @@ def ensure_base_images(
         except Exception as exc:
             if task_dispatched:
                 raise
+            logger.exception(
+                "Base-image setup/dispatch failed before a task was accepted image=%s task_id=%s",
+                spec.image_ref,
+                task_id,
+            )
             details = {
                 "stage": "base_image_dispatch", "base_image_ref": spec.image_ref,
                 "resource_policy_source": "server_owned", "retry_pending": False,
