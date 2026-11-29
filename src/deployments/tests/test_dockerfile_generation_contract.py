@@ -91,3 +91,14 @@ def test_managed_python_build_replaces_stale_apt_sources():
 def test_managed_python_apt_mirror_leaves_dockerfile_unchanged_when_empty():
     source = "FROM python:3.11-slim\\nRUN apt-get update\\n"
     assert _apply_operator_apt_mirror(source, "") == source
+
+
+def test_django_template_includes_mysqlclient_build_prerequisites():
+    from core.global_settings.config import Config
+
+    apt_install = Config.django.split("apt-get install", 1)[1].split(
+        "&& rm -rf /var/lib/apt/lists/*", 1
+    )[0]
+
+    assert "pkg-config" in apt_install
+    assert "default-libmysqlclient-dev" in apt_install
