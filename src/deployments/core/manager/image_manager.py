@@ -359,6 +359,85 @@ def _compact_build_log_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+
+def _safe_build_output_text(value: Any, *, max_chars: int = 1600) -> str:
+    """Bound and redact common credentials before build output is persisted."""
+    text_value = str(value or "").replace("\r", "\n")
+    text_value = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text_value)
+    # Mask basic-auth credentials embedded in package/registry URLs.
+    text_value = re.sub(r"(?i)(https?://)[^/\s@]+@", r"\1[REDACTED]@", text_value)
+    # Mask common key/value secret names in command output.
+    text_value = re.sub(
+        r"(?i)\b((?:[A-Z0-9_]*(?:TOKEN|PASSWORD|PASSWD|SECRET|API_KEY|AUTHORIZATION)[A-Z0-9_]*)|(?:token|password|passwd|secret|api[_-]?key|authorization))(\s*[:=]\s*)([^\s,;]+)",
+        r"\1\2[REDACTED]",
+        text_value,
+    )
+    # Also cover explicit Authorization: Bearer headers.
+    text_value = re.sub(
+        r"(?i)(authorization\s*[:=]\s*)(?:bearer\s+)?[^\s,;]+",
+        r"\1[REDACTED]",
+        text_value,
+    )
+    # Redact sensitive query parameters without dropping the useful host/path.
+    text_value = re.sub(
+        r"(?i)([?&](?:access_token|token|password|passwd|secret|api[_-]?key|signature)=)[^&\s]+",
+        r"\1[REDACTED]",
+        text_value,
+    )
+    return text_value.strip()[:max(1, int(max_chars))]
+
+
+def _build_stream_failure_diagnostics(build_log: list[dict[str, Any]]) -> dict[str, Any]:
+    """Retain a small sanitized failure tail instead of erasing Docker's cause."""
+    tail: list[str] = []
+    for item in build_log[-20:]:
+        if not isinstance(item, dict):
+            continue
+        stream_text = item.get("stream")
+        if stream_text:
+            for line in str(stream_text).splitlines():
+                safe_line = _safe_build_output_text(line, max_chars=1000)
+                if safe_line:
+                    tail.append(safe_line)
+        error_text = item.get("error")
+        error_detail = item.get("errorDetail")
+        if not error_text and isinstance(error_detail, dict):
+            error_text = error_detail.get("message") or error_detail.get("detail")
+        if error_text:
+            safe_error = _safe_build_output_text(error_text, max_chars=1600)
+            if safe_error:
+                tail.append(safe_error)
+        if item.get("status"):
+            status = _safe_build_output_text(item.get("status"), max_chars=240)
+            progress = _safe_build_output_text(item.get("progress"), max_chars=300)
+            if status:
+                tail.append(f"{status} {progress}".strip())
+
+    # Keep the final diagnostics small enough for a deployment event/details row.
+    output_tail = tail[-12:]
+    error_chunk = next(
+        (
+            item for item in reversed(build_log[-20:])
+            if isinstance(item, dict) and (item.get("error") or item.get("errorDetail"))
+        ),
+        {},
+    )
+    error_detail = error_chunk.get("errorDetail")
+    if not isinstance(error_detail, dict):
+        error_detail = {}
+    raw_error = (
+        error_chunk.get("error")
+        or error_detail.get("message")
+        or error_detail.get("detail")
+    )
+    safe_error = _safe_build_output_text(raw_error, max_chars=1600) if raw_error else ""
+    if not safe_error and output_tail:
+        safe_error = output_tail[-1]
+    return {
+        "docker_build_error": safe_error,
+        "docker_build_output_tail": output_tail,
+    }
+
 def _build_stream_error_metadata(build_log: list[dict[str, Any]]) -> dict[str, Any]:
     """Keep only bounded classification from an untrusted Docker build stream."""
     error_chunk = next(
@@ -1373,19 +1452,29 @@ class Image(Client):
                     )
         except BuildError as exc:
             docker_api_reached = True
-            technical_message = "Docker build stream failed."
             build_log = [
                 _compact_build_log_chunk(item)
                 for item in (getattr(exc, "build_log", None) or [])
                 if isinstance(item, dict)
             ][-20:]
             stream_error = _build_stream_error_metadata(build_log)
+            stream_diagnostics = _build_stream_failure_diagnostics(build_log)
+            safe_build_error = stream_diagnostics.get("docker_build_error") or ""
+            technical_message = "Docker build stream failed."
+            if safe_build_error:
+                technical_message = f"{technical_message} Docker reported: {safe_build_error}"
             details = _build_diagnostics({
                 "error": technical_message,
                 "technical_message": technical_message,
                 "error_type": type(exc).__name__,
                 **stream_error,
+                **stream_diagnostics,
             })
+            logger.error(
+                "Docker build stream failed image=%s: %s",
+                target_ref,
+                safe_build_error or "Docker did not provide a readable error chunk.",
+            )
             retryable_registry_failure = bool(
                 stream_error.get("registry_error_retryable")
             )
