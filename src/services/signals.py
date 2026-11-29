@@ -11,7 +11,7 @@ from deployments.core.swarm import SwarmRuntime, swarm_enabled
 from deployments.core.manager.volume_manager import Volume as DockerVolume
 from deployments.core.manager.image_manager import Image
 from deployments.core.manager.network_manager import Network
-from core.global_settings.config import PlanTypeChoices
+from core.global_settings.config import PlanTypeChoices, SERVICE_STATUS_CHOICES
 
 logger = logging.getLogger(__name__)
 
