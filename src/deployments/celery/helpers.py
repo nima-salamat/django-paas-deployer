@@ -47,44 +47,71 @@ class DeploymentHelper:
         *,
         platform: str | None = None,
     ) -> dict:
-        # Prefer DB-backed settings; fall back to module constants.
+        # Resolve each operator setting independently. A failure while reading
+        # runtime versions/ports must never discard a successfully loaded APT or
+        # PyPI mirror and silently send a build back to public registries.
+        try:
+            from core.global_settings import config as _gcfg
+        except Exception:
+            _gcfg = None
         try:
             from core import settings_service as svc
-
-            mirror_docker = svc.mirror_docker()
-            mirror_python = svc.mirror_python()
-            mirror_npm = svc.mirror_npm()
-            mirror_apt = svc.mirror_apt()
-            try:
-                mirror_composer = svc.mirror_composer()
-            except Exception:
-                mirror_composer = ""
-            versions = dict(svc.default_runtime_versions() or {})
-            ports_map = dict(svc.default_ports_map() or {})
-            default_expose = svc.default_expose_port()
-            build_dir = svc.default_spa_build_dir()
-            pip_timeout = svc.get_int("deploy.pip_timeout", 120)
-        except Exception:
-            from core.global_settings import config as _gcfg
-
-            mirror_docker = getattr(_gcfg, "MIRROR_DOCKER", "docker.io")
-            mirror_python = getattr(
-                _gcfg, "MIRROR_PYTHON", "https://pypi.org/simple"
+        except Exception as exc:
+            svc = None
+            logger.warning(
+                "Deployment settings service is unavailable; using individual code defaults (%s).",
+                type(exc).__name__,
             )
-            mirror_npm = "https://registry.npmjs.org"
-            mirror_apt = ""
-            mirror_composer = getattr(_gcfg, "MIRROR_COMPOSER", "") or ""
-            versions = dict(getattr(_gcfg, "DEFAULT_RUNTIME_VERSIONS", None) or {})
-            try:
-                from core.global_settings.config import default_ports, DEFAULT_EXPOSE_PORT
 
-                ports_map = dict(default_ports)
-                default_expose = DEFAULT_EXPOSE_PORT
-            except Exception:
-                ports_map = {}
-                default_expose = 80
-            build_dir = "dist"
-            pip_timeout = 120
+        def _read_setting(name, default, *args):
+            if svc is None:
+                return default
+            try:
+                value = getattr(svc, name)(*args)
+                return default if value is None else value
+            except Exception as exc:
+                logger.warning(
+                    "Could not resolve deployment setting %s; using its fallback (%s).",
+                    name,
+                    type(exc).__name__,
+                )
+                return default
+
+        mirror_docker = _read_setting(
+            "mirror_docker", getattr(_gcfg, "MIRROR_DOCKER", "docker.io")
+        )
+        mirror_python = _read_setting(
+            "mirror_python",
+            getattr(_gcfg, "MIRROR_PYTHON", "https://pypi.org/simple"),
+        )
+        mirror_npm = _read_setting(
+            "mirror_npm",
+            getattr(_gcfg, "MIRROR_NPM", "https://registry.npmjs.org"),
+        )
+        mirror_apt = _read_setting(
+            "mirror_apt", getattr(_gcfg, "MIRROR_APT", "")
+        )
+        mirror_composer = _read_setting(
+            "mirror_composer", getattr(_gcfg, "MIRROR_COMPOSER", "") or ""
+        )
+        versions = dict(
+            _read_setting(
+                "default_runtime_versions",
+                getattr(_gcfg, "DEFAULT_RUNTIME_VERSIONS", {}) or {},
+            ) or {}
+        )
+        ports_map = dict(
+            _read_setting(
+                "default_ports_map",
+                getattr(_gcfg, "default_ports", {}) or {},
+            ) or {}
+        )
+        default_expose = _read_setting(
+            "default_expose_port",
+            getattr(_gcfg, "DEFAULT_EXPOSE_PORT", 80),
+        )
+        build_dir = _read_setting("default_spa_build_dir", "dist")
+        pip_timeout = _read_setting("get_int", 120, "deploy.pip_timeout", 120)
 
         if not versions:
             versions = {

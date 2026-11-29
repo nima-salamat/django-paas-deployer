@@ -181,7 +181,13 @@ def default_public_url_prefix() -> str:
 
 
 def mirror_apt() -> str:
-    return str(_wagtail_core_value("mirror_apt", get_str("mirror.apt", "")) or "")
+    """Return Wagtail's Debian mirror before consulting the legacy setting."""
+    value = _wagtail_core_value("mirror_apt", None)
+    if value is not None:
+        return str(value).strip()
+
+    legacy_value = get_str("mirror.apt", "")
+    return str(legacy_value or "").strip()
 
 
 def mirror_composer() -> str:
@@ -208,27 +214,21 @@ def build_resource_mode() -> str:
 
 
 def _wagtail_core_value(field: str, default: Any) -> Any:
-    """Read the persisted global Wagtail CoreSettings singleton.
+    """Read CoreSettings for Wagtail's default Site.
 
-    Query the saved row directly instead of silently creating/loading a new
-    object. The fallback remains for migrations or a temporarily unavailable
-    database, but such failures are now visible in worker logs.
+    Use Wagtail's site-aware loader: selecting the first database row can read
+    another site's settings on multi-site installations. Failures remain visible
+    in worker logs instead of being silently hidden.
     """
     try:
         from core.models import CoreSettings
 
-        obj = CoreSettings.objects.order_by("pk").first()
-        if obj is None:
-            logger.warning(
-                "No persisted Wagtail CoreSettings row found while reading %s; using legacy setting/default.",
-                field,
-            )
-            return default
+        obj = CoreSettings.load()
         value = getattr(obj, field, None)
         return default if value is None else value
     except Exception as exc:
         logger.warning(
-            "Could not read Wagtail CoreSettings.%s; using legacy setting/default (%s).",
+            "Could not read Wagtail CoreSettings.%s for the default site; using legacy setting/default (%s).",
             field,
             type(exc).__name__,
         )
