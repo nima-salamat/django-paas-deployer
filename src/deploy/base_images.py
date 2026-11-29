@@ -763,8 +763,14 @@ def build_registered_base_image(
                 or {}
             )
             if str(current.get("build_task_id") or "") != str(task_id):
-                raise RuntimeError(
-                    "Base-image build ownership was superseded by another task or monitor recovery."
+                from deployments.common.exceptions import StaleDeploymentWorkerError
+                raise StaleDeploymentWorkerError(
+                    "Base-image build ownership was superseded by another task or monitor recovery.",
+                    details={
+                        "base_image_id": str(base_image_id),
+                        "task_id": str(task_id),
+                        "current_task_id": str(current.get("build_task_id") or ""),
+                    },
                 )
             started = current.get("build_started_at")
             if started is not None:
@@ -885,25 +891,69 @@ def build_registered_base_image(
             "exception_type": type(exc).__name__,
             "technical_message": str(exc) or type(exc).__name__,
         })
-        BaseRuntimeImage.objects.filter(pk=base_image_id).update(
+        failure_filter = {
+            "pk": base_image_id,
+            "status": BaseRuntimeImage.Status.BUILDING,
+        }
+        if task_id:
+            failure_filter["build_task_id"] = str(task_id)
+        updated = BaseRuntimeImage.objects.filter(**failure_filter).update(
             last_error=str(exc),
             last_error_details=details,
             build_completed_at=None,
             updated_at=timezone.now(),
         )
-        logger.exception(
-            "Base-image build attempt failed ref=%s exception=%s; Celery decides terminal state.",
-            spec.image_ref, type(exc).__name__,
-        )
+        if updated:
+            logger.exception(
+                "Base-image build attempt failed ref=%s exception=%s; Celery decides terminal state.",
+                spec.image_ref, type(exc).__name__,
+            )
+        else:
+            logger.info(
+                "Ignoring failure metadata from superseded base-image task id=%s ref=%s.",
+                task_id, spec.image_ref,
+            )
         raise
 
-def _wait_for_existing_build(row_id, image_ref: str, timeout: int | None = None) -> bool:
-    """Wait for DB READY; BUILDING includes both active and retry-pending attempts."""
+
+def _check_base_image_waiter(*, cancel_check=None, ownership_check=None) -> None:
+    """Keep a deployment's own cancellation and fencing active while it waits."""
+    if ownership_check is not None:
+        ownership_check()
+    if cancel_check is None:
+        return
+    requested = cancel_check()
+    if not requested:
+        return
+    from deployments.common.exceptions import DeploymentCancelled
+    timed_out = str(requested).strip().lower() == "timeout"
+    raise DeploymentCancelled(
+        "Deployment timed out while waiting for a shared base-image build."
+        if timed_out else "Deployment was cancelled while waiting for a shared base-image build.",
+        stage="timeout" if timed_out else "cancelled",
+        code="DEPLOYMENT_TIMEOUT" if timed_out else "DEPLOYMENT_CANCELLED",
+        details={"operation": "base_image_wait"},
+    )
+
+
+def _wait_for_existing_build(
+    row_id,
+    image_ref: str,
+    timeout: int | None = None,
+    *,
+    cancel_check=None,
+    ownership_check=None,
+) -> bool:
+    """Wait for DB READY, but stop promptly on cancellation or a dead Celery task."""
     if timeout is None:
         from core.settings_service import base_image_timeout_minutes
         timeout = base_image_timeout_minutes() * 60
-    deadline = time.time() + max(0, int(timeout))
-    while time.time() < deadline:
+    deadline = time.monotonic() + max(0, int(timeout))
+    while time.monotonic() < deadline:
+        _check_base_image_waiter(
+            cancel_check=cancel_check,
+            ownership_check=ownership_check,
+        )
         current = BaseRuntimeImage.objects.filter(pk=row_id).values(
             "status", "image_ref", "build_task_id"
         ).first()
@@ -914,7 +964,52 @@ def _wait_for_existing_build(row_id, image_ref: str, timeout: int | None = None)
             return _docker_image_exists(image_ref)
         if status in {BaseRuntimeImage.Status.FAILED, BaseRuntimeImage.Status.DISABLED}:
             return False
-        time.sleep(2)
+        task_id = str(current.get("build_task_id") or "")
+        if status != BaseRuntimeImage.Status.BUILDING or not task_id:
+            # There is no live build owner to wait for.
+            return False
+
+        # A revoked/failed task can leave a stale BUILDING row when a worker is
+        # terminated outside the normal Celery failure handler. Observe the
+        # task result and release this waiter rather than sleeping to timeout.
+        try:
+            from celery import current_app
+            task_state = str(current_app.AsyncResult(task_id).state or "").upper()
+        except Exception:
+            task_state = ""
+        if task_state in {"FAILURE", "REVOKED", "SUCCESS"}:
+            message = (
+                f"Base-image builder task ended in Celery state {task_state} "
+                "before the image registry reached READY."
+            )
+            updated = BaseRuntimeImage.objects.filter(
+                pk=row_id,
+                status=BaseRuntimeImage.Status.BUILDING,
+                build_task_id=task_id,
+            ).update(
+                status=BaseRuntimeImage.Status.FAILED,
+                build_task_id="",
+                build_owner_deployment_id="",
+                last_error=message,
+                last_error_details={
+                    "stage": "base_image",
+                    "exception_type": "BaseImageTaskTerminated",
+                    "technical_message": message,
+                    "retry_pending": False,
+                    "base_image_ref": image_ref,
+                    "celery_state": task_state,
+                },
+                build_completed_at=timezone.now(),
+                updated_at=timezone.now(),
+            )
+            if updated:
+                return False
+        time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+
+    _check_base_image_waiter(
+        cancel_check=cancel_check,
+        ownership_check=ownership_check,
+    )
     current = BaseRuntimeImage.objects.filter(pk=row_id).values("status").first()
     return bool(
         current
@@ -998,7 +1093,15 @@ def _raise_base_image_failure(
     )
 
 
-def ensure_base_images(config, *, build_policy=None, logger_sink=None, deployment_id: str | None = None) -> dict[str, str]:
+def ensure_base_images(
+    config,
+    *,
+    build_policy=None,
+    logger_sink=None,
+    deployment_id: str | None = None,
+    cancel_check=None,
+    ownership_check=None,
+) -> dict[str, str]:
     policy = base_image_settings()
     if not policy["enabled"]:
         return {}
@@ -1019,6 +1122,10 @@ def ensure_base_images(config, *, build_policy=None, logger_sink=None, deploymen
     host = _host_key()
     result: dict[str, str] = {}
     for spec in specs:
+        _check_base_image_waiter(
+            cancel_check=cancel_check,
+            ownership_check=ownership_check,
+        )
         key = f"{spec.logical_runtime}:{spec.version}:{spec.variant}"
         fingerprint = _spec_fingerprint(spec)
         with transaction.atomic():
@@ -1276,7 +1383,13 @@ def ensure_base_images(config, *, build_policy=None, logger_sink=None, deploymen
                     },
                 )
             timeout = _base_image_wait_timeout_seconds(deployment_id)
-            if _wait_for_existing_build(row_id, image_ref, timeout=timeout):
+            if _wait_for_existing_build(
+                row_id,
+                image_ref,
+                timeout=timeout,
+                cancel_check=cancel_check,
+                ownership_check=ownership_check,
+            ):
                 current = BaseRuntimeImage.objects.filter(pk=row_id).values(
                     "status", "definition_fingerprint", "rebuild_requested"
                 ).first()
@@ -1346,7 +1459,13 @@ def ensure_base_images(config, *, build_policy=None, logger_sink=None, deploymen
             )
             task_dispatched = True
             timeout = _base_image_wait_timeout_seconds(deployment_id)
-            if not _wait_for_existing_build(row.pk, spec.image_ref, timeout=timeout):
+            if not _wait_for_existing_build(
+                row.pk,
+                spec.image_ref,
+                timeout=timeout,
+                cancel_check=cancel_check,
+                ownership_check=ownership_check,
+            ):
                 current = BaseRuntimeImage.objects.filter(pk=row.pk).values(
                     "status", "image_ref", "last_error", "last_error_details"
                 ).first()

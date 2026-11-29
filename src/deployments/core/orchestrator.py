@@ -162,6 +162,8 @@ class DeploymentOrchestrator:
                     build_policy=config.build_resource_policy,
                     logger_sink=self.logger,
                     deployment_id=self.logger.deployment_id,
+                    cancel_check=self._cancel_check,
+                    ownership_check=self._ownership_check,
                 )
                 if resolved_bases:
                     from dataclasses import replace as _replace

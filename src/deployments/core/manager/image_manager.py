@@ -729,6 +729,7 @@ class Image(Client):
                 def _watch_timeout():
                     if not cancelled.wait(timeout_value):
                         timed_out.set()
+                        cancelled.set()
                         try:
                             response.close()
                         except Exception:
@@ -741,25 +742,29 @@ class Image(Client):
                 )
                 timeout_watcher.start()
 
-        if cancel_check is not None:
-            if cancel_check():
-                try:
-                    response.close()
-                except Exception:
-                    pass
-                from deployments.common.exceptions import DeploymentCancelled
-                raise DeploymentCancelled(
-                    "Deployment cancellation requested during Docker image build.",
-                    stage="cancelled",
-                    details={"operation": "docker_build"},
-                )
+        if cancel_check is not None and cancel_check():
+            try:
+                response.close()
+            except Exception:
+                pass
+            from deployments.common.exceptions import DeploymentCancelled
+            raise DeploymentCancelled(
+                "Deployment cancellation requested during Docker image build.",
+                stage="cancelled",
+                details={"operation": "docker_build"},
+            )
 
+        # Base-image workers have no deployment cancel token, but they still
+        # have a DB ownership fence. Watch that fence independently: otherwise
+        # a stream blocked while Docker pulls a layer cannot notice monitor
+        # recovery/revocation until the next output chunk arrives.
+        if cancel_check is not None or ownership_check is not None:
             def _watch_cancel():
                 while not cancelled.wait(0.25):
                     try:
                         if ownership_check is not None:
                             ownership_check()
-                        if cancel_check():
+                        if cancel_check is not None and cancel_check():
                             cancelled.set()
                             try:
                                 response.close()
@@ -774,12 +779,23 @@ class Image(Client):
                         except Exception:
                             pass
                         return
+                    except TimeoutError:
+                        timed_out.set()
+                        cancelled.set()
+                        try:
+                            response.close()
+                        except Exception:
+                            pass
+                        return
                     except Exception:
-                        # Cancellation checks are best-effort; the deployment
-                        # must not fail merely because the DB check is unavailable.
+                        # Transient DB errors must not terminate a healthy build.
                         continue
 
-            watcher = threading.Thread(target=_watch_cancel, name="deploy-build-cancel", daemon=True)
+            watcher = threading.Thread(
+                target=_watch_cancel,
+                name="deploy-build-owner-watch",
+                daemon=True,
+            )
             watcher.start()
 
         try:

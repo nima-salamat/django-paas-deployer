@@ -877,6 +877,7 @@ def build_base_runtime_image(self, base_image_id, force_rebuild=False, build_pol
     image builds. force_rebuild is a build option, never a resource-policy field.
     """
     from deploy.base_images import build_registered_base_image
+    from deployments.common.exceptions import StaleDeploymentWorkerError
     from deployments.common.resource_policy import resolve_build_policy
 
     try:
@@ -897,6 +898,16 @@ def build_base_runtime_image(self, base_image_id, force_rebuild=False, build_pol
             force_rebuild=bool(force_rebuild),
             build_policy=effective_policy,
         )
+    except StaleDeploymentWorkerError as exc:
+        # A monitor/replacement worker has already fenced this task. Retrying
+        # the old Celery message would only resurrect a superseded owner.
+        logger.info(
+            "Base-image task lost build ownership; stopping task id=%s base=%s: %s",
+            self.request.id,
+            base_image_id,
+            exc,
+        )
+        return
     except Exception as exc:
         if isinstance(exc, TimeoutError):
             _mark_base_image_terminal_failure(base_image_id, str(self.request.id), exc)

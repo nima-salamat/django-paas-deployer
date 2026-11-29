@@ -2749,6 +2749,7 @@ def _reconcile_base_runtime_builds(policies: dict) -> None:
         if _monitor_lease_lost():
             return
         try:
+            previous_task_id = str(row.build_task_id or "")
             # retry_pending is still part of the same bounded base-image phase.
             # Once the deadline is exceeded, the build owner must be fenced
             # and waiters must be released rather than waiting indefinitely.
@@ -2774,6 +2775,17 @@ def _reconcile_base_runtime_builds(policies: dict) -> None:
                 build_completed_at=timezone.now(),
                 updated_at=timezone.now(),
             )
+            if updated and previous_task_id:
+                try:
+                    from celery import current_app
+                    current_app.control.revoke(previous_task_id, terminate=False)
+                except Exception:
+                    logger.warning(
+                        "Could not revoke stale base-image Celery task id=%s ref=%s.",
+                        previous_task_id,
+                        row.image_ref,
+                        exc_info=True,
+                    )
             if updated and policies["recovery_enabled"]:
                 # A later deployment/admin rebuild can safely claim the row again.
                 logger.warning("Recovered stale base-image build row %s (%s)", row.pk, row.image_ref)

@@ -2026,6 +2026,8 @@ class DeployService:
                 build_policy=dict(build_resource_policy),
                 logger_sink=None,
                 deployment_id=deploy_item.pk,
+                cancel_check=current_context.runtime_cancel_check,
+                ownership_check=current_context.assert_owner,
             )
             resolved_build_config = replace(
                 build_config,
