@@ -77,7 +77,7 @@ def test_service_delete_reclaims_only_unshared_application_cache_images():
     assert "def _cleanup_service_cache_images(service: Service)" in source
     assert "BuildCacheArtifact.objects.filter(" in source
     assert "BaseRuntimeImage.objects.filter(" in source
-    assert "client.containers.list()" in source
+    assert "client.containers.list(all=True)" in source
     assert "image_ids - protected_ids" in source
     assert "release_application_image_references" in source
     assert "client.images.remove(ref, force=False)" in build_cache
@@ -583,3 +583,35 @@ def test_precleaned_service_delete_skips_duplicate_runtime_cleanup():
         "def _cleanup_service_volumes", 1
     )[0]
     assert 'getattr(instance, "_docker_cleanup_completed", False)' in signal
+
+
+
+def test_remove_runtime_reclaims_versioned_owned_images_after_swarm_task_drain():
+    common = (ROOT / "services" / "api" / "common.py").read_text(encoding="utf-8")
+    purge = common.split("def _purge_service_runtime", 1)[1].split(
+        "def _parse_deploy_config", 1
+    )[0]
+
+    assert "runtime.remove_service_group(service_id)" in purge
+    assert "_cleanup_service_cache_images(service)" in purge
+    assert "Image.remove_by_name(ref)" in purge
+    assert "client.images.remove(ref, force=True)" not in purge
+    assert purge.index("runtime.remove_service_group(service_id)") < purge.index(
+        "_cleanup_service_cache_images(service)"
+    )
+
+
+def test_force_rebuild_intent_reaches_no_cache_image_build():
+    runtime_api = (ROOT / "services" / "api" / "runtime.py").read_text(encoding="utf-8")
+    admin_api = (ROOT / "services" / "api" / "admin_services.py").read_text(encoding="utf-8")
+    task_source = (ROOT / "deployments" / "celery" / "tasks.py").read_text(encoding="utf-8")
+    deploy_source = (ROOT / "deployments" / "celery" / "services" / "deploy_service.py").read_text(encoding="utf-8")
+    image_source = (ROOT / "deployments" / "core" / "manager" / "image_manager.py").read_text(encoding="utf-8")
+
+    assert 'kwargs={"force_rebuild": True} if force_rebuild and not is_db else {}' in runtime_api
+    assert 'kwargs={"force_rebuild": True} if force_rebuild else {}' in admin_api
+    assert "def deploy(self, deploy_id, force_rebuild=False)" in task_source
+    assert "force_rebuild=bool(force_rebuild)" in task_source
+    assert "build_options[\"no_cache\"] = True" in deploy_source
+    assert "previous_application_image_id" in image_source
+    assert "self.client.images.remove(previous_application_image_id, force=False)" in image_source
