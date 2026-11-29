@@ -799,8 +799,9 @@ def admin_purge_service_runtime_apiview(request):
         if report.get("runtime") == "docker-swarm"
         else report.get("container") in {"removed", "absent"}
     )
-    ok = runtime_ok and not report.get("errors") and not any(
-        str(i.get("result", "")).startswith("error") for i in report.get("images", [])
+    ok = runtime_ok and not report.get("errors") and all(
+        str(item.get("result", "")) not in {"error", "retained"}
+        for item in report.get("images", [])
     )
     return Response(
         {
