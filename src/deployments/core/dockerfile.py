@@ -3484,6 +3484,50 @@ def _rewrite_dockerhub_from_references(
 _PYTHON_BUILD_PLATFORMS = {"django", "flask", "python", "fastapi"}
 
 
+def _resolve_operator_apt_mirror() -> str:
+    """Resolve the current Wagtail APT mirror for managed Python builds."""
+    try:
+        from core import settings_service
+
+        mirror = str(settings_service.mirror_apt() or "").strip()
+    except Exception as exc:
+        _module_logger.warning(
+            "Could not resolve the operator APT mirror; using public Debian (%s).",
+            type(exc).__name__,
+        )
+        mirror = ""
+    if not mirror:
+        return "http://deb.debian.org/debian/"
+    parsed = urlsplit(mirror)
+    if (
+        any(char in mirror for char in ("\r", "\n", "\x00", "\"", "'"))
+        or parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.hostname
+    ):
+        raise DeploymentValidationError(
+            "The configured APT mirror must be an absolute HTTP(S) URL.",
+            stage="dockerfile_generation",
+            details={"setting": "CoreSettings.mirror_apt"},
+        )
+    return mirror.rstrip("/") + "/"
+
+
+def _apply_operator_apt_mirror(dockerfile: str, mirror: str) -> str:
+    """Replace stale public Debian source URLs in managed Python Dockerfiles."""
+    mirror = str(mirror or "").strip().rstrip("/") + "/"
+    if not mirror:
+        return dockerfile
+    source_url = re.compile(
+        r"(?P<prefix>\bdeb\s+|^\s*URIs:\s*)"
+        r"(?P<url>https?://[^\s'\";]+)",
+        flags=re.IGNORECASE | re.MULTILINE,
+    )
+    return source_url.sub(
+        lambda match: f"{match.group('prefix')}{mirror}",
+        dockerfile,
+    )
+
+
 def _resolve_operator_python_mirror() -> str:
     """Resolve the current operator PyPI mirror from Wagtail CoreSettings."""
     try:
@@ -3651,8 +3695,11 @@ class DockerfileGenerator:
             )
         ):
             python_mirror = _resolve_operator_python_mirror()
+            apt_mirror = _resolve_operator_apt_mirror()
             rendered = _apply_operator_python_mirror(rendered, python_mirror)
+            rendered = _apply_operator_apt_mirror(rendered, apt_mirror)
             mirror_host = urlsplit(python_mirror).hostname or "unknown"
+            apt_mirror_host = urlsplit(apt_mirror).hostname or "unknown"
             stage_count = len(
                 re.findall(r"^\s*FROM\s+", rendered, flags=re.MULTILINE | re.IGNORECASE)
             )
@@ -3664,12 +3711,15 @@ class DockerfileGenerator:
                     details={
                         "python_mirror_host": mirror_host,
                         "python_mirror_source": "operator_settings",
+                        "apt_mirror_host": apt_mirror_host,
+                        "apt_mirror_source": "operator_settings",
                         "python_build_stages": stage_count,
                     },
                 )
             else:
                 _module_logger.info(
-                    "Applied operator PyPI mirror host=%s to managed build (%d stage(s)).",
+                    "Applied operator package mirrors apt_host=%s pypi_host=%s to managed build (%d stage(s)).",
+                    apt_mirror_host,
                     mirror_host,
                     stage_count,
                 )

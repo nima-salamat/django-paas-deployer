@@ -1,4 +1,5 @@
 from deployments.core.dockerfile import (
+    _apply_operator_apt_mirror,
     _apply_operator_python_mirror,
     _normalize_dockerfile_healthcheck_syntax,
 )
@@ -63,3 +64,24 @@ def test_managed_python_mirror_rejects_non_http_urls_and_newlines():
         except DeploymentValidationError:
             continue
         raise AssertionError(f"unsafe mirror accepted: {value!r}")
+
+
+
+def test_managed_python_build_replaces_stale_apt_sources():
+    source = (
+        "FROM python:3.11-slim\n"
+        "RUN rm -f /etc/apt/sources.list.d/*.sources "
+        "&& printf '%s\\\\n' "
+        "'deb http://deb.debian.org/debian/ trixie main' "
+        "'deb http://deb.debian.org/debian/ trixie-updates main' "
+        "> /etc/apt/sources.list && apt-get update\n"
+    )
+
+    rendered = _apply_operator_apt_mirror(
+        source,
+        "http://apt-mirror.example/debian/",
+    )
+
+    assert "deb http://apt-mirror.example/debian/ trixie main" in rendered
+    assert "deb http://apt-mirror.example/debian/ trixie-updates main" in rendered
+    assert "deb http://deb.debian.org/debian/" not in rendered
