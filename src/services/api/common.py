@@ -241,7 +241,7 @@ def _purge_service_runtime(service) -> dict:
     from services.lifecycle import bump_lifecycle
 
     service_id = str(service.pk)
-    with acquire_service_deployment_lock(service_id):
+    with acquire_service_deployment_lock(service_id, timeout_seconds=10.0):
         # The object may have been loaded before waiting for the lock. Re-read it
         # so the busy-state check and lifecycle generation are based on current DB state.
         service = type(service).objects.select_related("plan").get(pk=service.pk)
