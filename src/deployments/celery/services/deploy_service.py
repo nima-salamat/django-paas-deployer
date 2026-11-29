@@ -226,6 +226,7 @@ class DeployService:
         *,
         task_id: str | None = None,
         allow_owned_retry: bool = False,
+        force_rebuild: bool = False,
     ) -> None:
         # 1. Acquire the per-service advisory lock BEFORE touching the
         #    row state.  This prevents two deploys for the same Service
@@ -265,6 +266,7 @@ class DeployService:
                     service_id,
                     task_id=task_id,
                     allow_owned_retry=allow_owned_retry,
+                    force_rebuild=bool(force_rebuild),
                     deployment_lock=deployment_lock,
                 )
         except InvalidServiceStateError as exc:
@@ -290,6 +292,7 @@ class DeployService:
         *,
         task_id: str | None = None,
         allow_owned_retry: bool = False,
+        force_rebuild: bool = False,
         deployment_lock=None,
     ) -> None:
         try:
@@ -521,6 +524,7 @@ class DeployService:
             result = self._process_deployment(
                 deploy_item, container_name, state_tracker, task_id=task_id,
                 activation_callback=_activate_deployment,
+                force_rebuild=bool(force_rebuild),
                 deployment_lock=deployment_lock,
             )
             if deploy_item.revision_id and getattr(result, "status", None) in {"failed", "cancelled"}:
@@ -705,6 +709,7 @@ class DeployService:
         *,
         task_id: str | None = None,
         activation_callback=None,
+        force_rebuild: bool = False,
         deployment_lock=None,
     ):
         # Revision is now the executable source of truth. Deploy.config remains
@@ -728,6 +733,15 @@ class DeployService:
         for _k in ("build_command", "install_command", "package_manager", "build_dir", "build_target", "build_args", "build_network", "no_cache", "pull"):
             if _k in cfg and _k not in build_options:
                 build_options[_k] = cfg[_k]
+        if force_rebuild:
+            # A user-requested rebuild must not be satisfied by the existing
+            # application-layer cache. Base runtime image resolution remains
+            # independently cache-aware.
+            build_options["no_cache"] = True
+            logger.info(
+                "Force rebuild requested for deployment=%s; application Docker layer cache is disabled.",
+                deploy_item.pk,
+            )
         # Keep the normalized build options in the execution config. Native
         # Swarm execution reconstructs its build options from cfg later; dropping
         # revision_build_files here would make immutable catalog auxiliary files
