@@ -5,6 +5,7 @@ from django.test import override_settings
 from deployments.celery.services.deploy_service import _ensure_legacy_app_public_endpoint
 from deployments.core.swarm import _service_labels
 from deployments.core.types import EndpointSpec
+from core.global_settings.config import default_ports
 
 
 def test_legacy_app_without_endpoint_snapshot_gets_public_http_route():
@@ -80,6 +81,55 @@ def test_legacy_default_endpoint_generates_traefik_swarm_service_labels():
         labels["traefik.http.services.app-9dba8749-something2-http.loadbalancer.server.port"]
         == "8000"
     )
+
+
+@override_settings(DEPLOYMENT_DOMAIN="deploy.echonode.website")
+def test_fastapi_flask_and_php_legacy_routes_use_their_actual_listening_ports():
+    # These match the platform launch contracts:
+    # FastAPI/Uvicorn=8000, Flask/Gunicorn=8000, PHP/Apache=80.
+    expected_ports = {
+        "fastapi": 8000,
+        "flask": 8000,
+        "php": 80,
+        "laravel": 80,
+    }
+    graph = SimpleNamespace(
+        processes=(SimpleNamespace(name="web", enabled=True),),
+    )
+
+    for platform, expected_port in expected_ports.items():
+        assert default_ports[platform] == expected_port
+
+        endpoints = _ensure_legacy_app_public_endpoint(
+            [],
+            runtime_graph=graph,
+            plan_type="APP",
+            port=default_ports[platform],
+        )
+        config = SimpleNamespace(
+            name=f"app-{platform}",
+            labels={
+                "service.id": f"service-{platform}",
+                "deployment.id": f"deployment-{platform}",
+                "process.name": "web",
+            },
+            endpoints=endpoints,
+            public_host=None,
+        )
+
+        labels = _service_labels(config)
+        router = f"app-{platform}-http"
+
+        assert labels["traefik.enable"] == "true"
+        assert labels["traefik.swarm.network"] == "proxy_net"
+        assert (
+            labels[f"traefik.http.routers.{router}.rule"]
+            == f"Host(`app-{platform}.deploy.echonode.website`)"
+        )
+        assert (
+            labels[f"traefik.http.services.{router}.loadbalancer.server.port"]
+            == str(expected_port)
+        )
 
 
 def test_legacy_app_does_not_override_explicit_internal_endpoint():
