@@ -3694,7 +3694,7 @@ class DockerfileGenerator:
             final_from_stages = [
                 line.strip()
                 for line in rendered.splitlines()
-                if re.match(r"^\\s*FROM\\s+", line, flags=re.IGNORECASE)
+                if re.match(r"^\s*FROM\s+", line, flags=re.IGNORECASE)
             ]
             _module_logger.info(
                 "Final Dockerfile base-image resolution platform=%s resolved_bases=%s from_stages=%s",
