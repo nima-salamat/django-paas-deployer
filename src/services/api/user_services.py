@@ -268,11 +268,20 @@ class ServiceViewSet(ModelViewSet):
             logger.debug("share pre-delete notify failed", exc_info=True)
 
         from deployments.common.exceptions import DeploymentLockError
+        from services.signals import (
+            ServiceDeletionConflict,
+            delete_service_with_runtime_cleanup,
+        )
         try:
-            service.delete()
+            delete_service_with_runtime_cleanup(service.pk)
         except DeploymentLockError as exc:
             return Response(
                 {"result": "error", "detail": str(exc.user_message), "code": exc.code},
+                status=status.HTTP_409_CONFLICT,
+            )
+        except ServiceDeletionConflict as exc:
+            return Response(
+                {"result": "error", "detail": str(exc), "code": exc.code},
                 status=status.HTTP_409_CONFLICT,
             )
         try:
