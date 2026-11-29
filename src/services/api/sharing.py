@@ -155,15 +155,29 @@ def record_share_event(
     action: str,
     message: str = "",
     metadata: dict | None = None,
-) -> ServiceShareEvent:
-    """Persist event and (if group share) post a system message into the group."""
-    event = ServiceShareEvent.objects.create(
-        share=share,
-        actor=actor,
-        action=action,
-        message=message or "",
-        metadata=metadata or {},
-    )
+) -> ServiceShareEvent | None:
+    """Best-effort audit event and (if group share) system message.
+
+    Share permission changes are the primary operation. An audit-store failure
+    must not turn a committed share/unshare into an HTTP error that invites the
+    client to repeat an action that has already taken effect.
+    """
+    try:
+        event = ServiceShareEvent.objects.create(
+            share=share,
+            actor=actor,
+            action=action,
+            message=message or "",
+            metadata=metadata or {},
+        )
+    except Exception:
+        logger.exception(
+            "Failed to persist service share event share=%s action=%s.",
+            getattr(share, "pk", None),
+            action,
+        )
+        return None
+
     if share.group_id:
         try:
             _post_system_message_to_group(share, actor, action, message or event.message)
