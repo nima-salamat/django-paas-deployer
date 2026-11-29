@@ -368,7 +368,7 @@ def _safe_build_output_text(value: Any, *, max_chars: int = 1600) -> str:
     text_value = re.sub(r"(?i)(https?://)[^/\s@]+@", r"\1[REDACTED]@", text_value)
     # Mask common key/value secret names in command output.
     text_value = re.sub(
-        r"(?i)\b((?:[A-Z0-9_]*(?:TOKEN|PASSWORD|PASSWD|SECRET|API_KEY|AUTHORIZATION)[A-Z0-9_]*)|(?:token|password|passwd|secret|api[_-]?key|authorization))(\s*[:=]\s*)([^\s,;]+)",
+        r"(?i)\b((?:[A-Z0-9_]*(?:TOKEN|PASSWORD|PASSWD|SECRET|API_KEY|API_KEY)[A-Z0-9_]*)|(?:token|password|passwd|secret|api[_-]?key))(\s*[:=]\s*)([^\s,;]+)",
         r"\1\2[REDACTED]",
         text_value,
     )
