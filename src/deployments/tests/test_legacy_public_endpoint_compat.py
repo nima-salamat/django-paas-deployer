@@ -28,6 +28,21 @@ def test_legacy_app_without_endpoint_snapshot_gets_public_http_route():
     assert endpoint.enabled is True
 
 
+def test_legacy_app_with_no_process_snapshot_uses_default_web_process():
+    graph = SimpleNamespace(processes=())
+
+    endpoints = _ensure_legacy_app_public_endpoint(
+        [],
+        runtime_graph=graph,
+        plan_type="APP",
+        port=8000,
+    )
+
+    assert len(endpoints) == 1
+    assert endpoints[0].process == "web"
+    assert endpoints[0].exposure == "public"
+
+
 def test_legacy_app_does_not_override_explicit_internal_endpoint():
     graph = SimpleNamespace(
         processes=(SimpleNamespace(name="web", enabled=True),),
