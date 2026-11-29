@@ -611,7 +611,7 @@ def test_remove_runtime_fences_stop_intent_before_deleting_runtime_images():
         "def _parse_deploy_config", 1
     )[0]
 
-    assert "with acquire_service_deployment_lock(service_id)" in purge
+    assert "with acquire_service_deployment_lock(service_id, timeout_seconds=10.0)" in purge
     assert 'bump_lifecycle(service.pk, desired_state="stopped")' in purge
     assert "SERVICE_STATUS_CHOICES.STOPPING" in purge
     assert purge.index("bump_lifecycle(") < purge.index("StateManager.transition_service(")
