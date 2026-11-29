@@ -1264,6 +1264,19 @@ class SwarmExternalImageSpecMatchingTests(unittest.TestCase):
             service["tmpfs"],
         )
 
+    def test_wrapped_gunicorn_can_use_the_default_xdg_runtime_directory(self):
+        config = _config(
+            start_command="python /app/start-server.py",
+            dockerfile_template="FROM python:3.12\\nCMD [\"/app/entrypoint.sh\"]",
+        )
+        spec = compile_compose_service(config, image_ref="demo:r1")
+        environment = dict(
+            item.split("=", 1)
+            for item in spec["services"]["demo"]["environment"]
+        )
+
+        self.assertEqual(environment["XDG_RUNTIME_DIR"], "/tmp")
+
     def test_gunicorn_runtime_preserves_explicit_xdg_runtime_dir(self):
         config = _config(
             start_command="gunicorn app:application --bind 0.0.0.0:8000",
@@ -1280,12 +1293,19 @@ class SwarmExternalImageSpecMatchingTests(unittest.TestCase):
 
         self.assertEqual(environment["XDG_RUNTIME_DIR"], "/run/my-app")
 
-    def test_non_gunicorn_runtime_does_not_get_gunicorn_runtime_directory(self):
+    def test_wrapped_or_non_gunicorn_runtime_gets_writable_xdg_runtime_directory(self):
+        # The actual image ENTRYPOINT may launch Gunicorn from a script, so
+        # detection based only on the stored start command is insufficient.
         config = _config(start_command="python app.py")
         spec = compile_compose_service(config, image_ref="demo:r1")
+        service = spec["services"]["demo"]
         environment = dict(
             item.split("=", 1)
-            for item in spec["services"]["demo"]["environment"]
+            for item in service["environment"]
         )
 
-        self.assertNotIn("XDG_RUNTIME_DIR", environment)
+        self.assertEqual(environment["XDG_RUNTIME_DIR"], "/tmp")
+        self.assertIn(
+            {"target": "/tmp", "size": 64 * 1024 * 1024, "mode": 0o1777},
+            service["tmpfs"],
+        )
