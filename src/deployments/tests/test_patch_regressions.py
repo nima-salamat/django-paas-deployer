@@ -747,6 +747,23 @@ class LaravelFrontendDetectionAuditTests(unittest.TestCase):
 
 
 class SettingsServiceMirrorTests(unittest.TestCase):
+    def test_python_mirror_reads_wagtail_before_legacy_fallback(self):
+        from pathlib import Path
+
+        source = Path(__file__).parents[2].joinpath(
+            "core", "settings_service.py"
+        ).read_text(encoding="utf-8")
+        function = source.split("def mirror_python()", 1)[1].split(
+            "\ndef mirror_npm()", 1
+        )[0]
+
+        assert '_wagtail_core_value("mirror_python", None)' in function
+        assert function.index('_wagtail_core_value("mirror_python", None)') < function.index(
+            'get_str("mirror.python"'
+        )
+        assert "CoreSettings.objects.order_by(\\"pk\\").first()" in source
+        assert "No persisted Wagtail CoreSettings row found" in source
+
     def test_mirror_functions_are_defined(self):
         # Read the source file so the test doesn't need Django's app
         # registry (settings_service imports django.core.cache which

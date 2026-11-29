@@ -154,7 +154,13 @@ def mirror_docker() -> str:
 
 
 def mirror_python() -> str:
-    return str(_wagtail_core_value("mirror_python", get_str("mirror.python", "https://pypi.org/simple")) or "https://pypi.org/simple")
+    """Return Wagtail's current PyPI mirror, then use the legacy setting only if absent."""
+    value = _wagtail_core_value("mirror_python", None)
+    if value is not None:
+        return str(value).strip() or "https://pypi.org/simple"
+
+    legacy_value = get_str("mirror.python", "https://pypi.org/simple")
+    return str(legacy_value or "").strip() or "https://pypi.org/simple"
 
 
 def mirror_npm() -> str:
@@ -213,6 +219,10 @@ def _wagtail_core_value(field: str, default: Any) -> Any:
 
         obj = CoreSettings.objects.order_by("pk").first()
         if obj is None:
+            logger.warning(
+                "No persisted Wagtail CoreSettings row found while reading %s; using legacy setting/default.",
+                field,
+            )
             return default
         value = getattr(obj, field, None)
         return default if value is None else value
