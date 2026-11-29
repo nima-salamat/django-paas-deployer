@@ -26,6 +26,7 @@ def test_build_stream_failure_diagnostics_preserve_sanitized_docker_cause():
 
     assert diagnostics["docker_build_error"] == "process exited with code 1"
     assert any("private-package" in line for line in diagnostics["docker_build_output_tail"])
+    assert any("ERROR: 401 from https://[REDACTED]@packages.example/simple" in line for line in diagnostics["docker_build_output_tail"])
     assert all("very-secret" not in line for line in diagnostics["docker_build_output_tail"])
 
 

@@ -1456,7 +1456,7 @@ class Image(Client):
                 _compact_build_log_chunk(item)
                 for item in (getattr(exc, "build_log", None) or [])
                 if isinstance(item, dict)
-            ][-20:]
+            ][-60:]
             stream_error = _build_stream_error_metadata(build_log)
             stream_diagnostics = _build_stream_failure_diagnostics(build_log)
             safe_build_error = stream_diagnostics.get("docker_build_error") or ""
@@ -1475,6 +1475,26 @@ class Image(Client):
                 target_ref,
                 safe_build_error or "Docker did not provide a readable error chunk.",
             )
+            output_tail = list(stream_diagnostics.get("docker_build_output_tail") or [])[-20:]
+            if output_tail:
+                logger.error(
+                    "Docker build diagnostic tail image=%s lines=%d",
+                    target_ref,
+                    len(output_tail),
+                )
+                for line_number, output_line in enumerate(output_tail, start=1):
+                    logger.error(
+                        "Docker build output image=%s [%02d/%02d]: %s",
+                        target_ref,
+                        line_number,
+                        len(output_tail),
+                        output_line,
+                    )
+            else:
+                logger.error(
+                    "Docker returned no retained build-output lines for image=%s.",
+                    target_ref,
+                )
             retryable_registry_failure = bool(
                 stream_error.get("registry_error_retryable")
             )

@@ -1738,6 +1738,8 @@ class DeployService:
                 "registry_error_retryable",
                 "registry_error_retry_reason",
                 "build_error_message",
+                "docker_build_error",
+                "docker_build_output_tail",
                 "base_image_refs",
                 "base_image_registries",
                 "cache_sources",
