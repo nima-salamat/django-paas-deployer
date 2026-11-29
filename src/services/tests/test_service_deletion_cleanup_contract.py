@@ -601,6 +601,43 @@ def test_remove_runtime_reclaims_versioned_owned_images_after_swarm_task_drain()
     )
 
 
+
+def test_remove_runtime_fences_stop_intent_before_deleting_runtime_images():
+    common = (ROOT / "services" / "api" / "common.py").read_text(encoding="utf-8")
+    purge = common.split("def _purge_service_runtime(", 1)[1].split(
+        "def _purge_service_runtime_resources", 1
+    )[0]
+    resources = common.split("def _purge_service_runtime_resources", 1)[1].split(
+        "def _parse_deploy_config", 1
+    )[0]
+
+    assert "with acquire_service_deployment_lock(service_id)" in purge
+    assert 'bump_lifecycle(service.pk, desired_state="stopped")' in purge
+    assert "SERVICE_STATUS_CHOICES.STOPPING" in purge
+    assert purge.index("bump_lifecycle(") < purge.index("StateManager.transition_service(")
+    assert purge.index("StateManager.transition_service(") < purge.index(
+        "_purge_service_runtime_resources(service)"
+    )
+    assert "SERVICE_STATUS_CHOICES.STOPPED" in purge
+    assert "SERVICE_STATUS_CHOICES.FAILED" in purge
+    assert "expected_lifecycle_generation=generation" in purge
+
+    assert "runtime.remove_service_group(service_id)" in resources
+    assert "cleanup_result = _cleanup_service_cache_images(" in resources
+    assert resources.index("runtime.remove_service_group(service_id)") < resources.index(
+        "cleanup_result = _cleanup_service_cache_images("
+    )
+
+
+def test_runtime_purge_endpoints_return_conflict_when_lifecycle_lock_is_held():
+    admin = (ROOT / "services" / "api" / "admin_services.py").read_text(encoding="utf-8")
+    user = (ROOT / "services" / "api" / "volume_files.py").read_text(encoding="utf-8")
+
+    assert "except DeploymentLockError as exc" in admin
+    assert "except DeploymentLockError as exc" in user
+    assert admin.count("HTTP_409_CONFLICT") >= 1
+    assert user.count("HTTP_409_CONFLICT") >= 1
+
 def test_force_rebuild_teardown_releases_previous_service_application_images():
     source = (ROOT / "services" / "lifecycle" / "rebuild.py").read_text(encoding="utf-8")
     teardown = source.split("def fence_and_teardown_service_runtime", 1)[1].split(
@@ -624,7 +661,7 @@ def test_remove_runtime_waits_for_swarm_removal_and_verifies_convergence():
     purge = source.split("def _purge_service_runtime", 1)[1].split(
         "def _parse_deploy_config", 1
     )[0]
-    assert "runtime.remove_service_group(service_id, timeout=60.0)" in purge
+    assert "runtime.remove_service_group(service_id)" in purge
     assert "remaining_names = runtime.service_names_for_service(service_id)" in purge
     assert "client.containers.get(name)" in purge
 
