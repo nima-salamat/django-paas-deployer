@@ -34,6 +34,7 @@ from deployments.core.manager.container_manager import Container
 from deployments.common.docker_identity import canonical_image_ref
 from deployments.core.manager.client_manager import Client
 from deployments.core.swarm import SwarmRuntime, swarm_enabled
+from deployments.common.exceptions import DeploymentLockError
 from docker.errors import NotFound as DockerNotFound
 
 
@@ -793,7 +794,17 @@ def admin_purge_service_runtime_apiview(request):
             status=status.HTTP_409_CONFLICT,
         )
 
-    report = _purge_service_runtime(service)
+    try:
+        report = _purge_service_runtime(service)
+    except DeploymentLockError as exc:
+        return Response(
+            {
+                "result": "error",
+                "code": "service_busy",
+                "detail": str(exc),
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
     runtime_ok = (
         all(item.get("result") in {"removed", "absent"} for item in report.get("services", []))
         if report.get("runtime") == "docker-swarm"
