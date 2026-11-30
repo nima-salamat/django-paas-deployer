@@ -1,0 +1,4 @@
+Django>=5.2,<5.3
+gunicorn>=23,<24
+whitenoise>=6.9,<7
+celery[redis]>=5.5,<6
