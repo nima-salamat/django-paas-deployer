@@ -394,3 +394,17 @@ def test_registered_existing_mount_always_validates_docker_ownership_even_when_c
     assert manager_kwargs["service_id"] == "service-1"
     docker_manager.ensure.assert_called_once_with(create_if_missing=False)
 
+
+
+
+def test_compose_workers_do_not_pass_a_container_mountpoint_as_daemon_storage_path():
+    from pathlib import Path
+
+    repository_root = Path(__file__).resolve().parents[3]
+    compose = (repository_root / "compose.yaml").read_text(encoding="utf-8")
+
+    # Docker interprets bind sources on the daemon host, not inside the
+    # Celery worker. The daemon-side probe must use DockerRootDir from
+    # client.info() unless an operator explicitly configures a daemon path.
+    assert "/var/lib/docker:/host-docker-root:ro" not in compose
+    assert "DOCKER_HOST_STORAGE_PATH: /host-docker-root" not in compose
