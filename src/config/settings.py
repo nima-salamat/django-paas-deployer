@@ -472,6 +472,7 @@ CELERY_TASK_ROUTES = {
     "deployments.celery.tasks.force_cancel_deploy_cleanup": {"queue": "operations"},
     "deployments.celery.tasks.build_base_runtime_image": {"queue": "base-images"},
     "deployments.celery.tasks.reclaim_released_volumes": {"queue": "operations"},
+    "deployments.celery.tasks.refresh_volume_usage_snapshots": {"queue": "operations"},
     "deployments.celery.tasks.maintain_build_cache": {"queue": "operations"},
     "deployments.celery.tasks.dispatch_deployment_event_outbox": {"queue": "operations"},
     "auth_users.tasks.cleanup_expired_jwt_blacklist": {"queue": "operations"},
