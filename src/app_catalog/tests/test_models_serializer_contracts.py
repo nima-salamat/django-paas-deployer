@@ -52,3 +52,31 @@ class ApplicationInstanceModelAndSerializerTests(TestCase):
         data = ApplicationInstanceSerializer(instance).data
         self.assertNotIn("secret_config", data)
         self.assertIn("config", data)
+
+def test_application_storage_aggregate_keeps_unknown_volume_usage_unknown():
+    from types import SimpleNamespace
+
+    service = SimpleNamespace(
+        volumes=SimpleNamespace(all=lambda: []),
+        plan=SimpleNamespace(
+            plan_type="APP", max_storage=10, max_cpu=1, max_ram=512,
+            id="plan-1", name="Basic", platform="docker",
+        ),
+        plan_id="plan-1",
+        get_actual_storage_usage=lambda: {
+            "measured_used_bytes": None,
+            "measured_usage_available": False,
+            "usage_state": "stale_or_unknown",
+            "unmeasured_volume_ids": ["volume-1"],
+        },
+    )
+    binding = SimpleNamespace(service=service, service_key="web")
+    instance = SimpleNamespace(services=SimpleNamespace(
+        select_related=lambda *args: SimpleNamespace(all=lambda: [binding])
+    ))
+
+    summary = ApplicationInstanceSerializer().get_resource_summary(instance)
+
+    assert summary["measured_storage_available"] is False
+    assert summary["measured_storage_bytes"] is None
+    assert summary["services"][0]["measured_storage_unavailable_volumes"] == ["volume-1"]

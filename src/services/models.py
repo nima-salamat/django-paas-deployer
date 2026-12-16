@@ -236,30 +236,38 @@ class Service(BaseModel):
         return max(0, quota - used)
 
     def get_actual_storage_usage(self) -> dict:
-        """Measure owned volume bytes on demand; unknown volumes are never zeroed."""
+        """Aggregate periodic storage snapshots without making Docker API calls."""
         from django.db.models import Q
-        from deployments.core.volume_storage import inspect_registry_volume
+        from datetime import timedelta
         rows = Volume.objects.filter(
             Q(service_id=self.pk) | Q(service_attachments__has_key=str(self.pk))
         ).distinct()
         measured_bytes = 0
         unknown_volumes = []
         count = 0
+        measured_at = None
+        now = timezone.now()
         for volume in rows:
             count += 1
-            details = inspect_registry_volume(volume)
-            used_bytes = details.get("used_bytes")
-            if used_bytes is None:
+            fresh = (
+                volume.storage_usage_state == "fresh"
+                and volume.storage_usage_measured_at is not None
+                and volume.storage_usage_measured_at >= now - timedelta(minutes=15)
+            )
+            if not fresh or volume.storage_usage_bytes is None:
                 unknown_volumes.append(str(volume.pk))
             else:
-                measured_bytes += int(used_bytes)
+                measured_bytes += int(volume.storage_usage_bytes)
+                if measured_at is None or volume.storage_usage_measured_at > measured_at:
+                    measured_at = volume.storage_usage_measured_at
         return {
             "measured_used_bytes": measured_bytes if not unknown_volumes else None,
             "measured_used_mb": round(measured_bytes / (1024 * 1024), 2) if not unknown_volumes else None,
             "measured_usage_available": not unknown_volumes,
             "measured_volume_count": count,
             "unmeasured_volume_ids": unknown_volumes,
-            "measured_at": timezone.now().isoformat(),
+            "measured_at": measured_at.isoformat() if measured_at else None,
+            "usage_state": "fresh" if not unknown_volumes else "stale_or_unknown",
         }
 
     def storage_quota_summary(self) -> dict:
@@ -759,6 +767,15 @@ class Volume(BaseModel):
     reclaim_error = models.TextField(
         _("Reclaim Error"), blank=True, default="", editable=False,
     )
+    storage_usage_bytes = models.BigIntegerField(null=True, blank=True, editable=False)
+    storage_usage_state = models.CharField(max_length=24, default="unknown", editable=False)
+    storage_usage_measured_at = models.DateTimeField(null=True, blank=True, editable=False)
+    storage_usage_error = models.TextField(blank=True, default="", editable=False)
+    storage_runtime_state = models.CharField(max_length=24, default="unknown", editable=False)
+    storage_driver = models.CharField(max_length=64, default="unknown", editable=False)
+    storage_scope = models.CharField(max_length=32, default="unknown", editable=False)
+    storage_attachments = models.JSONField(default=list, blank=True, editable=False)
+    storage_deletion_blockers = models.JSONField(default=list, blank=True, editable=False)
 
     class Meta:
         verbose_name = _("Volume")

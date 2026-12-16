@@ -69,6 +69,13 @@ from .schedules import monitor_services  # noqa: F401  — re-export for beat
 logger = logging.getLogger(__name__)
 
 
+@shared_task(name="deployments.celery.tasks.refresh_volume_usage_snapshots")
+def refresh_volume_usage_snapshots():
+    """Refresh storage snapshots in one Docker system-df request."""
+    from deployments.core.volume_storage import refresh_volume_usage_snapshots as refresh
+    return refresh()
+
+
 @shared_task(
     bind=True,
     max_retries=5,
@@ -1091,19 +1098,21 @@ def reclaim_released_volumes(self, batch_size=100) -> dict[str, int]:
             docker_name = row.get_docker_volume_name()
 
             try:
-                docker_volume = DockerVolume(docker_name)
+                docker_volume = DockerVolume(
+                    docker_name,
+                    require_managed=True,
+                    volume_id=str(row.pk),
+                    user_id=str(row.user_id),
+                    service_id=str(row.service_id or ""),
+                    require_provenance=bool(row.released_at),
+                )
                 try:
                     raw_volume = docker_volume.client.volumes.get(docker_name)
                 except docker.errors.NotFound:
                     raw_volume = None
 
                 if raw_volume is not None:
-                    from deployments.core.volume_storage import docker_volume_matches_registry
-                    if not docker_volume_matches_registry(raw_volume, row):
-                        raise RuntimeError(
-                            f"Refusing to reclaim Docker volume {row.name!r}: "
-                            "managed, volume, and user ownership labels must match the registry."
-                        )
+                    docker_volume._validate_existing_identity(raw_volume)
                     docker_volume.remove()
                     try:
                         docker_volume.client.volumes.get(docker_name)

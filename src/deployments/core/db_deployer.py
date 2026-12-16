@@ -1534,7 +1534,7 @@ def _emit_volume_usage_warnings(log, volume_rows: dict[str, Any]):
         USAGE_WARNING,
         USAGE_CRITICAL,
         USAGE_UNKNOWN,
-        inspect_volume_usage,
+        inspect_volumes_usage,
         usage_details,
     )
     try:
@@ -1547,8 +1547,12 @@ def _emit_volume_usage_warnings(log, volume_rows: dict[str, Any]):
             details={"usage_state": USAGE_UNKNOWN, "capacity_mode": "UNKNOWN", "usage_available": False, "exception_type": type(exc).__name__, "error": str(exc)},
         )
         return
+    usage_by_name = inspect_volumes_usage(
+        client,
+        [(source, int(row.size_mb)) for source, row in volume_rows.items()],
+    )
     for source, row in volume_rows.items():
-        usage = inspect_volume_usage(client, source, int(row.size_mb))
+        usage = usage_by_name[source]
         details = usage_details(usage)
         if usage.usage_state == USAGE_WARNING:
             log.warning(

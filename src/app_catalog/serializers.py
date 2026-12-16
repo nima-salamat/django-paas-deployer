@@ -412,11 +412,22 @@ class ApplicationInstanceSerializer(serializers.ModelSerializer):
 
     def get_resource_summary(self, obj):
         total_storage = 0
+        measured_storage = 0
+        measured_storage_available = True
+        measured_at = None
         services = []
         for binding in obj.services.select_related("service", "service__plan").all():
             service = binding.service
             storage = sum(int(v.size_mb or 0) for v in service.volumes.all())
             total_storage += storage
+            measured = service.get_actual_storage_usage()
+            if measured["measured_usage_available"]:
+                measured_storage += int(measured["measured_used_bytes"] or 0)
+                candidate_time = measured.get("measured_at")
+                if candidate_time and (measured_at is None or candidate_time > measured_at):
+                    measured_at = candidate_time
+            else:
+                measured_storage_available = False
             services.append({
                 "key": str(binding.service_key),
                 "name": _display_component_label(binding.service_key),
@@ -431,11 +442,22 @@ class ApplicationInstanceSerializer(serializers.ModelSerializer):
                 "ram_mb": service.plan.max_ram,
                 "storage_mb": storage,
                 "storage_limit_mb": int(service.plan.max_storage * 1024),
+                "measured_storage_bytes": measured["measured_used_bytes"],
+                "measured_storage_available": measured["measured_usage_available"],
+                "measured_storage_state": measured["usage_state"],
+                "measured_storage_unavailable_volumes": measured["unmeasured_volume_ids"],
             })
+        if not measured_storage_available:
+            measured_storage = None
         return {
             "service_count": len(services),
             "volume_count": sum(1 for binding in obj.services.select_related("service").all() for _ in binding.service.volumes.all()),
             "storage_mb": total_storage,
+            "measured_storage_bytes": measured_storage,
+            "measured_storage_mb": round(measured_storage / (1024 * 1024), 2) if measured_storage is not None else None,
+            "measured_storage_available": measured_storage_available,
+            "measured_storage_state": "fresh" if measured_storage_available else "stale_or_unknown",
+            "measured_storage_at": measured_at,
             "services": services,
         }
 

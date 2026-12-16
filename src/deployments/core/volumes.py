@@ -201,7 +201,7 @@ class VolumeMountManager:
             USAGE_WARNING,
             USAGE_CRITICAL,
             USAGE_UNKNOWN,
-            inspect_volume_usage,
+            inspect_volumes_usage,
             usage_details,
         )
         if self.logger is None:
@@ -222,18 +222,17 @@ class VolumeMountManager:
                 },
             )
             return
-        seen: set[str] = set()
-        threshold = None
+        selected = []
         for volume in volumes:
             if (volume.mount_type or "volume").lower() != "volume":
                 continue
             name = str(volume.source or "").strip()
-            if not name or name in seen or volume.size_mb is None:
+            if not name or volume.size_mb is None or any(name == item[0] for item in selected):
                 continue
-            seen.add(name)
-            usage = inspect_volume_usage(
-                client, name, int(volume.size_mb), threshold_percent=threshold
-            )
+            selected.append((name, int(volume.size_mb)))
+        usage_by_name = inspect_volumes_usage(client, selected)
+        for name, _declared_mb in selected:
+            usage = usage_by_name[name]
             details = usage_details(usage)
             if usage.usage_state == USAGE_WARNING:
                 self.logger.warning(

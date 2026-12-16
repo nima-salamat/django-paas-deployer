@@ -110,29 +110,12 @@ def test_storage_usage_contract_names_monitoring_and_enforcement_separately():
     assert details["enforced"] is False
 
 
-def test_registry_volume_details_report_measurement_owner_and_delete_blockers():
+def test_registry_volume_details_read_snapshot_without_docker_calls():
     from datetime import datetime, timezone
     from types import SimpleNamespace
-    from unittest.mock import patch
     from deployments.core.volume_storage import inspect_registry_volume
 
     name = "vol-volume-row-data"
-    client = Mock()
-    client.volumes.get.return_value = _FakeVolume({
-        "Driver": "local",
-        "Scope": "local",
-        "Labels": {
-            "managed-by": "django-paas-deployer",
-            "passdeployer.volume": "volume-row",
-            "passdeployer.user": "user-row",
-            "passdeployer.service": "service-row",
-        },
-    })
-    client.df.return_value = {"VolumesUsage": [{"Name": name, "UsageData": {"Size": 8 * 1024 * 1024}}]}
-    container = SimpleNamespace(
-        id="container-id", name="app", status="exited", labels={"passdeployer.service": "service-row"}
-    )
-    client.containers.list.return_value = [container]
     row = SimpleNamespace(
         pk="volume-row",
         user_id="user-row",
@@ -143,9 +126,17 @@ def test_registry_volume_details_report_measurement_owner_and_delete_blockers():
         updated_at=datetime.now(timezone.utc),
         get_docker_volume_name=lambda: name,
         is_mounted_on_service=lambda: False,
+        storage_usage_bytes=8 * 1024 * 1024,
+        storage_usage_state="fresh",
+        storage_usage_measured_at=datetime.now(timezone.utc),
+        storage_usage_error="",
+        storage_runtime_state="present",
+        storage_driver="local",
+        storage_scope="local",
+        storage_attachments=[{"id": "container-id", "name": "app", "state": "exited", "service_id": "service-row"}],
+        storage_deletion_blockers=["Docker containers are attached to this volume."],
     )
-    with patch("deployments.core.manager.volume_manager.Volume", return_value=SimpleNamespace(client=client)):
-        details = inspect_registry_volume(row)
+    details = inspect_registry_volume(row)
     assert details["used_bytes"] == 8 * 1024 * 1024
     assert details["enforcement_mode"] == "MONITORED_ONLY"
     assert details["volume"] == name
@@ -153,6 +144,167 @@ def test_registry_volume_details_report_measurement_owner_and_delete_blockers():
     assert details["runtime_state"] == "present"
     assert details["delete_eligible"] is False
     assert details["attachments"][0]["id"] == "container-id"
+
+
+def test_registry_volume_details_marks_old_usage_and_ownership_snapshots_stale():
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from deployments.core.volume_storage import inspect_registry_volume
+
+    row = SimpleNamespace(
+        pk="stale-volume",
+        user_id="owner-1",
+        service_id=None,
+        size_mb=100,
+        requested_enforcement_mode="MONITORED_ONLY",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        get_docker_volume_name=lambda: "vol-stale-volume-data",
+        is_mounted_on_service=lambda: False,
+        storage_usage_bytes=4 * 1024 * 1024,
+        storage_usage_state="fresh",
+        storage_usage_measured_at=datetime.now(timezone.utc) - timedelta(hours=1),
+        storage_usage_error="",
+        storage_runtime_state="present",
+        storage_driver="local",
+        storage_scope="local",
+        storage_attachments=[],
+        storage_deletion_blockers=[],
+    )
+
+    details = inspect_registry_volume(row)
+
+    assert details["used_bytes"] == 4 * 1024 * 1024
+    assert details["usage_available"] is False
+    assert details["usage_state"] == "stale"
+    assert details["snapshot_state"] == "stale"
+    assert details["snapshot_stale"] is True
+    assert details["delete_eligible"] is False
+
+
+def test_registry_volume_details_preserve_snapshot_error_state():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from deployments.core.volume_storage import inspect_registry_volume
+
+    row = SimpleNamespace(
+        pk="error-volume",
+        user_id="owner-1",
+        service_id=None,
+        size_mb=100,
+        requested_enforcement_mode="MONITORED_ONLY",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        get_docker_volume_name=lambda: "vol-error-volume-data",
+        is_mounted_on_service=lambda: False,
+        storage_usage_bytes=4096,
+        storage_usage_state="error",
+        storage_usage_measured_at=datetime.now(timezone.utc),
+        storage_usage_error="Docker API unavailable",
+        storage_runtime_state="unknown",
+        storage_driver="unknown",
+        storage_scope="unknown",
+        storage_attachments=[],
+        storage_deletion_blockers=[],
+    )
+
+    details = inspect_registry_volume(row)
+
+    assert details["used_bytes"] == 4096
+    assert details["usage_available"] is False
+    assert details["snapshot_state"] == "error"
+    assert details["error"] == "Docker API unavailable"
+    assert details["delete_eligible"] is False
+
+
+def test_volume_usage_refresh_batches_daemon_df_for_all_registered_volumes():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from deployments.core.volume_storage import refresh_volume_usage_snapshots
+
+    rows = []
+    docker_rows = []
+    records = []
+    for index in range(8):
+        volume_id = f"volume-{index}"
+        name = f"vol-{volume_id}-data"
+        labels = {
+            "managed-by": "django-paas-deployer",
+            "passdeployer.volume": volume_id,
+            "passdeployer.user": "owner-1",
+        }
+        row = SimpleNamespace(
+            pk=volume_id,
+            name=f"data-{index}",
+            user_id="owner-1",
+            service_id=None,
+            service=None,
+            size_mb=100,
+            storage_attachments=[],
+            storage_deletion_blockers=[],
+            get_docker_volume_name=lambda name=name: name,
+            is_mounted_on_service=lambda: False,
+            save=Mock(),
+        )
+        rows.append(row)
+        docker_rows.append(SimpleNamespace(name=name, attrs={
+            "Name": name, "Driver": "local", "Scope": "local", "Labels": labels,
+        }))
+        records.append({"Name": name, "UsageData": {"Size": index + 1}})
+
+    client = Mock()
+    client.volumes.list.return_value = docker_rows
+    client.df.return_value = {"VolumesUsage": records}
+    client.containers.list.return_value = []
+    with patch("services.models.Volume.objects.select_related", return_value=SimpleNamespace(all=lambda: rows)):
+        result = refresh_volume_usage_snapshots(client)
+
+    assert result["measured"] == 8
+    assert result["df_calls"] == 1
+    client.df.assert_called_once_with()
+    client.volumes.list.assert_called_once_with()
+    assert client.containers.list.call_count == 1
+    assert client.containers.list.call_args.kwargs["all"] is True
+    assert len(client.containers.list.call_args.kwargs["filters"]["volume"]) == 16
+    assert [row.storage_usage_bytes for row in rows] == list(range(1, 9))
+    assert all(row.storage_usage_state == "fresh" for row in rows)
+
+
+def test_volume_usage_refresh_records_error_without_advancing_old_measurement_time():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from deployments.core.volume_storage import refresh_volume_usage_snapshots
+
+    measured_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    row = SimpleNamespace(
+        pk="volume-error",
+        name="data-error",
+        user_id="owner-1",
+        service_id=None,
+        service=None,
+        storage_usage_bytes=4096,
+        storage_usage_state="fresh",
+        storage_usage_measured_at=measured_at,
+        storage_usage_error="",
+        storage_runtime_state="present",
+        storage_attachments=[],
+        storage_deletion_blockers=[],
+        get_docker_volume_name=lambda: "vol-volume-error-data",
+        is_mounted_on_service=lambda: False,
+        save=Mock(),
+    )
+    client = Mock()
+    client.volumes.list.return_value = []
+    client.df.side_effect = RuntimeError("daemon unavailable")
+    with patch("services.models.Volume.objects.select_related", return_value=SimpleNamespace(all=lambda: [row])):
+        result = refresh_volume_usage_snapshots(client)
+
+    assert result["errors"] == 1
+    assert row.storage_usage_state == "error"
+    assert row.storage_usage_bytes == 4096
+    assert row.storage_usage_measured_at == measured_at
+    assert "daemon unavailable" in row.storage_usage_error
 
 
 def test_logical_quota_helpers_preserve_declared_allocation_semantics():
@@ -229,7 +381,7 @@ def test_volume_warning_uses_existing_deployment_event_pipeline():
         capacity_mode=volume_storage.CAPACITY_LOGICAL_ONLY,
         usage_available=True,
     )
-    with patch("deployments.core.manager.client_manager.Client") as client_cls, patch("deployments.core.volume_storage.inspect_volume_usage", return_value=usage), patch("deployments.core.volume_storage.usage_details", return_value={"volume": "vol-demo-data", "declared_mb": 100, "used_mb": 92, "usage_percent": 92.0, "threshold_percent": 90.0, "usage_state": "warning", "driver": "local", "scope": "local", "enforced": False, "capacity_mode": "LOGICAL_ONLY", "usage_available": True, "error": None}):
+    with patch("deployments.core.manager.client_manager.Client") as client_cls, patch("deployments.core.volume_storage.inspect_volumes_usage", return_value={"vol-demo-data": usage}), patch("deployments.core.volume_storage.usage_details", return_value={"volume": "vol-demo-data", "declared_mb": 100, "used_mb": 92, "usage_percent": 92.0, "threshold_percent": 90.0, "usage_state": "warning", "driver": "local", "scope": "local", "enforced": False, "capacity_mode": "LOGICAL_ONLY", "usage_available": True, "error": None}):
         client_cls.return_value.client = Mock()
         manager = VolumeMountManager(logger=logger)
         manager.warn_about_usage([VolumeSpec(source="vol-demo-data", target="/data", size_mb=100)])
@@ -353,7 +505,7 @@ def test_volume_warning_at_100_uses_error_level_and_truthful_details():
         capacity_mode=volume_storage.CAPACITY_LOGICAL_ONLY,
         usage_available=True,
     )
-    with patch("deployments.core.volume_storage.inspect_volume_usage", return_value=usage), patch("deployments.core.volume_storage.usage_details", return_value={"volume": "vol-full", "declared_mb": 100, "used_mb": 101, "usage_percent": 101.0, "usage_state": "critical", "threshold_percent": 90.0, "driver": "local", "scope": "local", "enforced": False, "capacity_mode": "LOGICAL_ONLY", "usage_available": True, "error": None}), patch("deployments.core.manager.client_manager.Client") as client_cls:
+    with patch("deployments.core.volume_storage.inspect_volumes_usage", return_value={"vol-full": usage}), patch("deployments.core.volume_storage.usage_details", return_value={"volume": "vol-full", "declared_mb": 100, "used_mb": 101, "usage_percent": 101.0, "usage_state": "critical", "threshold_percent": 90.0, "driver": "local", "scope": "local", "enforced": False, "capacity_mode": "LOGICAL_ONLY", "usage_available": True, "error": None}), patch("deployments.core.manager.client_manager.Client") as client_cls:
         client_cls.return_value.client = Mock()
         VolumeMountManager(logger=logger).warn_about_usage([VolumeSpec(source="vol-full", target="/data", size_mb=100)])
     logger.error.assert_called_once()

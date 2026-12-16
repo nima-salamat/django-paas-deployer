@@ -195,7 +195,7 @@ def test_service_cleanup_recovers_owned_stale_volume_attachments():
     assert 'client.containers.list(all=True, filters={"volume": docker_name})' in source
     assert 'labels.get("passdeployer.service")' in source
     assert "raw.remove(force=True)" in source
-    assert "for attempt in range(5)" in source
+    assert "require_managed=True" in source
     assert "never force-delete an attached volume" in source or "never force-delete an attached volume" in source.lower()
 
 
@@ -244,7 +244,7 @@ def test_legacy_catalog_volume_wins_over_stale_unowned_canonical_shadow():
     }})
     probes = {}
 
-    def docker_volume(name):
+    def docker_volume(name, **identity):
         probe = SimpleNamespace(client=SimpleNamespace(volumes=SimpleNamespace(get=MagicMock())))
         if name == canonical_name:
             probe.client.volumes.get.return_value = canonical_raw
@@ -252,7 +252,7 @@ def test_legacy_catalog_volume_wins_over_stale_unowned_canonical_shadow():
             probe.client.volumes.get.return_value = legacy_raw
         else:
             raise AssertionError(f"unexpected Docker volume lookup: {name}")
-        probes[name] = probe
+        probes[name] = {"probe": probe, "identity": identity}
         return probe
 
     volumes_qs = MagicMock()
@@ -267,6 +267,13 @@ def test_legacy_catalog_volume_wins_over_stale_unowned_canonical_shadow():
 
     remove_owned.assert_called_once()
     assert remove_owned.call_args.args[2] == legacy_name
+    assert probes[legacy_name]["identity"] == {
+        "require_managed": True,
+        "volume_id": "vol-row-1",
+        "user_id": "user-1",
+        "service_id": service_id,
+        "application_id": "",
+    }
     registry_volume.delete.assert_called_once_with()
 
 
@@ -292,7 +299,7 @@ def test_legacy_catalog_volume_preserves_unlabeled_canonical_volume_when_legacy_
 
     canonical_raw = SimpleNamespace(attrs={"Labels": {"managed-by": "django-paas-deployer"}})
 
-    def docker_volume(name):
+    def docker_volume(name, **identity):
         assert name in {legacy_name, canonical_name}
         def get_volume(candidate):
             if candidate == legacy_name:

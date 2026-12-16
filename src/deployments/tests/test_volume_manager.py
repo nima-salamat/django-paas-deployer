@@ -1,5 +1,6 @@
 """Regression tests for Docker host filesystem space checks."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,31 +11,67 @@ import deployments.core.manager.client_manager as client_manager
 import deployments.core.manager.volume_manager as volume_manager
 
 
-def test_check_host_space_uses_configured_host_storage_path(monkeypatch):
-    observed = []
+@pytest.mark.parametrize(
+    "daemon_root,client_os,endpoint,configured_root,expected_root",
+    [
+        ("/var/lib/docker", "windows", "npipe:////./pipe/docker_engine", "", "/var/lib/docker"),
+        ("/var/lib/docker", "linux", "unix:///var/run/docker.sock", "/mnt/docker-data", "/mnt/docker-data"),
+        ("/srv/docker", "windows", "tcp://docker.example:2376", "", "/srv/docker"),
+    ],
+)
+def test_check_host_space_probes_daemon_filesystem(monkeypatch, daemon_root, client_os, endpoint, configured_root, expected_root):
+    observed = {}
 
-    monkeypatch.setenv("DOCKER_HOST_STORAGE_PATH", "/host-docker-root")
-    monkeypatch.setattr(
-        client_manager,
-        "Client",
-        lambda: SimpleNamespace(
-            client=SimpleNamespace(
-                info=lambda: {"DockerRootDir": "/var/lib/docker"},
-            )
-        ),
+    class Probe:
+        def start(self):
+            observed["started"] = True
+
+        def wait(self, timeout):
+            observed["timeout"] = timeout
+            return {"StatusCode": 0}
+
+        def logs(self, **kwargs):
+            return json.dumps({"free_bytes": 2 * 1024 * 1024 * 1024}).encode()
+
+        def remove(self, **kwargs):
+            observed["removed"] = kwargs
+
+    class Containers:
+        def create(self, **kwargs):
+            observed["create"] = kwargs
+            return Probe()
+
+    client = SimpleNamespace(
+        info=lambda: {"DockerRootDir": daemon_root, "OperatingSystem": client_os},
+        containers=Containers(),
     )
-
-    def fake_disk_usage(path):
-        observed.append(path)
-        return SimpleNamespace(free=2 * 1024 * 1024 * 1024)
-
-    monkeypatch.setattr(volume_manager.shutil, "disk_usage", fake_disk_usage)
+    monkeypatch.setattr(client_manager, "Client", lambda: SimpleNamespace(client=client))
+    if configured_root:
+        monkeypatch.setenv("DOCKER_HOST_STORAGE_PATH", configured_root)
+    else:
+        monkeypatch.delenv("DOCKER_HOST_STORAGE_PATH", raising=False)
 
     ok, free_mb = volume_manager.Volume.check_host_space(required_mb=1024)
 
-    assert ok is True
-    assert free_mb == 2048
-    assert observed == ["/host-docker-root"]
+    assert (ok, free_mb) == (True, 2048)
+    assert observed["create"]["volumes"] == {expected_root: {"bind": "/host-storage", "mode": "ro"}}
+    assert observed["create"]["network_mode"] == "none"
+    assert observed["create"]["read_only"] is True
+    assert observed["create"]["labels"]["passdeployer.purpose"] == "docker-storage-preflight"
+    assert observed["removed"] == {"force": True}
+
+
+def test_check_host_space_fails_closed_and_cleans_probe_when_measurement_fails(monkeypatch):
+    probe = Mock()
+    probe.start.side_effect = RuntimeError("daemon mount denied")
+    client = SimpleNamespace(
+        info=lambda: {"DockerRootDir": "/var/lib/docker"},
+        containers=SimpleNamespace(create=lambda **kwargs: probe),
+    )
+    monkeypatch.setattr(client_manager, "Client", lambda: SimpleNamespace(client=client))
+
+    assert volume_manager.Volume.check_host_space(required_mb=1) == (False, -1)
+    probe.remove.assert_called_once_with(force=True)
 
 
 def test_volume_creation_labels_stable_owner_and_test_run(monkeypatch):
@@ -82,9 +119,90 @@ def test_owned_volume_remove_refuses_generic_managed_label(monkeypatch):
         volume_id="volume-1",
         user_id="user-1",
     )
-    with pytest.raises(volume_manager.VolumeError, match="ownership labels do not match"):
+    with pytest.raises(volume_manager.VolumeError, match="not proven to belong"):
         volume.remove()
     raw.remove.assert_not_called()
+
+
+def test_released_volume_removal_requires_provenance_history(monkeypatch):
+    client = Mock()
+    raw = Mock()
+    raw.attrs = {"Labels": {
+        "managed-by": "django-paas-deployer",
+        "passdeployer.volume": "volume-1",
+        "passdeployer.user": "user-1",
+    }}
+    client.volumes.get.return_value = raw
+    monkeypatch.setattr(volume_manager.Client, "__init__", lambda self: setattr(self, "_client", client))
+    volume = volume_manager.Volume(
+        name="released-no-history",
+        require_managed=True,
+        require_provenance=True,
+        volume_id="volume-1",
+        user_id="user-1",
+    )
+
+    with pytest.raises(volume_manager.VolumeError, match="no valid ownership provenance history"):
+        volume.remove()
+    raw.remove.assert_not_called()
+
+
+def test_owned_volume_remove_refuses_any_attached_container_without_removing_it(monkeypatch):
+    client = Mock()
+    raw = Mock()
+    raw.attrs = {"Labels": {
+        "managed-by": "django-paas-deployer",
+        "passdeployer.volume": "volume-1",
+        "passdeployer.user": "user-1",
+        "passdeployer.service": "service-1",
+    }}
+    attached = Mock()
+    attached.id = "container-1"
+    client.volumes.get.return_value = raw
+    client.containers.list.return_value = [attached]
+    monkeypatch.setattr(volume_manager.Client, "__init__", lambda self: setattr(self, "_client", client))
+
+    volume = volume_manager.Volume(
+        name="owned-attached-volume",
+        require_managed=True,
+        service_id="service-1",
+        volume_id="volume-1",
+        user_id="user-1",
+    )
+    with pytest.raises(volume_manager.VolumeError, match="while containers are attached"):
+        volume.remove()
+    raw.remove.assert_not_called()
+    attached.remove.assert_not_called()
+    client.containers.list.assert_called_once_with(all=True, filters={"volume": "owned-attached-volume"})
+
+
+def test_owned_volume_remove_uses_non_forced_daemon_delete_after_attachment_check(monkeypatch):
+    client = Mock()
+    raw = Mock()
+    raw.attrs = {"Labels": {
+        "managed-by": "django-paas-deployer",
+        "passdeployer.volume": "volume-1",
+        "passdeployer.user": "user-1",
+        "passdeployer.service": "service-1",
+    }}
+    client.volumes.get.return_value = raw
+    client.containers.list.return_value = []
+    raw.remove.side_effect = docker.errors.APIError(
+        "409 Conflict: volume became attached during deletion",
+        response=SimpleNamespace(status_code=409, url="", reason="Conflict"),
+    )
+    monkeypatch.setattr(volume_manager.Client, "__init__", lambda self: setattr(self, "_client", client))
+
+    volume = volume_manager.Volume(
+        name="owned-raced-volume",
+        require_managed=True,
+        service_id="service-1",
+        volume_id="volume-1",
+        user_id="user-1",
+    )
+    with pytest.raises(volume_manager.VolumeError, match="Failed to remove Docker volume"):
+        volume.remove()
+    raw.remove.assert_called_once_with(force=False)
 
 
 def test_managed_volume_ensure_refuses_a_conflicting_registry_identity(monkeypatch):

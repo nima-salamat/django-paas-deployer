@@ -60,7 +60,7 @@ def _remove_owned_volume_attachments(service: Service, docker_volume: DockerVolu
         owner = str(labels.get("passdeployer.service") or labels.get("service.id") or "")
         if not managed or owner != expected_service:
             raise RuntimeError(
-                f"Refusing to remove Docker container '{getattr(raw, 'name', raw.id)}' "
+                f"Refusing to remove container '{getattr(raw, 'name', raw.id)}' "
                 f"while deleting service '{service.name}': the volume is attached to "
                 "a container without matching PassDeployer ownership labels."
             )
@@ -80,10 +80,9 @@ def _remove_owned_volume_attachments(service: Service, docker_volume: DockerVolu
             try:
                 raw.stop(timeout=10)
             except Exception:
-                logger.exception(
-                    "Failed to stop owned container '%s' before volume cleanup; "
-                    "trying forced removal.",
-                    container_name,
+                logger.exception("Failed to stop owned container '%s' before volume cleanup.", container_name)
+                raise RuntimeError(
+                    f"Refusing to remove attached container '{container_name}' because it could not be stopped."
                 )
 
         try:
@@ -101,15 +100,14 @@ def _remove_owned_volume_attachments(service: Service, docker_volume: DockerVolu
 
 
 def _remove_owned_docker_volume(service: Service, docker_volume: DockerVolume, docker_name: str) -> None:
-    """Remove a managed Docker volume, resolving stale owned task containers first."""
+    """Remove the volume after removing only containers with proven service ownership."""
+    _remove_owned_volume_attachments(service, docker_volume, docker_name)
     try:
         docker_volume.remove()
         return
     except Exception as first_exc:
         if "volume is in use" not in str(first_exc).lower():
             raise
-
-        _remove_owned_volume_attachments(service, docker_volume, docker_name)
 
         # Swarm task/container removal and volume release can race very briefly.
         # Retry the normal non-forced volume delete after the owned attachments
@@ -609,7 +607,15 @@ def _cleanup_service_volumes(service: Service) -> None:
             docker_name = ""
             raw_volume = None
             for candidate in candidate_names:
-                probe = DockerVolume(candidate)
+                application_id = dict(getattr(service, "source_config", {}) or {}).get("application_instance")
+                probe = DockerVolume(
+                    candidate,
+                    require_managed=True,
+                    volume_id=str(volume.pk),
+                    user_id=str(volume.user_id),
+                    service_id=str(service.pk),
+                    application_id=str(application_id or ""),
+                )
                 try:
                     raw = probe.client.volumes.get(candidate)
                 except docker.errors.NotFound:
@@ -677,15 +683,23 @@ def cleanup_volume_on_delete(sender, instance: Volume, **kwargs):
         "pre_delete Volume '%s' → removing Docker volume", instance.name
     )
     try:
-        docker_volume = DockerVolume(instance.get_docker_volume_name())
+        service = getattr(instance, "service", None) if instance.service_id else None
+        application_id = dict(getattr(service, "source_config", {}) or {}).get("application_instance")
+        docker_volume = DockerVolume(
+            instance.get_docker_volume_name(),
+            require_managed=True,
+            volume_id=str(instance.pk),
+            user_id=str(instance.user_id),
+            service_id=str(instance.service_id or ""),
+            application_id=str(application_id or ""),
+            require_provenance=bool(getattr(instance, "released_at", None)),
+        )
         try:
             raw_volume = docker_volume.client.volumes.get(instance.get_docker_volume_name())
         except docker.errors.NotFound:
             logger.info("Docker volume '%s' is already absent.", instance.name)
             return
         from deployments.core.volume_storage import docker_volume_matches_registry
-        service = getattr(instance, "service", None) if instance.service_id else None
-        application_id = dict(getattr(service, "source_config", {}) or {}).get("application_instance")
         if not docker_volume_matches_registry(
             raw_volume,
             instance,
@@ -693,7 +707,7 @@ def cleanup_volume_on_delete(sender, instance: Volume, **kwargs):
             application_id=application_id,
         ):
             raise RuntimeError(
-                f"Refusing to remove Docker volume '{instance.name}': managed, volume, user, and service ownership labels must match the registry."
+                f"Refusing to remove Docker volume '{instance.name}': ownership labels must match the registry."
             )
         docker_volume.remove()
         logger.info("Docker volume '%s' removed successfully", instance.name)
