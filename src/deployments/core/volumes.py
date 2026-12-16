@@ -144,7 +144,7 @@ class VolumeMountManager:
                 # missing ownership labels, and must not recreate a missing
                 # persistent volume implicitly.
                 if service_id or volume.create:
-                    Volume(
+                    docker_volume = Volume(
                         name=volume.source,
                         size_mb=effective_size,
                         driver=volume.driver or "local",
@@ -156,7 +156,11 @@ class VolumeMountManager:
                         application_id=application_id,
                         deployment_id=deployment_id,
                         test_run_id=test_run_id,
-                    ).ensure(create_if_missing=bool(volume.create))
+                    )
+                    if volume.create:
+                        docker_volume.ensure()
+                    else:
+                        docker_volume.ensure(create_if_missing=False)
                 binds[volume.source] = {"bind": target, "mode": mode}
 
             elif mount_type == "bind":
