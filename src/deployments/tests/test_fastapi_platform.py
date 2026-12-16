@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from deployments.core.platforms.python.fastapi_plat import FastAPIPlatform
+from deployments.core.platforms.registry import PlatformRegistry
 
 
 def _project(tmp_path: Path, files: dict[str, str]) -> dict[str, str]:
@@ -48,7 +51,9 @@ def test_detects_nested_main_module(tmp_path):
     )
     inspected = FastAPIPlatform(str(tmp_path)).inspect(index)
 
-    assert inspected["entrypoint"] == "backend.main:application"
+    assert inspected["entrypoint"] == "main:application"
+    assert inspected["working_directory"] == "/app/backend"
+    assert "--app-dir /app/backend" in inspected["start_command"]
 
 
 def test_source_detection_requires_fastapi_evidence(tmp_path):
@@ -89,3 +94,18 @@ def test_starlette_only_project_is_not_misclassified_as_fastapi(tmp_path):
         },
     )
     assert FastAPIPlatform(str(tmp_path)).detect(index) is None
+
+
+@pytest.mark.parametrize("route", ["app.get('/health')", "app.api_route('/healthz')", "app.add_api_route('/ready', handler)"])
+def test_detects_health_routes(tmp_path, route):
+    index = _project(tmp_path, {"main.py": f"from fastapi import FastAPI\napp = FastAPI()\n{route}\n"})
+    assert FastAPIPlatform(str(tmp_path)).inspect(index)["healthcheck_path"] in route
+
+
+def test_does_not_detect_similar_route_names(tmp_path):
+    index = _project(tmp_path, {"main.py": "from fastapi import FastAPI\napp = FastAPI()\napp.get('/healthy')\n"})
+    assert FastAPIPlatform(str(tmp_path)).inspect(index)["fastapi_profile"]["healthcheck_path"] is None
+
+
+def test_fastapi_is_registered_once():
+    assert [plugin for plugin in PlatformRegistry.all_plugins() if plugin.name == "fastapi"] == [FastAPIPlatform]
