@@ -72,7 +72,7 @@ class ReadyAppRuntimeControlTests(TestCase):
                     "wordpress": str(self.app_plan.pk),
                     "mariadb": str(self.db_plan.pk),
                 },
-                "config": {},
+                "config": {"wordpress_admin_email": "runtime-controls@example.invalid"},
             },
             require_public=True,
         )
