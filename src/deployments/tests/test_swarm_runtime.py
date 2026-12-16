@@ -715,6 +715,26 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
             check_duplicate=True,
         )
 
+    def test_ensure_network_never_migrates_shared_proxy_bridge(self):
+        client = MagicMock()
+        client.info.return_value = {
+            "Swarm": {"LocalNodeState": "active", "ControlAvailable": True, "NodeID": "node-1"}
+        }
+        network = MagicMock()
+        network.attrs = {
+            "Driver": "bridge",
+            "Labels": {"managed-by": "django-paas-deployer"},
+            "Containers": {},
+        }
+        client.networks.get.return_value = network
+
+        with self.assertRaises(DeploymentError) as ctx:
+            SwarmRuntime(client).ensure_network("proxy_net")
+
+        self.assertEqual(ctx.exception.code, "SWARM_NETWORK_DRIVER_MISMATCH")
+        network.remove.assert_not_called()
+        client.networks.create.assert_not_called()
+
     def test_ensure_network_refuses_attached_legacy_bridge_network(self):
         client = MagicMock()
         client.info.return_value = {

@@ -743,9 +743,9 @@ class SwarmRuntime:
 
         Older PassDeployer versions created application private networks as
         bridge networks. When Swarm is active, those networks are unusable by
-        Swarm services. Owned, empty legacy bridge networks are safely replaced
-        in-place; unrelated or attached networks fail closed instead of being
-        deleted behind the operator's back.
+        Swarm services. Empty managed private networks can be replaced in-place;
+        the shared proxy network, unrelated networks, and attached networks
+        fail closed instead of being deleted behind the operator's back.
         """
         value = str(name or "").strip()
         if not value:
@@ -803,7 +803,7 @@ class SwarmRuntime:
         containers = attrs.get("Containers") or {}
         owned = labels.get("managed-by") == "django-paas-deployer"
 
-        if owned and not containers:
+        if owned and not containers and value != "proxy_net":
             # This is a safe migration of the legacy private-network rows that
             # were accidentally created as bridge networks before the runtime
             # became Swarm-first.
@@ -835,11 +835,12 @@ class SwarmRuntime:
                     ),
                 ) from exc
 
-        ownership_note = (
-            "It is owned by PassDeployer but still has attached containers."
-            if owned
-            else "It is not owned by PassDeployer."
-        )
+        if value == "proxy_net":
+            ownership_note = "The shared proxy network must be migrated by an operator."
+        elif owned:
+            ownership_note = "It is owned by PassDeployer but still has attached containers."
+        else:
+            ownership_note = "It is not owned by PassDeployer."
         raise DeploymentError(
             f"Docker network {value!r} uses driver {driver or 'unknown'}, not overlay.",
             stage="network_creation",

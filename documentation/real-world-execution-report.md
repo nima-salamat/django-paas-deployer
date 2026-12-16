@@ -1,5 +1,14 @@
 # Real-world verification execution report
 
+## 2026-12-17 shared-network safety follow-up
+
+- PASS: `python -m pytest -q src/deployments/tests/test_swarm_runtime.py --tb=short` produced `50 passed in 0.59s`. The new regression verifies that an empty bridge network named `proxy_net` is not removed or recreated, even if it carries the generic `managed-by` label.
+- PASS: on the Windows Docker Desktop daemon, `docker network inspect proxy_net --format '{{.Id}} {{.Driver}} {{json .Labels}} {{len .Containers}}'` identified the pre-existing network as bridge `e9038145403ed3eb4939143d2deb76863a7c53b810bd6ee8fec3fa604adc8816`, with the generic managed-by label and no attached containers. Invoking `SwarmRuntime(docker.from_env()).ensure_network('proxy_net')` with Django configured returned `SWARM_NETWORK_DRIVER_MISMATCH`, and a subsequent Docker SDK lookup confirmed the same ID and bridge driver. No Docker resource was created or removed in this check.
+- FAIL/BLOCKED: a real Ready App deployment harness is not yet ownership-safe. Runtime creation uses the shared `proxy_net`, and Docker networks, volumes, images and database services do not consistently carry a unique test-run identifier. The `deployments` Celery queue is also hard-coded in the Ready App chain. The existing network check closes one destructive path, but does not make a deployment safe to run on the shared daemon.
+- BLOCKED: GitHub Actions run `49903592734` showed its WordPress image build failed and its Native Ready App job failed during container initialization, before checkout or product tests. Full job logs were unavailable while the run remained in progress; a subsequent GitHub API request timed out during the TLS handshake. These observations do not establish the underlying pull or runner errors.
+- NOT RUN: the prior ten-failure image run was not captured in full, so its complete output and individual root causes cannot be reconstructed from the earlier summary. A fresh isolated rerun with saved output remains necessary. Real Ready App lifecycle, platform/database matrix, runtime isolation and quota tests remain unverified.
+- Next: propagate and enforce run ownership for every runtime resource, isolate the shared proxy and Celery routing, then run a committed-data external worker against disposable PostgreSQL and Redis before attempting WordPress/MariaDB deployment and ownership-checked cleanup. Capture complete output from the broader image run and completed CI jobs.
+
 ## 2026-12-17 continuation
 
 - PASS: `src/app_catalog/tests/test_application_runtime_controls.py` passed all 12 tests against isolated PostgreSQL and Redis on Windows. The five earlier failures shared `install_wordpress()`, which passed an empty configuration although the WordPress catalog requires `wordpress_admin_email`. Supplying a valid email preserves catalog validation and allows the lifecycle assertions to run.
