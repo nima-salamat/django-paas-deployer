@@ -1,7 +1,7 @@
 """Real Docker/Celery integration tests.
 
 Run only in the project's normal development/integration environment with:
-    RUN_DEPLOYMENT_INTEGRATION=1 pytest -m deployment_integration -q app_catalog/tests/integration
+    RUN_DEPLOYMENT_INTEGRATION=1 pytest -m deployment_integration -q src/app_catalog/tests/integration
 
 The test deliberately uses the real Django ORM and Celery broker. It does not
 invoke docker compose to deploy the application under test.

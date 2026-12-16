@@ -13,6 +13,13 @@ def _service_block(compose: str, name: str) -> str:
     return compose[start:end]
 
 
+def test_integration_runner_targets_existing_test_directory():
+    compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    runner = _service_block(compose, "integration-test")
+    assert '"src/app_catalog/tests/integration"' in runner
+    assert (ROOT / "src/app_catalog/tests/integration").is_dir()
+
+
 def test_shared_matrix_postgres_mode_is_opt_in_and_keeps_databases_separate():
     compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
     overlay = (ROOT / "compose.matrix-postgres.yaml").read_text(encoding="utf-8")

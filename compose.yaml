@@ -664,7 +664,7 @@ services:
     image: ${BACKEND_IMAGE:-passdeployer-backend:local}
 
     profiles: ["integration"]
-    command: ["pytest", "-m", "deployment_integration", "-q", "app_catalog/tests/integration"]
+    command: ["pytest", "-m", "deployment_integration", "-q", "src/app_catalog/tests/integration"]
     environment:
       RUN_DEPLOYMENT_INTEGRATION: "1"
       DOCKER_CONFIG: /root/.docker
