@@ -118,6 +118,26 @@ def _config(**overrides):
 
 
 class ContainerRuntimeEnvironmentTests(unittest.TestCase):
+    def test_host_config_applies_limits_and_only_allowed_overrides(self):
+        from unittest.mock import patch
+        from deployments.core.manager.container_manager import Container
+
+        with patch("deployments.core.manager.client_manager.get_docker_client"):
+            container = Container(
+                name="host-config-limits",
+                resource_limits={"cpu": 1.5, "memory_mb": 256, "pids_limit": 128},
+                extra_host_config={"pids_limit": 64, "tmpfs": {"/tmp": "rw"}, "privileged": True},
+            )
+
+        config = container._host_config_kwargs()
+        self.assertEqual(config["nano_cpus"], 1500000000)
+        self.assertEqual(config["mem_limit"], 256 * 1024 * 1024)
+        self.assertEqual(config["memswap_limit"], config["mem_limit"])
+        self.assertEqual(config["pids_limit"], 64)
+        self.assertEqual(config["tmpfs"], {"/tmp": "rw"})
+        self.assertEqual(config["security_opt"], ["no-new-privileges:true"])
+        self.assertNotIn("privileged", config)
+
     def test_docker_container_defaults_xdg_runtime_dir_to_writable_tmp(self):
         from unittest.mock import patch
         from deployments.core.manager.container_manager import Container

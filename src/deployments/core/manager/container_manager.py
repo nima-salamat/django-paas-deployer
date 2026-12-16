@@ -180,6 +180,7 @@ class Container(Client):
         can apply progressive fallbacks when a specific Docker engine
         version rejects one of the options.
         """
+        kwargs: dict[str, Any] = {}
         # Keep one-off Docker helper containers on Docker's local log
         # backend: several internal operations need container.logs() after
         # wait/remove. Fluent Bit's fluentd driver is applied to Swarm
