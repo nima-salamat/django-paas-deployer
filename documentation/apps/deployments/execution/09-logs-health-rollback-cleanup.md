@@ -224,6 +224,10 @@ Volume release/reclamation is separately scheduled through `reclaim_released_vol
 
 Database `force_reinit` is explicit destructive behavior and is handled by the database deployment path.
 
+Before provisioning a Docker volume, the manager measures free bytes on the Docker daemon host. It runs the pinned default `DOCKER_STORAGE_PROBE_IMAGE` (or an operator-configured trusted image) with no network, a read-only mount of the daemon's `DockerRootDir` (or operator-configured daemon path `DOCKER_HOST_STORAGE_PATH`), a read-only root filesystem, dropped capabilities, and bounded CPU, memory, and PID use. The image must already be present on the daemon; it is never pulled implicitly. The helper can read the mounted daemon storage tree, so use only a trusted image. The probe is removed by its unique ownership label. If the daemon path or measurement cannot be verified, provisioning fails closed. These paths refer to the daemon filesystem, never the Django client's filesystem.
+
+Storage usage is refreshed every 15 minutes by `refresh_volume_usage_snapshots`. Each refresh batches the Docker volume list, one system-wide `df`, and one attachment-filtered container list. Service, application, and volume list APIs read timestamped snapshots; stale, missing, error, and ownership-mismatch results remain explicitly unavailable. Reconciliation reports possible orphans but does not delete them.
+
 ## Cancellation cleanup
 
 For the newer lifecycle executor:

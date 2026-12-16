@@ -303,7 +303,7 @@ Source of truth: `src/services/models.py`. Django/Django-contrib inherited field
 ## DatabaseResource
 
 **Bases:** `BaseModel`  
-**Declared fields:** 10
+**Declared fields:** 11
 
 | Field | Django type | DB nullable | Blank | Default | Constraints / relation | Purpose / contract |
 |---|---|---:|---:|---|---|---|
@@ -376,7 +376,7 @@ Source of truth: `src/services/models.py`. Django/Django-contrib inherited field
 ## Volume
 
 **Bases:** `BaseModel`  
-**Declared fields:** 10
+**Declared fields:** 20
 
 | Field | Django type | DB nullable | Blank | Default | Constraints / relation | Purpose / contract |
 |---|---|---:|---:|---|---|---|
@@ -387,9 +387,19 @@ Source of truth: `src/services/models.py`. Django/Django-contrib inherited field
 | `default_bind` | `CharField` | no | yes | `""` | DB non-null, blank allowed | Stores the default bind value required by Volume for its CharField contract. |
 | `default_mode` | `CharField` | no | yes | `VOLUME_MODE_CHOICES.READ_WRITE` | DB non-null, blank allowed, choices | Stores the default mode value required by Volume for its CharField contract. |
 | `size_mb` | `PositiveIntegerField` | no | no | `—` | DB non-null, blank not allowed | Stores the size mb value required by Volume for its PositiveIntegerField contract. |
+| `requested_enforcement_mode` | `CharField` | no | no | `"MONITORED_ONLY"` | DB non-null, blank not allowed, choices | Records the requested storage policy; hard enforcement is rejected unless the backend can guarantee it. |
 | `released_at` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed, indexed | Stores the released at value required by Volume for its DateTimeField contract. |
 | `reclaim_attempted_at` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed | Stores the reclaim attempted at value required by Volume for its DateTimeField contract. |
 | `reclaim_error` | `TextField` | no | yes | `""` | DB non-null, blank allowed | Stores the reclaim error value required by Volume for its TextField contract. |
+| `storage_usage_bytes` | `BigIntegerField` | yes | yes | `None` | DB nullable, blank allowed | Bytes measured by the latest periodic Docker storage snapshot; null means unavailable. |
+| `storage_usage_state` | `CharField` | no | no | `"unknown"` | DB non-null | Snapshot state such as fresh, stale, missing, ownership mismatch, or error. |
+| `storage_usage_measured_at` | `DateTimeField` | yes | yes | `None` | DB nullable, blank allowed | Time the latest Docker storage snapshot was collected. |
+| `storage_usage_error` | `TextField` | no | yes | `""` | DB non-null, blank allowed | Error or unknown-measurement reason from the latest snapshot. |
+| `storage_runtime_state` | `CharField` | no | no | `"unknown"` | DB non-null | Snapshot presence state for the Docker volume. |
+| `storage_driver` | `CharField` | no | no | `"unknown"` | DB non-null | Docker volume driver reported by the snapshot. |
+| `storage_scope` | `CharField` | no | no | `"unknown"` | DB non-null | Storage scope reported by Docker for the snapshot. |
+| `storage_attachments` | `JSONField` | no | yes | `list` | DB non-null | Container attachments observed during the snapshot. |
+| `storage_deletion_blockers` | `JSONField` | no | yes | `list` | DB non-null | Ownership, attachment, or mounted-state blockers observed during the snapshot. |
 
 ### Field-level notes
 
@@ -400,9 +410,11 @@ Source of truth: `src/services/models.py`. Django/Django-contrib inherited field
 - `default_bind`: `CharField` with DB non-null, blank allowed. The model declaration is authoritative for validation and persistence behavior.
 - `default_mode`: `CharField` with DB non-null, blank allowed, choices. The model declaration is authoritative for validation and persistence behavior.
 - `size_mb`: `PositiveIntegerField` with DB non-null, blank not allowed. The model declaration is authoritative for validation and persistence behavior.
+- `requested_enforcement_mode`: `CharField` with DB non-null, blank not allowed, choices. The model rejects `HARD_ENFORCED` when the configured backend cannot guarantee a hard quota.
 - `released_at`: `DateTimeField` with DB nullable, blank allowed, indexed. The model declaration is authoritative for validation and persistence behavior.
 - `reclaim_attempted_at`: `DateTimeField` with DB nullable, blank allowed. The model declaration is authoritative for validation and persistence behavior.
 - `reclaim_error`: `TextField` with DB non-null, blank allowed. The model declaration is authoritative for validation and persistence behavior.
+- Snapshot fields are updated by the periodic volume usage task; service and volume list APIs read these records without synchronous Docker calls. A stale or unknown measurement remains unavailable rather than being reported as zero.
 
 ## ServiceShare
 

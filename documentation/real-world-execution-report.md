@@ -162,3 +162,85 @@ Remaining work:
 - PASS: focused ownership/quota/deletion tests, 71 isolated PostgreSQL/Redis model tests, and the isolated Linux ext4 hard-quota experiment.
 - PASS: `python -m compileall -q` on all modified Python modules and `git diff --check`.
 - PASS WITH ENVIRONMENT WARNINGS: `PYTHONPATH=src python manage.py makemigrations --check --dry-run` printed `No changes detected` and exited 0. It also reported the repository's existing Treebeard manager warnings and could not reach default Compose hosts `db` and `deployment-log-db` outside Compose; migration execution itself was exercised by the isolated PostgreSQL test run.
+
+## 2026-12-17 host-space, usage snapshot, and deletion follow-up
+
+### Host-space preflight — PASS (Docker Desktop local daemon and containerized client)
+
+`Volume.check_host_space()` no longer calls `shutil.disk_usage()` on the Django client. It reads the connected daemon's `DockerRootDir` (or the operator-only daemon path `DOCKER_HOST_STORAGE_PATH`) and starts a bounded helper container on that same daemon. The helper mounts that daemon path read-only, has no network, drops all capabilities, is read-only, and has memory/CPU/PID limits. A missing image, inaccessible mount, bad result, or daemon error returns `(False, -1)`, and managed volume creation refuses to proceed. The helper image is pinned by digest and must already be present on the daemon; it is not pulled during preflight.
+
+Verified on the actual Windows Docker Desktop Linux daemon, whose active context is `desktop-linux` and whose `DockerRootDir` is `/var/lib/docker`:
+
+```text
+DAEMON_PREFLIGHT {"ok": true, "free_mb": 968213, "docker_root": "/var/lib/docker"}
+VOLUME_CREATED {"driver":"local","id":"pd-final-2c624b41d938","labels":{"managed-by":"django-paas-deployer", ..., "passdeployer.test_run":"2c624b41d9384841a0b1ff3c514f33de", ...}}
+VOLUME_REMOVED {"name":"pd-final-2c624b41d938","present":false,"test_run":"2c624b41d9384841a0b1ff3c514f33de"}
+```
+
+The production `Volume.create()` path, without a preflight stub, also passed in the Docker/PostgreSQL integration test below. The same check passed from a disposable, read-only backend container with the Docker socket mounted read-only: `CONTAINERIZED_PREFLIGHT {"run_id":"storage-container-probe-4a5bc82c63804e948d47c3055646f315","result":[true,968212]}`. That client container exited with `--rm`; no test-run container remained. `python -m pytest src/deployments/tests/test_volume_manager.py -q` includes unit cases for Windows-style, local Linux, and remote TCP daemon roots and fail-closed inaccessible-path behavior.
+
+BLOCKED: there is no remote Docker daemon configured here, so remote daemon behavior is covered by the fake-client path and the daemon-root mount contract, not by an actual remote host. The two available Docker contexts are local named-pipe contexts. A remote daemon must have the configured helper image and expose its Docker root as a mountable path to containers created by that daemon.
+
+### Batch usage snapshots and real volume lifecycle — PASS
+
+Added periodic volume usage snapshots every 15 minutes. One refresh fetches Docker's volume inventory once, performs one daemon-wide `df()`, and inspects container attachments in one filtered list operation. Measurements are matched to exact Docker volume names and registry volume/user labels. Missing, stale, ownership-mismatch, unknown, and error states remain explicit; service/application list serialization reads database snapshots and does not issue Docker calls. Aggregates become unavailable if any included volume lacks a current measurement. A regression test verifies eight registered volumes trigger exactly one `df()` call.
+
+An isolated run used PostgreSQL, Redis, and Docker resources carrying `passdeployer.test_run=storage-e2e-final-e6a66aa28f0b4ea48a90156912ad6201` (PostgreSQL `127.0.0.1:59964`, Redis `127.0.0.1:59966`). The exact test command was:
+
+```powershell
+$env:DB_NAME='deployment_logs'; $env:DB_USER='postgres'; $env:DB_PASSWORD='disposable-test-only'; $env:DB_HOST='127.0.0.1'; $env:DB_PORT='59964'
+$env:DEPLOYMENT_LOG_DB_NAME='deployment_logs'; $env:DEPLOYMENT_LOG_DB_USER='postgres'; $env:DEPLOYMENT_LOG_DB_PASSWORD='disposable-test-only'; $env:DEPLOYMENT_LOG_DB_HOST='127.0.0.1'; $env:DEPLOYMENT_LOG_DB_PORT='59964'
+$env:REDIS_URL='redis://127.0.0.1:59966/0'; $env:CELERY_BROKER_URL=$env:REDIS_URL; $env:SECRET_KEY='disposable-test-only'
+python -m pytest -m deployment_integration src/services/tests/integration/test_volume_storage_docker.py -q
+```
+
+```text
+.                                                                        [100%]
+1 passed in 92.67s (0:01:32)
+CLEANED_CONTAINER=storage-e2e-final-e6a66aa28f0b4ea48a90156912ad6201-postgres OWNER=storage-e2e-final-e6a66aa28f0b4ea48a90156912ad6201
+CLEANED_CONTAINER=storage-e2e-final-e6a66aa28f0b4ea48a90156912ad6201-redis OWNER=storage-e2e-final-e6a66aa28f0b4ea48a90156912ad6201
+CLEANED_VOLUME=storage-e2e-final-e6a66aa28f0b4ea48a90156912ad6201-pgdata OWNER=storage-e2e-final-e6a66aa28f0b4ea48a90156912ad6201
+PYTEST_EXIT_CODE=0
+```
+
+The test created three real, registry-labeled Docker volumes through `Volume.create()`, wrote 1 MiB into one volume from a real container, refreshed all three snapshots with exactly one real `df()` call, verified the service aggregate and running attachment, then verified deletion refusal while the writer was running and stopped. It removed the writer and all three exact volumes. Its `finally` cleanup verifies the writer label before forced container cleanup and fails loudly if any exact owned volume cannot be removed. The disposable PostgreSQL/Redis containers and data volume were removed only after each ownership label matched the run ID. The test source is `src/services/tests/integration/test_volume_storage_docker.py`; complete output is preserved in `work/storage-e2e-final-e6a66aa28f0b4ea48a90156912ad6201-pytest.log`.
+
+The prior manual Docker/PostgreSQL snapshot probe independently measured 1,048,576 bytes on the written volume, 0 bytes on the other two, attached the writer in the snapshot, returned a 1 MiB service aggregate, and refused removal after the container stopped but remained attached. Its complete output is `work/storage-db-ac5d468bb704444382eb688889ee2243-integration-3.log`.
+
+### Ownership-safe deletion and remaining storage items
+
+The final Docker volume delete path now receives exact registry volume and user IDs and validates Docker ownership labels and provenance immediately before deletion. It lists running and stopped attachments, refuses on inspection errors or any attachment, and calls Docker removal without force. Service cleanup removes only containers carrying matching managed/service labels; a failed stop aborts cleanup. Released-volume reclamation passes the same identifiers and requires provenance. A Docker `409`/in-use race is covered by a regression test: deletion remains non-forced and the race is surfaced as a blocker. Read-only orphan reconciliation remains read-only.
+
+PASS: focused storage/deletion tests:
+
+```text
+python -m pytest src/deployments/tests/test_volume_manager.py src/services/tests/test_volume_storage_quota.py src/services/tests/test_service_deletion_cleanup_contract.py src/app_catalog/tests/test_models_serializer_contracts.py -k 'not ApplicationInstanceModelAndSerializerTests' -q
+77 passed, 3 deselected in 21.42s
+```
+
+One first run had 1 failure because the API transformed an explicit `error` snapshot into `stale`; this was fixed so explicit error remains visible while stale/error both remain unavailable for use/deletion. The rerun above passed. The serializer aggregate regression was separately run and passed (`1 passed in 0.06s`).
+
+NOT IMPLEMENTED/VERIFIED: backup/restore workflow, automatic physical quota enforcement, BuildKit cache accounting/eviction, and destructive orphan cleanup remain outside this change. Local Docker volume `size_mb` remains monitoring/logical quota only. No backup restore or physical quota claim is made.
+
+### Documentation/CI checks and broader suite result
+
+The `requested_enforcement_mode` field and all snapshot fields are recorded in both the detailed services field reference and canonical source contract inventory. These checks now pass:
+
+```text
+python scripts/validate_documentation.py
+ documentation validation: OK
+python scripts/validate_documentation_contracts.py
+ documentation contract validation: OK apis=377 routers=10 actions=9 models=92 fields=932
+python manage.py makemigrations --check --dry-run
+ No changes detected (exit 0; existing Treebeard and out-of-Compose DB-host warnings)
+docker compose -f compose.yaml config --quiet
+ docker config valid (warnings for unset optional interpolation variables)
+docker compose -f compose.yaml -f compose.matrix-postgres.yaml config --quiet
+ docker config valid (warnings for unset optional interpolation variables)
+python -m compileall -q src
+ PASS
+```
+
+The full local subtree suite remains **FAIL**, not passed: `python -m pytest src/deployments/tests src/services/tests src/app_catalog/tests -q` reported `83 failed, 1150 passed, 3 skipped, 7 deselected, 2 warnings, 18 subtests passed in 161.61s`. Full pytest output (381,342 bytes), including all failure tracebacks, is retained at `work/storage-broad-test-run.log`. The main failure clusters are (1) tests constructing `Service` without its required private network and Ready App WordPress installs without the required administrator email, (2) legacy source-text contract assertions that no longer match current implementations, and (3) unrelated existing Ready App/catalog/API behavior assertions. These failures are not represented as storage test passes. The new focused storage suite and actual Docker/PostgreSQL integration pass separately.
+
+The GitHub Actions architecture-validation workflow itself was not triggered from this local run. Its documentation source coverage and canonical source contract steps were executed locally and pass, including the previously reported undocumented-field failure. CI image-pull/runner infrastructure has not been changed or claimed verified here.
