@@ -2,6 +2,52 @@
 
 ## 2026-12-17 shared-network safety follow-up
 
+The complete regression suite was rerun after adding explicit network ID and driver assertions:
+
+```text
+> python -m pytest -q src/deployments/tests/test_swarm_runtime.py --tb=short
+..................................................                       [100%]
+50 passed in 0.27s
+```
+
+The following read-and-validate check exercised the actual Docker Desktop daemon. It did not create or remove resources:
+
+```powershell
+$env:DJANGO_SETTINGS_MODULE='config.settings'
+$env:PYTHONPATH='src'
+@'
+import django
+django.setup()
+import docker
+from deployments.core.swarm import SwarmRuntime
+from deployments.common.exceptions import DeploymentError
+client = docker.from_env()
+def inspect():
+    network = client.networks.get('proxy_net')
+    return network.id, network.attrs['Driver'], network.attrs.get('Labels'), len(network.attrs.get('Containers') or {})
+before = inspect()
+print('BEFORE:', before, flush=True)
+try:
+    SwarmRuntime(client).ensure_network('proxy_net')
+except DeploymentError as exc:
+    print('RESULT:', exc.code, flush=True)
+    assert exc.code == 'SWARM_NETWORK_DRIVER_MISMATCH'
+else:
+    raise AssertionError('Expected driver mismatch')
+after = inspect()
+print('AFTER:', after, flush=True)
+assert before == after
+print('PASS: existing network inspection unchanged')
+'@ | python -
+```
+
+```text
+BEFORE: ('e9038145403ed3eb4939143d2deb76863a7c53b810bd6ee8fec3fa604adc8816', 'bridge', {'managed-by': 'django-paas-deployer'}, 0)
+RESULT: SWARM_NETWORK_DRIVER_MISMATCH
+AFTER: ('e9038145403ed3eb4939143d2deb76863a7c53b810bd6ee8fec3fa604adc8816', 'bridge', {'managed-by': 'django-paas-deployer'}, 0)
+PASS: existing network inspection unchanged
+```
+
 - PASS: `python -m pytest -q src/deployments/tests/test_swarm_runtime.py --tb=short` produced `50 passed in 0.59s`. The new regression verifies that an empty bridge network named `proxy_net` is not removed or recreated, even if it carries the generic `managed-by` label.
 - PASS: on the Windows Docker Desktop daemon, `docker network inspect proxy_net --format '{{.Id}} {{.Driver}} {{json .Labels}} {{len .Containers}}'` identified the pre-existing network as bridge `e9038145403ed3eb4939143d2deb76863a7c53b810bd6ee8fec3fa604adc8816`, with the generic managed-by label and no attached containers. Invoking `SwarmRuntime(docker.from_env()).ensure_network('proxy_net')` with Django configured returned `SWARM_NETWORK_DRIVER_MISMATCH`, and a subsequent Docker SDK lookup confirmed the same ID and bridge driver. No Docker resource was created or removed in this check.
 - FAIL/BLOCKED: a real Ready App deployment harness is not yet ownership-safe. Runtime creation uses the shared `proxy_net`, and Docker networks, volumes, images and database services do not consistently carry a unique test-run identifier. The `deployments` Celery queue is also hard-coded in the Ready App chain. The existing network check closes one destructive path, but does not make a deployment safe to run on the shared daemon.

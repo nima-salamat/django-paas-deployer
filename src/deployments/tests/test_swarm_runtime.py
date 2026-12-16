@@ -721,17 +721,22 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
             "Swarm": {"LocalNodeState": "active", "ControlAvailable": True, "NodeID": "node-1"}
         }
         network = MagicMock()
+        network.id = "existing-proxy-network-id"
         network.attrs = {
             "Driver": "bridge",
             "Labels": {"managed-by": "django-paas-deployer"},
             "Containers": {},
         }
         client.networks.get.return_value = network
+        original_id = network.id
+        original_driver = network.attrs["Driver"]
 
         with self.assertRaises(DeploymentError) as ctx:
             SwarmRuntime(client).ensure_network("proxy_net")
 
         self.assertEqual(ctx.exception.code, "SWARM_NETWORK_DRIVER_MISMATCH")
+        self.assertEqual(network.id, original_id)
+        self.assertEqual(network.attrs["Driver"], original_driver)
         network.remove.assert_not_called()
         client.networks.create.assert_not_called()
 
