@@ -33,6 +33,11 @@ class Volume(Client):
         driver_opts: dict = None,
         require_managed: bool = False,
         service_id: str | None = None,
+        volume_id: str | None = None,
+        user_id: str | None = None,
+        application_id: str | None = None,
+        deployment_id: str | None = None,
+        test_run_id: str | None = None,
     ):
         super().__init__()
         self.name = name
@@ -41,6 +46,64 @@ class Volume(Client):
         self.driver_opts = dict(driver_opts or {})
         self.require_managed = bool(require_managed)
         self.service_id = str(service_id or "").strip()
+        self.volume_id = str(volume_id or "").strip()
+        self.user_id = str(user_id or "").strip()
+        self.application_id = str(application_id or "").strip()
+        self.deployment_id = str(deployment_id or "").strip()
+        self.test_run_id = str(test_run_id or "").strip()
+
+    def _validate_existing_identity(self, volume):
+        has_identity = bool(self.volume_id or self.user_id)
+        if not self.require_managed and not has_identity and not self.test_run_id:
+            return
+        if self.require_managed and not (self.volume_id and self.user_id):
+            raise VolumeError(
+                f"Refusing to manage Docker volume '{self.name}' without registry volume and user IDs.",
+                details={"volume": self.name},
+            )
+        if has_identity and not (self.volume_id and self.user_id):
+            raise VolumeError(
+                f"Refusing to manage Docker volume '{self.name}' with incomplete registry identity.",
+                details={"volume": self.name},
+            )
+        labels = dict((getattr(volume, "attrs", {}) or {}).get("Labels") or {})
+        if labels.get("managed-by") != "django-paas-deployer":
+            raise VolumeError(
+                f"Docker volume '{self.name}' exists but is not owned by PassDeployer.",
+                details={"volume": self.name, "labels": labels},
+            )
+
+        expected_identity = {
+            **({"passdeployer.volume": self.volume_id} if self.volume_id else {}),
+            **({"passdeployer.user": self.user_id} if self.user_id else {}),
+        }
+        mismatched = {
+            key: {"expected": value, "actual": labels.get(key)}
+            for key, value in expected_identity.items()
+            if labels.get(key) != value
+        }
+        missing_provenance = [
+            key
+            for key, value in (
+                ("passdeployer.service", self.service_id),
+                ("passdeployer.application", self.application_id),
+            )
+            if value and not labels.get(key)
+        ]
+        if self.test_run_id and labels.get("passdeployer.test_run") != self.test_run_id:
+            mismatched["passdeployer.test_run"] = {
+                "expected": self.test_run_id,
+                "actual": labels.get("passdeployer.test_run"),
+            }
+        if mismatched or missing_provenance:
+            raise VolumeError(
+                f"Docker volume '{self.name}' is not proven to belong to this registry owner.",
+                details={
+                    "volume": self.name,
+                    "mismatched_labels": mismatched,
+                    "missing_provenance_labels": missing_provenance,
+                },
+            )
 
     def _options(self) -> dict:
         """
@@ -102,6 +165,16 @@ class Volume(Client):
             return False, -1
 
     def create(self):
+        if self.require_managed and not (self.volume_id and self.user_id):
+            raise VolumeError(
+                f"Refusing to create managed Docker volume '{self.name}' without registry volume and user IDs.",
+                details={"volume": self.name},
+            )
+        if bool(self.volume_id) != bool(self.user_id):
+            raise VolumeError(
+                f"Refusing to create Docker volume '{self.name}' with incomplete registry identity.",
+                details={"volume": self.name},
+            )
         opts = self._options()
         # Pre-flight space check (non-fatal when size_mb is unknown)
         ok, free_mb = self.check_host_space(self.size_mb)
@@ -130,15 +203,21 @@ class Volume(Client):
                 },
             )
         try:
+            labels = {
+                "managed-by": "django-paas-deployer",
+                "volume.name": self.name,
+                **({"passdeployer.service": self.service_id} if self.service_id else {}),
+                **({"passdeployer.volume": self.volume_id} if self.volume_id else {}),
+                **({"passdeployer.user": self.user_id} if self.user_id else {}),
+                **({"passdeployer.application": self.application_id} if self.application_id else {}),
+                **({"passdeployer.created_deployment": self.deployment_id} if self.deployment_id else {}),
+                **({"passdeployer.test_run": self.test_run_id} if self.test_run_id else {}),
+            }
             volume = self.client.volumes.create(
                 name=self.name,
                 driver=self.driver,
                 driver_opts=opts or None,
-                labels={
-                    "managed-by": "django-paas-deployer",
-                    "volume.name": self.name,
-                    **({"passdeployer.service": self.service_id} if self.service_id else {}),
-                },
+                labels=labels,
             )
             logger.info(
                 "Volume '%s' created with driver '%s' opts=%s (host free ~%s MB)",
@@ -151,12 +230,7 @@ class Volume(Client):
         except docker.errors.APIError as exc:
             if getattr(exc, "status_code", None) == 409 or "already exists" in str(exc).lower():
                 volume = self.client.volumes.get(self.name)
-                labels = dict(getattr(volume, "attrs", {}).get("Labels") or {})
-                if labels.get("managed-by") != "django-paas-deployer":
-                    raise VolumeError(
-                        f"Docker volume '{self.name}' exists but is not owned by PassDeployer.",
-                        details={"volume": self.name, "labels": labels},
-                    )
+                self._validate_existing_identity(volume)
                 return volume
             logger.error(
                 "Docker API error creating volume '%s' (driver=%s, opts=%s): %s",
@@ -194,13 +268,7 @@ class Volume(Client):
     def ensure(self):
         try:
             volume = self.client.volumes.get(self.name)
-            if self.require_managed:
-                labels = dict(getattr(volume, "attrs", {}).get("Labels") or {})
-                if labels.get("managed-by") != "django-paas-deployer":
-                    raise VolumeError(
-                        f"Docker volume '{self.name}' exists but is not owned by PassDeployer.",
-                        details={"volume": self.name, "labels": labels},
-                    )
+            self._validate_existing_identity(volume)
             return volume
         except docker.errors.NotFound:
             return self.create()
@@ -219,6 +287,30 @@ class Volume(Client):
         except docker.errors.NotFound:
             logger.info("Volume '%s' not found; nothing to remove.", self.name)
             return True
+
+        if self.require_managed or self.volume_id or self.user_id or self.test_run_id:
+            if (self.require_managed or self.volume_id or self.user_id) and not (self.volume_id and self.user_id):
+                raise VolumeError(
+                    f"Refusing to remove Docker volume '{self.name}' without registry volume and user IDs.",
+                    details={"volume": self.name},
+                )
+            labels = dict((getattr(volume, "attrs", {}) or {}).get("Labels") or {})
+            expected = {
+                "managed-by": "django-paas-deployer",
+                **({"passdeployer.volume": self.volume_id} if self.volume_id else {}),
+                **({"passdeployer.user": self.user_id} if self.user_id else {}),
+                **({"passdeployer.service": True} if self.service_id else {}),
+                **({"passdeployer.application": True} if self.application_id else {}),
+                **({"passdeployer.test_run": self.test_run_id} if self.test_run_id else {}),
+            }
+            if any(
+                (labels.get(key) != value if value is not True else not labels.get(key))
+                for key, value in expected.items()
+            ):
+                raise VolumeError(
+                    f"Refusing to remove Docker volume '{self.name}' because its ownership labels do not match.",
+                    details={"volume": self.name, "expected_labels": expected, "actual_labels": labels},
+                )
 
         try:
             volume.remove()

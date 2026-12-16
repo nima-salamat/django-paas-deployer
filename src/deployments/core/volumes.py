@@ -39,7 +39,15 @@ class VolumeMountManager:
     def __init__(self, logger=None):
         self.logger = logger
 
-    def prepare(self, volumes: list[VolumeSpec], *, service_id: str | None = None) -> dict:
+    def prepare(
+        self,
+        volumes: list[VolumeSpec],
+        *,
+        service_id: str | None = None,
+        application_id: str | None = None,
+        deployment_id: str | None = None,
+        test_run_id: str | None = None,
+    ) -> dict:
         """Ensure named volumes exist and return Docker bind mappings.
 
         A tenant deployment must refer to a registry-owned Volume row when a
@@ -68,6 +76,7 @@ class VolumeMountManager:
             if mount_type == "volume":
                 validate_docker_name(volume.source, field="volume_name")
                 effective_size = volume.size_mb
+                registry_volume = None
                 if service_id:
                     from services.models import Volume as RegistryVolume
                     registry_volume = None
@@ -84,6 +93,27 @@ class VolumeMountManager:
                             details={"volume": volume.source, "service_id": str(service_id), "capacity_mode": "LOGICAL_ONLY"},
                         )
                     effective_size = int(registry_volume.size_mb)
+                    from deployments.core.volume_storage import validate_enforcement_request
+                    try:
+                        validate_enforcement_request(
+                            volume.driver or "local",
+                            getattr(registry_volume, "requested_enforcement_mode", "MONITORED_ONLY"),
+                        )
+                    except ValueError as exc:
+                        raise VolumeError(
+                            str(exc),
+                            details={
+                                "volume": volume.source,
+                                "service_id": str(service_id),
+                                "requested_enforcement_mode": getattr(registry_volume, "requested_enforcement_mode", "MONITORED_ONLY"),
+                            },
+                        ) from exc
+                    if registry_volume is not None:
+                        source_config = dict(
+                            getattr(getattr(registry_volume, "service", None), "source_config", {}) or {}
+                        )
+                        application_id = application_id or source_config.get("application_instance")
+                    deployment_id = deployment_id or getattr(self.logger, "deployment_id", None)
                     if not volume.create and not self._docker_volume_exists(volume.source):
                         raise VolumeError(
                             f"Docker volume '{volume.source}' is not present on the connected node; "
@@ -126,6 +156,11 @@ class VolumeMountManager:
                         driver_opts=dict(volume.driver_opts or {}),
                         require_managed=bool(service_id),
                         service_id=str(service_id) if service_id else None,
+                        volume_id=str(registry_volume.pk) if registry_volume else None,
+                        user_id=str(registry_volume.user_id) if registry_volume else None,
+                        application_id=application_id,
+                        deployment_id=deployment_id,
+                        test_run_id=test_run_id,
                     ).ensure()
                 binds[volume.source] = {"bind": target, "mode": mode}
 

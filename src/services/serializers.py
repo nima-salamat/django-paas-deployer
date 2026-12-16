@@ -243,6 +243,7 @@ class VolumeSerializer(serializers.ModelSerializer):
     is_unused = serializers.SerializerMethodField(read_only=True)
     attached_services = serializers.SerializerMethodField(read_only=True)
     attached_services_count = serializers.SerializerMethodField(read_only=True)
+    storage = serializers.SerializerMethodField(read_only=True)
 
     class Meta:
         model = Volume
@@ -257,6 +258,7 @@ class VolumeSerializer(serializers.ModelSerializer):
             "is_unused",
             "attached_services",
             "attached_services_count",
+            "storage",
             "service_attachments",
             "released_at",
             "reclaim_attempted_at",
@@ -299,10 +301,22 @@ class VolumeSerializer(serializers.ModelSerializer):
     def get_attached_services_count(self, obj):
         return 1 if obj.service_id else 0
 
+    def get_storage(self, obj):
+        from deployments.core.volume_storage import inspect_registry_volume
+        return inspect_registry_volume(obj)
+
     def validate_size_mb(self, value):
         if value is None or int(value) <= 0:
             raise serializers.ValidationError("Volume size must be greater than zero.")
         return int(value)
+
+    def validate_requested_enforcement_mode(self, value):
+        from deployments.core.volume_storage import validate_enforcement_request
+        try:
+            validate_enforcement_request("local", value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
+        return value
 
     def validate(self, attrs):
         attrs = super().validate(attrs)

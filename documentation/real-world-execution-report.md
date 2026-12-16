@@ -84,3 +84,81 @@ The image tests used `docker run --rm` with the repository mounted at `/app:ro`,
 The bounded broader run used `pytest -q -p no:cacheprovider -m 'not deployment_integration' --ignore=scripts --maxfail=10 --tb=line` inside the same isolated image arrangement. Archive converter tests on Windows used `pytest -q src/deployments/tests/test_converter.py --tb=short` and passed 6 tests; this does not prove runtime isolation.
 
 Next: give the Ready App integration runner a disposable database and run-specific worker/queue, ensure committed transaction visibility, and implement ownership-verified runtime cleanup before running actual deployments. Reproduce and classify the remaining CI failure clusters without weakening assertions.
+
+## 2026-12-17 volume storage safety implementation
+
+The volume subsystem now reports declared allocation separately from measured bytes and physical enforcement. Docker's local volume driver is `MONITORED_ONLY`: it does not enforce `Volume.size_mb` and does not support verified resize. Requests for `HARD_ENFORCED` are rejected for this backend. Migration `services.0033_volume_requested_enforcement_mode` adds the requested mode with a backward-compatible `MONITORED_ONLY` default. API usage reports show measured bytes when Docker provides them and preserve unknown measurements as unknown.
+
+New registry-owned Docker volumes receive stable volume and user labels plus service, application and deployment provenance. A test run ID can also be included. Existing-volume lookup and Docker name-conflict handling require exact volume/user IDs and required provenance before accepting a volume. Deletion and released-volume reclamation require matching registry volume and user IDs; a generic `managed-by` label or matching name alone is insufficient. Re-attached volumes may retain their immutable original service label while the registry row remains the current logical owner. When old labels cannot prove ownership, cleanup leaves the data and registry row for operator repair.
+
+Focused tests after the ownership fix:
+
+```text
+> python -m pytest -q src/deployments/tests/test_volume_manager.py src/services/tests/test_volume_storage_quota.py src/services/tests/test_service_deletion_cleanup_contract.py --tb=short
+................................................................         [100%]
+66 passed in 12.28s
+```
+
+The database-backed run below used a dedicated PostgreSQL container and data volume plus Redis. Every resource carried `passdeployer.test_run=vol-dbtests-99b5fdb9a4e3`; readiness was checked before tests. A `finally` cleanup removed only resources with that exact label:
+
+```text
+RUN_ID=vol-dbtests-99b5fdb9a4e3 POSTGRES=127.0.0.1:52968 REDIS=127.0.0.1:52969
+POSTGRES_READY=PASS REDIS_READY=PASS
+COMMAND=python -m pytest -q src/services/tests/test_model_serializer_cache_contracts.py src/services/tests/test_volume_storage_quota.py src/services/tests/test_service_deletion_cleanup_contract.py src/deployments/tests/test_volume_manager.py --tb=short
+.......................................................................  [100%]
+71 passed in 163.21s (0:02:43)
+PYTEST_EXIT_CODE=0
+CLEANED_CONTAINER=vol-dbtests-99b5fdb9a4e3-postgres
+CLEANED_CONTAINER=vol-dbtests-99b5fdb9a4e3-redis
+CLEANED_VOLUME=vol-dbtests-99b5fdb9a4e3-pgdata
+```
+
+WSL Ubuntu-24.04 was used for an isolated Linux project-quota feasibility test. It formatted a new 160 MiB ext4 loop image, mounted it with `prjquota`, assigned project ID 1235, and applied a 4 MiB hard limit. The writer was root with `CAP_SYS_RESOURCE` removed to model restricted container root. The exact mount, image, loop device and unique workspace directory were cleaned afterward:
+
+```text
+LOOP=/dev/loop0 IMAGE=/mnt/e/Home/Projects/Deployer/django-paas-deployer/work/volume-quota-be5d49dd9992/quota.img
+WRITE_EXIT=1 CAP_SYS_RESOURCE=DISABLED
+dd: error writing '.../tenant/payload': Disk quota exceeded
+Project         used    soft    hard  grace    used  soft  hard  grace
+#1235     --    4096       0    4096              2     0     0
+BYTES_WRITTEN=4190208 HARD_LIMIT_BYTES=4194304
+HARD_PROJECT_QUOTA_WITH_CONTAINER_STYLE_ROOT=PASS
+CLEANED_EXACT_TEST_PATH=/mnt/e/Home/Projects/Deployer/django-paas-deployer/work/volume-quota-be5d49dd9992
+```
+
+This proves ext4 project quotas can stop writes for a project-labeled directory when the writer lacks `CAP_SYS_RESOURCE`. It does not connect that filesystem to Docker volume provisioning. Docker Desktop's daemon runs in its own Linux VM; WSL integration is disabled, so the daemon cannot use this WSL mount. Hard enforcement therefore remains unsupported for this installation's Docker local driver.
+
+The initial quota write ran as fully privileged WSL root and exceeded the limit. That test was invalid for the container threat model because `CAP_SYS_RESOURCE` can override quota limits. The corrected `setpriv --bounding-set=-sys_resource` run failed at the quota as expected. A disposable container from the actual backend image confirmed its default root lacks that capability:
+
+```text
+IMAGE_ID=sha256:076ca025bdf7c11b919315801090e119bac906a5019a298cfe835eca6823a240
+RUN_ID=volume-capcheck-dcbb9fb7e80e
+EXIT_CODE=0
+RUNTIME_CAPABILITY_OUTPUT=UID= 0 CAP_EFF= 00000000a80425fb CAP_SYS_RESOURCE= False
+RUNTIME_LABEL=volume-capcheck-dcbb9fb7e80e
+CLEANED_CONTAINER=volume-capcheck-dcbb9fb7e80e
+```
+
+The real Docker manager path was rerun after enforcing strict identity checks. Its host-space preflight was stubbed because the Windows process cannot see the daemon's Linux root; volume create, inspect, idempotent ensure and removal were real Docker SDK operations:
+
+```text
+RUN_ID=volume-manager-6e2d8688c71b
+BEFORE_REMOVE_ID=pd-volume-manager-6e2d8688c71b
+BEFORE_REMOVE_DRIVER=local
+BEFORE_REMOVE_LABELS={'managed-by': 'django-paas-deployer', 'passdeployer.application': 'app-volume-manager-6e2d8688c71b', 'passdeployer.created_deployment': 'dep-volume-manager-6e2d8688c71b', 'passdeployer.service': 'svc-volume-manager-6e2d8688c71b', 'passdeployer.test_run': 'volume-manager-6e2d8688c71b', 'passdeployer.user': 'usr-volume-manager-6e2d8688c71b', 'passdeployer.volume': 'vol-volume-manager-6e2d8688c71b', 'volume.name': 'pd-volume-manager-6e2d8688c71b'}
+IDEMPOTENT_ENSURE=PASS
+AFTER_REMOVE=ABSENT
+```
+
+Docker Desktop direct-volume test `volverify-979660cd02d4` created a labeled local volume with a declared 2 MiB size, wrote 8 MiB, and recreated the container. Docker accepted the write, retained the data, and reported 8.389 MB used. Cleanup removed only the volume and container carrying `passdeployer.test_run=volverify-979660cd02d4`. This confirms that local volume size metadata is not a physical quota and that data survives container recreation.
+
+Docker Desktop reports `/var/lib/docker` as its engine root, but Windows Python cannot inspect that Linux VM path. `Volume.check_host_space(required_mb=2)` returned `(False, -1)` with `[WinError 3] The system cannot find the path specified`. A separate manager test stubbed the preflight to 4096 MiB and verified actual Docker create/inspect/remove and labels; this does not prove the real Windows preflight passes. A daemon-side free-space probe or an operator-configured reachable storage path remains necessary.
+
+Remaining work:
+
+- BLOCKED: connect Linux project quotas to Docker-host volume provisioning and verify enforcement through an actual application container. The WSL filesystem is not visible to Docker Desktop with its current integration setting.
+- NOT IMPLEMENTED: physical online resize, periodic usage snapshots, storage eviction, BuildKit cache accounting/eviction, and destructive orphan reconciliation. Usage measurement is on demand; reconciliation remains read-only.
+- NOT VERIFIED: application-level deletion under concurrent container attachment, backup/restore, and production storage drivers.
+- PASS: focused ownership/quota/deletion tests, 71 isolated PostgreSQL/Redis model tests, and the isolated Linux ext4 hard-quota experiment.
+- PASS: `python -m compileall -q` on all modified Python modules and `git diff --check`.
+- PASS WITH ENVIRONMENT WARNINGS: `PYTHONPATH=src python manage.py makemigrations --check --dry-run` printed `No changes detected` and exited 0. It also reported the repository's existing Treebeard manager warnings and could not reach default Compose hosts `db` and `deployment-log-db` outside Compose; migration execution itself was exercised by the isolated PostgreSQL test run.

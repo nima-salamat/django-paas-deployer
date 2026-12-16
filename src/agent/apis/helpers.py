@@ -62,15 +62,18 @@ def _network_payload(n):
 
 
 def _volume_payload(v):
+    from deployments.core.volume_storage import inspect_registry_volume
     return {
         "id": str(v.pk),
         "name": v.name,
         "service_id": str(v.service_id) if v.service_id else None,
         "user_id": str(v.user_id),
         "size_mb": v.size_mb,
+        "requested_enforcement_mode": getattr(v, "requested_enforcement_mode", "MONITORED_ONLY"),
         "default_bind": v.default_bind,
         "default_mode": v.default_mode,
         "released_at": getattr(v, "released_at", None),
         "reclaim_attempted_at": getattr(v, "reclaim_attempted_at", None),
         "reclaim_error": getattr(v, "reclaim_error", ""),
+        "storage": inspect_registry_volume(v),
     }

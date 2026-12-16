@@ -1098,11 +1098,11 @@ def reclaim_released_volumes(self, batch_size=100) -> dict[str, int]:
                     raw_volume = None
 
                 if raw_volume is not None:
-                    labels = dict((getattr(raw_volume, "attrs", {}) or {}).get("Labels") or {})
-                    if labels.get("managed-by") != "django-paas-deployer":
+                    from deployments.core.volume_storage import docker_volume_matches_registry
+                    if not docker_volume_matches_registry(raw_volume, row):
                         raise RuntimeError(
                             f"Refusing to reclaim Docker volume {row.name!r}: "
-                            "ownership label is missing or unexpected."
+                            "managed, volume, and user ownership labels must match the registry."
                         )
                     docker_volume.remove()
                     try:

@@ -635,7 +635,7 @@ class VolumeViewSet(ModelViewSet):
             if not ok:
                 return Response({"error": reason}, status=status.HTTP_409_CONFLICT)
 
-        field_keys = ("name", "size_mb", "default_bind", "default_mode")
+        field_keys = ("name", "size_mb", "default_bind", "default_mode", "requested_enforcement_mode")
         wants_field_edit = any(k in data for k in field_keys)
 
         if wants_field_edit and docker_exists:
@@ -669,6 +669,8 @@ class VolumeViewSet(ModelViewSet):
                 volume.default_bind = str(data["default_bind"] or "").strip()
             if "default_mode" in data and data["default_mode"]:
                 volume.default_mode = str(data["default_mode"]).strip()
+            if "requested_enforcement_mode" in data:
+                volume.requested_enforcement_mode = str(data["requested_enforcement_mode"]).strip().upper()
 
             # Quota re-check against ALL owned volumes when size changes
             if volume.service_id and "size_mb" in data:

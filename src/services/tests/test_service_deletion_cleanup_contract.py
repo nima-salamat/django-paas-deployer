@@ -227,15 +227,21 @@ def test_legacy_catalog_volume_wins_over_stale_unowned_canonical_shadow():
 
     registry_volume = SimpleNamespace(
         pk="vol-row-1",
+        user_id="user-1",
         name=legacy_name,
         service_id=service_id,
         get_docker_volume_name=lambda: canonical_name,
         delete=MagicMock(),
     )
-    service = SimpleNamespace(pk=service_id, name="blog-wordpress-docker")
+    service = SimpleNamespace(pk=service_id, user_id="user-1", name="blog-wordpress-docker")
 
     canonical_raw = SimpleNamespace(attrs={"Labels": {}})
-    legacy_raw = SimpleNamespace(attrs={"Labels": {}})
+    legacy_raw = SimpleNamespace(attrs={"Labels": {
+        "managed-by": "django-paas-deployer",
+        "passdeployer.volume": "vol-row-1",
+        "passdeployer.user": "user-1",
+        "passdeployer.service": service_id,
+    }})
     probes = {}
 
     def docker_volume(name):
@@ -264,7 +270,7 @@ def test_legacy_catalog_volume_wins_over_stale_unowned_canonical_shadow():
     registry_volume.delete.assert_called_once_with()
 
 
-def test_legacy_catalog_volume_falls_back_to_unlabeled_canonical_identity_when_legacy_is_absent():
+def test_legacy_catalog_volume_preserves_unlabeled_canonical_volume_when_legacy_is_absent():
     from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
@@ -276,14 +282,15 @@ def test_legacy_catalog_volume_falls_back_to_unlabeled_canonical_identity_when_l
 
     registry_volume = SimpleNamespace(
         pk="vol-row-1",
+        user_id="user-1",
         name=legacy_name,
         service_id=service_id,
         get_docker_volume_name=lambda: canonical_name,
         delete=MagicMock(),
     )
-    service = SimpleNamespace(pk=service_id, name="blog-wordpress-docker")
+    service = SimpleNamespace(pk=service_id, user_id="user-1", name="blog-wordpress-docker")
 
-    canonical_raw = SimpleNamespace(attrs={"Labels": {}})
+    canonical_raw = SimpleNamespace(attrs={"Labels": {"managed-by": "django-paas-deployer"}})
 
     def docker_volume(name):
         assert name in {legacy_name, canonical_name}
@@ -306,12 +313,11 @@ def test_legacy_catalog_volume_falls_back_to_unlabeled_canonical_identity_when_l
         patch.object(signals, "DockerVolume", side_effect=docker_volume),
         patch.object(signals, "_remove_owned_docker_volume") as remove_owned,
     ):
-        signals._cleanup_service_volumes(service)
+        with __import__("pytest").raises(RuntimeError, match="ownership labels must match"):
+            signals._cleanup_service_volumes(service)
 
-    remove_owned.assert_called_once()
-    assert remove_owned.call_args.args[2] == canonical_name
-    assert registry_volume._docker_cleanup_completed is True
-    registry_volume.delete.assert_called_once_with()
+    remove_owned.assert_not_called()
+    registry_volume.delete.assert_not_called()
 
 
 def test_volume_pre_delete_skips_when_parent_cleanup_already_removed_docker_volume():
@@ -329,6 +335,29 @@ def test_volume_pre_delete_skips_when_parent_cleanup_already_removed_docker_volu
         signals.cleanup_volume_on_delete(None, instance)
 
     docker_volume.assert_not_called()
+
+
+def test_volume_pre_delete_refuses_generic_managed_label_without_registry_identity():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, patch
+    import pytest
+
+    from services import signals
+
+    raw = SimpleNamespace(attrs={"Labels": {"managed-by": "django-paas-deployer"}})
+    docker_volume = SimpleNamespace(
+        client=SimpleNamespace(volumes=SimpleNamespace(get=MagicMock(return_value=raw)))
+    )
+    instance = SimpleNamespace(
+        pk="volume-row-1",
+        name="tenant-data",
+        user_id="user-1",
+        service_id="service-1",
+        get_docker_volume_name=lambda: "vol-1234-tenant-data",
+    )
+    with patch.object(signals, "DockerVolume", return_value=docker_volume):
+        with pytest.raises(RuntimeError, match="ownership labels must match"):
+            signals.cleanup_volume_on_delete(None, instance)
 
 
 def test_in_use_managed_volume_cleanup_removes_owned_task_container_then_retries():

@@ -1516,6 +1516,18 @@ def _registered_volume_for_service(source: str, service_id: str | None):
     )
 
 
+def _volume_docker_identity_kwargs(row, *, deployment_id=None) -> dict[str, str]:
+    service = getattr(row, "service", None)
+    source_config = dict(getattr(service, "source_config", {}) or {})
+    return {
+        "service_id": str(getattr(row, "service_id", "") or ""),
+        "volume_id": str(row.pk),
+        "user_id": str(row.user_id),
+        **({"application_id": str(source_config["application_instance"])} if source_config.get("application_instance") else {}),
+        **({"deployment_id": str(deployment_id)} if deployment_id else {}),
+    }
+
+
 def _emit_volume_usage_warnings(log, volume_rows: dict[str, Any]):
     """Emit one deployment warning/error per named persistent volume."""
     from deployments.core.volume_storage import (
@@ -1727,14 +1739,14 @@ class DBDeployer:
                         size_mb=int(registry_row.size_mb),
                         driver="local",
                         require_managed=True,
-                        service_id=str(service_id),
+                        **_volume_docker_identity_kwargs(registry_row, deployment_id=deployment_id),
                     ).remove()
                     DockerVolume(
                         name=str(source),
                         size_mb=int(registry_row.size_mb),
                         driver="local",
                         require_managed=False,
-                        service_id=str(service_id),
+                        **_volume_docker_identity_kwargs(registry_row, deployment_id=deployment_id),
                     ).ensure()
                     log.info(
                         "volume_creation",
@@ -2437,6 +2449,7 @@ class DBDeployer:
                     size_mb=int(registry_row.size_mb),
                     driver="local",
                     require_managed=True,
+                    **_volume_docker_identity_kwargs(registry_row, deployment_id=deployment_id),
                 ).ensure()
 
             volume_binds[source] = {"bind": target, "mode": mode}
@@ -2535,12 +2548,14 @@ class DBDeployer:
                         size_mb=int(registry_row.size_mb),
                         driver="local",
                         require_managed=True,
+                        **_volume_docker_identity_kwargs(registry_row, deployment_id=deployment_id),
                     ).remove()
                     DockerVolume(
                         name=str(source),
                         size_mb=int(registry_row.size_mb),
                         driver="local",
                         require_managed=False,
+                        **_volume_docker_identity_kwargs(registry_row, deployment_id=deployment_id),
                     ).ensure()
                     log.info(
                         "volume_creation",

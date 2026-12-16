@@ -40,11 +40,119 @@ def test_unknown_docker_usage_is_not_reported_as_zero():
 
 
 def test_local_volume_capability_is_not_hard_enforced():
-    from deployments.core.volume_storage import CAPACITY_LOGICAL_ONLY, storage_capabilities
+    from deployments.core.volume_storage import CAPACITY_MONITORED_ONLY, storage_capabilities
     capabilities = storage_capabilities("local", "local")
-    assert capabilities.capacity_mode == CAPACITY_LOGICAL_ONLY
+    assert capabilities.capacity_mode == CAPACITY_MONITORED_ONLY
     assert capabilities.supports_hard_capacity is False
     assert capabilities.supports_resize is False
+
+
+def test_volume_api_rejects_hard_enforcement_when_local_backend_cannot_provide_it():
+    from services.serializers import VolumeSerializer
+    from rest_framework.exceptions import ValidationError as SerializerValidationError
+    serializer = VolumeSerializer()
+    try:
+        serializer.validate_requested_enforcement_mode("HARD_ENFORCED")
+    except SerializerValidationError as exc:
+        assert "cannot guarantee hard quota enforcement" in str(exc)
+    else:
+        raise AssertionError("API validation silently accepted a hard quota request")
+
+
+def test_volume_model_rejects_direct_hard_quota_requests_on_local_storage():
+    from django.core.exceptions import ValidationError
+    volume = Volume(
+        name="hard-quota-model",
+        user=User(),
+        size_mb=8,
+        requested_enforcement_mode="HARD_ENFORCED",
+    )
+    try:
+        volume.clean()
+    except ValidationError as exc:
+        assert "cannot guarantee hard quota enforcement" in str(exc)
+    else:
+        raise AssertionError("Hard quota request was silently downgraded")
+
+
+def test_unknown_volume_driver_is_explicitly_unsupported():
+    from deployments.core.volume_storage import CAPACITY_UNSUPPORTED, storage_capabilities
+    capabilities = storage_capabilities("vendor-driver", "global")
+    assert capabilities.capacity_mode == CAPACITY_UNSUPPORTED
+    assert capabilities.supports_hard_capacity is False
+
+
+def test_volume_deletion_requires_exact_volume_and_user_identity_labels():
+    from types import SimpleNamespace
+    from deployments.core.volume_storage import docker_volume_matches_registry
+
+    row = SimpleNamespace(pk="volume-1", user_id="user-1")
+    exact = SimpleNamespace(attrs={"Labels": {
+        "managed-by": "django-paas-deployer",
+        "passdeployer.volume": "volume-1",
+        "passdeployer.user": "user-1",
+        "passdeployer.service": "original-service",
+    }})
+    generic = SimpleNamespace(attrs={"Labels": {"managed-by": "django-paas-deployer"}})
+    wrong_user = SimpleNamespace(attrs={"Labels": {
+        **exact.attrs["Labels"], "passdeployer.user": "another-user",
+    }})
+    assert docker_volume_matches_registry(exact, row, service_id="new-service")
+    assert not docker_volume_matches_registry(generic, row, service_id="new-service")
+    assert not docker_volume_matches_registry(wrong_user, row)
+
+
+def test_storage_usage_contract_names_monitoring_and_enforcement_separately():
+    from deployments.core.volume_storage import inspect_volume_usage, usage_details
+    details = usage_details(inspect_volume_usage(_client(8 * 1024 * 1024), "vol-demo-data", 2))
+    assert details["used_bytes"] == 8 * 1024 * 1024
+    assert details["enforcement_mode"] == "MONITORED_ONLY"
+    assert details["enforced"] is False
+
+
+def test_registry_volume_details_report_measurement_owner_and_delete_blockers():
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from deployments.core.volume_storage import inspect_registry_volume
+
+    name = "vol-volume-row-data"
+    client = Mock()
+    client.volumes.get.return_value = _FakeVolume({
+        "Driver": "local",
+        "Scope": "local",
+        "Labels": {
+            "managed-by": "django-paas-deployer",
+            "passdeployer.volume": "volume-row",
+            "passdeployer.user": "user-row",
+            "passdeployer.service": "service-row",
+        },
+    })
+    client.df.return_value = {"VolumesUsage": [{"Name": name, "UsageData": {"Size": 8 * 1024 * 1024}}]}
+    container = SimpleNamespace(
+        id="container-id", name="app", status="exited", labels={"passdeployer.service": "service-row"}
+    )
+    client.containers.list.return_value = [container]
+    row = SimpleNamespace(
+        pk="volume-row",
+        user_id="user-row",
+        service_id="service-row",
+        size_mb=2,
+        requested_enforcement_mode="MONITORED_ONLY",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+        get_docker_volume_name=lambda: name,
+        is_mounted_on_service=lambda: False,
+    )
+    with patch("deployments.core.manager.volume_manager.Volume", return_value=SimpleNamespace(client=client)):
+        details = inspect_registry_volume(row)
+    assert details["used_bytes"] == 8 * 1024 * 1024
+    assert details["enforcement_mode"] == "MONITORED_ONLY"
+    assert details["volume"] == name
+    assert details["user_id"] == "user-row"
+    assert details["runtime_state"] == "present"
+    assert details["delete_eligible"] is False
+    assert details["attachments"][0]["id"] == "container-id"
 
 
 def test_logical_quota_helpers_preserve_declared_allocation_semantics():
@@ -61,6 +169,21 @@ def test_logical_quota_helpers_preserve_declared_allocation_semantics():
         ok, message = Service.can_allocate_storage(service, 225)
         assert ok is False
         assert "remaining 224 MB" in message
+
+
+def test_service_summary_does_not_claim_physical_enforcement():
+    from unittest.mock import patch
+    service = Service(plan=Plan(max_storage=1))
+    with patch.object(Service, "get_used_storage_mb", return_value=800), patch.object(
+        Service,
+        "get_actual_storage_usage",
+        return_value={"measured_used_bytes": None, "measured_used_mb": None, "measured_usage_available": False},
+    ):
+        summary = service.storage_quota_summary()
+    assert summary["quota_mode"] == "LOGICAL_ONLY"
+    assert summary["enforcement_mode"] == "MONITORED_ONLY"
+    assert summary["physical_enforcement"] is False
+    assert "do not enforce" in summary["limitation"]
 
 
 def test_volume_save_serializes_quota_with_service_row_lock():
@@ -128,7 +251,7 @@ def test_native_volume_provisioning_accepts_legacy_registry_name_and_emits_owner
     ).read_text(encoding="utf-8")
     assert 'str(candidate.name or "") == str(volume.source)' in source
     assert '"passdeployer.service": self.service_id' in manager
-    assert "VolumeMountManager().prepare(config.volumes" in swarm
+    assert "VolumeMountManager().prepare(" in swarm
 
 
 def test_volume_usage_reconciliation_detects_docker_orphan_and_missing_registry_volume():
@@ -169,6 +292,24 @@ def test_db_volume_resolution_requires_registry_identity():
     with patch("services.models.Volume.objects.filter", return_value=[]):
         with __import__("pytest").raises(DeploymentError):
             _registered_volume_for_service("vol-unregistered", "svc-1")
+
+
+def test_database_volume_docker_labels_include_registry_and_application_identity():
+    from types import SimpleNamespace
+    from deployments.core.db_deployer import _volume_docker_identity_kwargs
+    row = SimpleNamespace(
+        pk="volume-1",
+        user_id="user-1",
+        service_id="service-1",
+        service=SimpleNamespace(source_config={"application_instance": "application-1"}),
+    )
+    assert _volume_docker_identity_kwargs(row, deployment_id="deployment-1") == {
+        "service_id": "service-1",
+        "volume_id": "volume-1",
+        "user_id": "user-1",
+        "application_id": "application-1",
+        "deployment_id": "deployment-1",
+    }
 
 
 def test_db_deployer_named_volume_path_is_registry_backed():

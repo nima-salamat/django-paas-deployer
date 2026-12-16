@@ -3461,7 +3461,12 @@ class SwarmRuntime:
         service_id = str((config.labels or {}).get("service.id") or "").strip()
         if config.volumes:
             from deployments.core.volumes import VolumeMountManager
-            VolumeMountManager().prepare(config.volumes, service_id=service_id or None)
+            VolumeMountManager().prepare(
+                config.volumes,
+                service_id=service_id or None,
+                application_id=str((config.labels or {}).get("application.id") or "") or None,
+                deployment_id=str((config.labels or {}).get("deployment.id") or "") or None,
+            )
         operation = {
             "name": name,
             "preexisting": False,

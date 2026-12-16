@@ -11,9 +11,15 @@ from typing import Any, Mapping
 from deployments.common.docker_identity import canonical_volume_name
 
 CAPACITY_HARD_ENFORCED = "HARD_ENFORCED"
-CAPACITY_LOGICAL_ONLY = "LOGICAL_ONLY"
-CAPACITY_UNENFORCED = "UNENFORCED"
-CAPACITY_UNKNOWN = "UNKNOWN"
+CAPACITY_MONITORED_ONLY = "MONITORED_ONLY"
+CAPACITY_UNSUPPORTED = "UNSUPPORTED"
+CAPACITY_UNKNOWN = "UNKNOWN"  # Measurement failed; enforcement capability is reported separately.
+REQUESTED_HARD_ENFORCED = "HARD_ENFORCED"
+REQUESTED_MONITORED_ONLY = "MONITORED_ONLY"
+
+# Compatibility names for older log/event consumers.
+CAPACITY_LOGICAL_ONLY = CAPACITY_MONITORED_ONLY
+CAPACITY_UNENFORCED = CAPACITY_UNSUPPORTED
 
 USAGE_NORMAL = "normal"
 USAGE_WARNING = "warning"
@@ -70,8 +76,22 @@ def storage_capabilities(driver: str, scope: str | None = None) -> StorageCapabi
         supports_hard_capacity=False,
         supports_resize=False,
         scope="local" if normalized_scope == "local" else normalized_scope,
-        capacity_mode=CAPACITY_LOGICAL_ONLY if known_local else CAPACITY_UNKNOWN,
+        capacity_mode=CAPACITY_MONITORED_ONLY if known_local else CAPACITY_UNSUPPORTED,
     )
+
+
+def validate_enforcement_request(driver: str, requested_mode: str) -> StorageCapabilities:
+    """Resolve a requested mode and reject unsupported hard quotas explicitly."""
+    mode = str(requested_mode or REQUESTED_MONITORED_ONLY).strip().upper()
+    if mode not in {REQUESTED_HARD_ENFORCED, REQUESTED_MONITORED_ONLY}:
+        raise ValueError(f"Unsupported storage enforcement request {mode!r}.")
+    capabilities = storage_capabilities(driver)
+    if mode == REQUESTED_HARD_ENFORCED and not capabilities.supports_hard_capacity:
+        raise ValueError(
+            f"Storage backend {driver!r} cannot guarantee hard quota enforcement; "
+            f"its actual enforcement mode is {capabilities.capacity_mode}."
+        )
+    return capabilities
 
 def _records(raw: Any) -> list[Mapping[str, Any]]:
     if not isinstance(raw, Mapping):
@@ -134,9 +154,107 @@ def usage_details(usage: VolumeUsage) -> dict[str, Any]:
         "scope": usage.scope,
         "enforced": usage.enforced,
         "capacity_mode": usage.capacity_mode,
+        "enforcement_mode": usage.capacity_mode,
         "usage_available": usage.usage_available,
         "error": usage.error,
     }
+
+
+def docker_volume_matches_registry(raw_volume, volume, *, service_id=None, application_id=None) -> bool:
+    """Require stable Docker identity labels before deleting tenant data."""
+    labels = dict((getattr(raw_volume, "attrs", {}) or {}).get("Labels") or {})
+    if labels.get("managed-by") != "django-paas-deployer":
+        return False
+    if labels.get("passdeployer.volume") != str(volume.pk):
+        return False
+    if labels.get("passdeployer.user") != str(volume.user_id):
+        return False
+    # Docker volume labels are immutable. A user may release a volume and
+    # attach it to another service; the registry's current FK is authoritative
+    # for that transfer while the original service label remains provenance.
+    if service_id is not None and not labels.get("passdeployer.service"):
+        return False
+    if application_id is not None and not labels.get("passdeployer.application"):
+        return False
+    return True
+
+
+def inspect_registry_volume(volume) -> dict[str, Any]:
+    """Return truthful storage and ownership details for a registry row."""
+    from django.utils import timezone
+    from deployments.core.manager.volume_manager import Volume as DockerVolume
+    import docker.errors
+
+    name = volume.get_docker_volume_name()
+    runtime_state = "unknown"
+    attachment_rows: list[dict[str, Any]] = []
+    deletion_blockers: list[str] = []
+    try:
+        client = DockerVolume(name).client
+        try:
+            raw_volume = client.volumes.get(name)
+            runtime_state = "present"
+        except docker.errors.NotFound:
+            raw_volume = None
+            runtime_state = "missing"
+        usage = inspect_volume_usage(client, name, int(volume.size_mb))
+        details = usage_details(usage)
+        if raw_volume is not None:
+            labels_match = docker_volume_matches_registry(
+                raw_volume,
+                volume,
+                service_id=volume.service_id,
+            )
+            if not labels_match:
+                deletion_blockers.append("Docker ownership labels do not match the volume registry row.")
+            raw_containers = client.containers.list(all=True, filters={"volume": name})
+            for container in raw_containers:
+                labels = dict(getattr(container, "labels", {}) or {})
+                attachment_rows.append({
+                    "id": str(getattr(container, "id", "")),
+                    "name": str(getattr(container, "name", "")),
+                    "state": str(getattr(container, "status", "unknown")),
+                    "service_id": labels.get("passdeployer.service") or labels.get("service.id"),
+                })
+            if attachment_rows:
+                deletion_blockers.append("Docker containers are attached to this volume.")
+        if volume.is_mounted_on_service():
+            deletion_blockers.append("The volume is marked mounted by its owning service.")
+    except Exception as exc:
+        if runtime_state != "missing":
+            runtime_state = "unknown"
+            deletion_blockers.append("Docker volume state could not be verified.")
+        details = {
+            "volume": name,
+            "declared_mb": int(volume.size_mb),
+            "used_bytes": None,
+            "used_mb": None,
+            "usage_percent": None,
+            "usage_state": USAGE_UNKNOWN,
+            "driver": "unknown",
+            "scope": "unknown",
+            "enforced": False,
+            "capacity_mode": CAPACITY_UNSUPPORTED,
+            "enforcement_mode": CAPACITY_UNSUPPORTED,
+            "usage_available": False,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+    details.update({
+        "id": str(volume.pk),
+        "user_id": str(volume.user_id),
+        "service_id": str(volume.service_id) if volume.service_id else None,
+        "state": "attached" if volume.service_id else "released",
+        "runtime_state": runtime_state,
+        "requested_enforcement_mode": getattr(volume, "requested_enforcement_mode", REQUESTED_MONITORED_ONLY),
+        "mounted": bool(volume.is_mounted_on_service()),
+        "attachments": attachment_rows,
+        "delete_eligible": not deletion_blockers,
+        "deletion_blockers": deletion_blockers,
+        "created_at": volume.created_at.isoformat() if volume.created_at else None,
+        "updated_at": volume.updated_at.isoformat() if volume.updated_at else None,
+        "measured_at": timezone.now().isoformat(),
+    })
+    return details
 
 def reconcile_managed_volumes(client) -> dict[str, list[dict[str, Any]]]:
     """Compare Docker volumes on the connected node with the Django registry.

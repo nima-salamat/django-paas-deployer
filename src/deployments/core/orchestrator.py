@@ -290,7 +290,12 @@ class DeploymentOrchestrator:
                 size_mb=None,
                 service_id=service_id,
             )
-            volume_binds = self.volume_manager.prepare(effective_volumes, service_id=service_id)
+            volume_binds = self.volume_manager.prepare(
+                effective_volumes,
+                service_id=service_id,
+                application_id=str((config.labels or {}).get("application.id") or "") or None,
+                deployment_id=str((config.labels or {}).get("deployment.id") or "") or None,
+            )
             from dataclasses import replace as _replace
             config = _replace(config, volumes=effective_volumes)
             self.volume_manager.warn_about_usage(effective_volumes)

@@ -235,17 +235,48 @@ class Service(BaseModel):
         used = self.get_used_storage_mb(exclude_volume_id=exclude_volume_id)
         return max(0, quota - used)
 
+    def get_actual_storage_usage(self) -> dict:
+        """Measure owned volume bytes on demand; unknown volumes are never zeroed."""
+        from django.db.models import Q
+        from deployments.core.volume_storage import inspect_registry_volume
+        rows = Volume.objects.filter(
+            Q(service_id=self.pk) | Q(service_attachments__has_key=str(self.pk))
+        ).distinct()
+        measured_bytes = 0
+        unknown_volumes = []
+        count = 0
+        for volume in rows:
+            count += 1
+            details = inspect_registry_volume(volume)
+            used_bytes = details.get("used_bytes")
+            if used_bytes is None:
+                unknown_volumes.append(str(volume.pk))
+            else:
+                measured_bytes += int(used_bytes)
+        return {
+            "measured_used_bytes": measured_bytes if not unknown_volumes else None,
+            "measured_used_mb": round(measured_bytes / (1024 * 1024), 2) if not unknown_volumes else None,
+            "measured_usage_available": not unknown_volumes,
+            "measured_volume_count": count,
+            "unmeasured_volume_ids": unknown_volumes,
+            "measured_at": timezone.now().isoformat(),
+        }
+
     def storage_quota_summary(self) -> dict:
         quota = self.get_storage_quota_mb()
         used = self.get_used_storage_mb()
         remaining = max(0, quota - used)
+        actual = self.get_actual_storage_usage()
         return {
             "quota_mb": quota,
             "used_mb": used,
             "remaining_mb": remaining,
-            # This summary is logical allocation, not physical disk usage.
+            # This summary reports allocated plan capacity, not bytes written.
             "quota_mode": "LOGICAL_ONLY",
+            "enforcement_mode": "MONITORED_ONLY",
             "physical_enforcement": False,
+            "limitation": "Docker local volumes report usage but do not enforce the declared per-volume capacity.",
+            **actual,
             "quota_gb": round(quota / 1024, 2) if quota else 0,
             "used_gb": round(used / 1024, 2) if used else 0,
             "remaining_gb": round(remaining / 1024, 2) if remaining else 0,
@@ -708,6 +739,13 @@ class Volume(BaseModel):
         blank=True,
     )
     size_mb = models.PositiveIntegerField()
+    requested_enforcement_mode = models.CharField(
+        _("Requested Storage Enforcement"),
+        max_length=20,
+        choices=(("MONITORED_ONLY", _("Monitor usage only")), ("HARD_ENFORCED", _("Enforce a hard quota"))),
+        default="MONITORED_ONLY",
+        help_text=_("Hard enforcement is rejected unless the configured storage backend can guarantee it."),
+    )
     released_at = models.DateTimeField(
         _("Released At"),
         null=True,
@@ -728,6 +766,12 @@ class Volume(BaseModel):
 
     def clean(self):
         super().clean()
+        if self.requested_enforcement_mode == "HARD_ENFORCED":
+            from deployments.core.volume_storage import validate_enforcement_request
+            try:
+                validate_enforcement_request("local", self.requested_enforcement_mode)
+            except ValueError as exc:
+                raise ValidationError({"requested_enforcement_mode": str(exc)}) from exc
         attachments = self.service_attachments or {}
         if self.pk:
             previous = (

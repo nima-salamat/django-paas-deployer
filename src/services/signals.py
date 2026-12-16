@@ -621,38 +621,17 @@ def _cleanup_service_volumes(service: Service) -> None:
 
             if raw_volume is not None:
                 labels = dict(getattr(raw_volume, "attrs", {}).get("Labels") or {})
-                managed = labels.get("managed-by") in {"django-paas-deployer", "passdeployer"}
-                labeled_owner = str(
-                    labels.get("passdeployer.service") or labels.get("service.id") or ""
-                ).strip()
-                legacy_db_proof = (
-                    docker_name == stored_name
-                    and any(docker_name.startswith(prefix) for prefix in legacy_prefixes)
-                )
-                canonical_db_proof = (
-                    docker_name == canonical_name
-                    and docker_name == volume.get_docker_volume_name()
-                )
-                ownership_proof = (
-                    "managed-label"
-                    if managed
-                    else (
-                        "legacy-db-name"
-                        if legacy_db_proof
-                        else ("canonical-db-identity" if canonical_db_proof else "")
-                    )
-                )
-                if not ownership_proof:
+                from deployments.core.volume_storage import docker_volume_matches_registry
+                application_id = dict(getattr(service, "source_config", {}) or {}).get("application_instance")
+                if not docker_volume_matches_registry(
+                    raw_volume, volume, service_id=service.pk, application_id=application_id
+                ):
                     raise RuntimeError(
                         f"Refusing to remove Docker volume '{docker_name}' "
                         f"(registry='{stored_name}', canonical='{canonical_name}'): "
-                        "ownership cannot be proven."
+                        "managed, volume, user, and service ownership labels must match the registry."
                     )
-                if labeled_owner and labeled_owner != str(service.pk):
-                    raise RuntimeError(
-                        f"Refusing to remove Docker volume '{docker_name}': "
-                        "ownership label belongs to another service."
-                    )
+                ownership_proof = "managed-volume-user-service-labels"
                 _remove_owned_docker_volume(
                     service,
                     docker_volume,
@@ -704,10 +683,17 @@ def cleanup_volume_on_delete(sender, instance: Volume, **kwargs):
         except docker.errors.NotFound:
             logger.info("Docker volume '%s' is already absent.", instance.name)
             return
-        labels = dict(getattr(raw_volume, "attrs", {}).get("Labels") or {})
-        if labels.get("managed-by") != "django-paas-deployer":
+        from deployments.core.volume_storage import docker_volume_matches_registry
+        service = getattr(instance, "service", None) if instance.service_id else None
+        application_id = dict(getattr(service, "source_config", {}) or {}).get("application_instance")
+        if not docker_volume_matches_registry(
+            raw_volume,
+            instance,
+            service_id=instance.service_id,
+            application_id=application_id,
+        ):
             raise RuntimeError(
-                f"Refusing to remove Docker volume '{instance.name}': ownership label is missing or unexpected."
+                f"Refusing to remove Docker volume '{instance.name}': managed, volume, user, and service ownership labels must match the registry."
             )
         docker_volume.remove()
         logger.info("Docker volume '%s' removed successfully", instance.name)
