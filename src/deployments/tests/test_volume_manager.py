@@ -320,3 +320,77 @@ def test_volume_create_conflict_does_not_adopt_generic_managed_volume(monkeypatc
     )
     with pytest.raises(volume_manager.VolumeError, match="not proven to belong"):
         volume.create()
+
+def test_volume_remove_refuses_name_only_deletion_without_ownership_identity(monkeypatch):
+    client = Mock()
+    raw = Mock()
+    raw.attrs = {"Labels": {"managed-by": "django-paas-deployer"}}
+    client.volumes.get.return_value = raw
+    monkeypatch.setattr(volume_manager.Client, "__init__", lambda self: setattr(self, "_client", client))
+
+    with pytest.raises(volume_manager.VolumeError, match="without an ownership identity"):
+        volume_manager.Volume(name="preexisting-unowned-volume").remove()
+
+    raw.remove.assert_not_called()
+    client.containers.list.assert_not_called()
+
+
+def test_ensure_can_require_an_existing_volume_without_recreating_it(monkeypatch):
+    client = Mock()
+    client.volumes.get.side_effect = docker.errors.NotFound("missing volume")
+    monkeypatch.setattr(volume_manager.Client, "__init__", lambda self: setattr(self, "_client", client))
+
+    volume = volume_manager.Volume(
+        name="missing-persistent-volume",
+        require_managed=True,
+        volume_id="volume-1",
+        user_id="user-1",
+    )
+    with pytest.raises(volume_manager.VolumeError, match="refusing to attach or recreate"):
+        volume.ensure(create_if_missing=False)
+
+    client.volumes.create.assert_not_called()
+
+
+def test_registered_existing_mount_always_validates_docker_ownership_even_when_create_is_false():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from deployments.core.types import VolumeSpec
+    from deployments.core.volumes import VolumeMountManager
+
+    registry_volume = SimpleNamespace(
+        pk="volume-1",
+        user_id="user-1",
+        name="data",
+        size_mb=8,
+        service=SimpleNamespace(source_config={}),
+        get_docker_volume_name=lambda: "vol-volume-1-data",
+    )
+    docker_manager = Mock()
+    docker_manager.ensure.side_effect = volume_manager.VolumeError(
+        "Docker volume is not proven to belong to this registry owner."
+    )
+
+    with (
+        patch("services.models.Volume.objects.filter", return_value=[registry_volume]),
+        patch("deployments.core.volumes.Volume", return_value=docker_manager) as manager_factory,
+    ):
+        with pytest.raises(volume_manager.VolumeError, match="not proven to belong"):
+            VolumeMountManager().prepare(
+                [VolumeSpec(
+                    source="vol-volume-1-data",
+                    target="/data",
+                    create=False,
+                    size_mb=8,
+                )],
+                service_id="service-1",
+            )
+
+    manager_kwargs = manager_factory.call_args.kwargs
+    assert manager_kwargs["require_managed"] is True
+    assert manager_kwargs["volume_id"] == "volume-1"
+    assert manager_kwargs["user_id"] == "user-1"
+    assert manager_kwargs["service_id"] == "service-1"
+    docker_manager.ensure.assert_called_once_with(create_if_missing=False)
+

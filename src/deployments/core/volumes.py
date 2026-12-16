@@ -114,17 +114,6 @@ class VolumeMountManager:
                         )
                         application_id = application_id or source_config.get("application_instance")
                     deployment_id = deployment_id or getattr(self.logger, "deployment_id", None)
-                    if not volume.create and not self._docker_volume_exists(volume.source):
-                        raise VolumeError(
-                            f"Docker volume '{volume.source}' is not present on the connected node; "
-                            "refusing to let Swarm create an unprovisioned same-named local volume.",
-                            details={
-                                "volume": volume.source,
-                                "service_id": str(service_id),
-                                "scope": "local",
-                                "capacity_mode": "LOGICAL_ONLY",
-                            },
-                        )
                     if volume.size_mb is not None and int(volume.size_mb) != effective_size:
                         raise VolumeError(
                             f"Declared volume capacity for '{volume.source}' does not match the registry allocation.",
@@ -135,20 +124,26 @@ class VolumeMountManager:
                                 "requested_size_mb": volume.size_mb,
                             },
                         )
-                if volume.create:
-                    if self.logger:
-                        self.logger.info(
-                            "volume_creation",
-                            f"Ensuring Docker volume '{volume.source}' exists.",
-                            progress=42,
-                            details={
-                                "volume": volume.source,
-                                "target": target,
-                                "declared_mb": effective_size,
-                                "driver": volume.driver or "local",
-                                "capacity_mode": "LOGICAL_ONLY" if (volume.driver or "local") == "local" else "UNKNOWN",
-                            },
-                        )
+                if volume.create and self.logger:
+                    self.logger.info(
+                        "volume_creation",
+                        f"Ensuring Docker volume '{volume.source}' exists.",
+                        progress=42,
+                        details={
+                            "volume": volume.source,
+                            "target": target,
+                            "declared_mb": effective_size,
+                            "driver": volume.driver or "local",
+                            "capacity_mode": "LOGICAL_ONLY" if (volume.driver or "local") == "local" else "UNKNOWN",
+                        },
+                    )
+
+                # A tenant's registered volume must be identity-checked on
+                # every mount, not only on create=True. Existing-volume mounts
+                # must never adopt a same-named Docker volume with foreign or
+                # missing ownership labels, and must not recreate a missing
+                # persistent volume implicitly.
+                if service_id or volume.create:
                     Volume(
                         name=volume.source,
                         size_mb=effective_size,
@@ -161,7 +156,7 @@ class VolumeMountManager:
                         application_id=application_id,
                         deployment_id=deployment_id,
                         test_run_id=test_run_id,
-                    ).ensure()
+                    ).ensure(create_if_missing=bool(volume.create))
                 binds[volume.source] = {"bind": target, "mode": mode}
 
             elif mount_type == "bind":

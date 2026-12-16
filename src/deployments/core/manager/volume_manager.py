@@ -325,12 +325,29 @@ class Volume(Client):
                 },
             ) from exc
 
-    def ensure(self):
+    def ensure(self, *, create_if_missing: bool = True):
+        """Inspect and validate this volume, optionally refusing implicit creation.
+
+        Tenant mount paths use create_if_missing=False when the deployment
+        declares an existing persistent volume. This prevents a missing volume
+        from being silently recreated and validates the exact registry identity
+        even when the caller did not request creation.
+        """
         try:
             volume = self.client.volumes.get(self.name)
             self._validate_existing_identity(volume)
             return volume
-        except docker.errors.NotFound:
+        except docker.errors.NotFound as exc:
+            if not create_if_missing:
+                raise VolumeError(
+                    f"Docker volume '{self.name}' is not present on the connected node; "
+                    "refusing to attach or recreate an unprovisioned persistent volume.",
+                    details={
+                        "volume": self.name,
+                        "check": "existing_volume_required",
+                        "create_if_missing": False,
+                    },
+                ) from exc
             return self.create()
         except docker.errors.DockerException as exc:
             logger.error(
@@ -348,34 +365,48 @@ class Volume(Client):
             logger.info("Volume '%s' not found; nothing to remove.", self.name)
             return True
 
-        if self.require_managed or self.volume_id or self.user_id or self.test_run_id or self.require_provenance:
-            if (self.require_managed or self.volume_id or self.user_id) and not (self.volume_id and self.user_id):
-                raise VolumeError(
-                    f"Refusing to remove Docker volume '{self.name}' without registry volume and user IDs.",
-                    details={"volume": self.name},
-                )
+        # Deletion is never a name-only operation. Require either the exact
+        # registry volume/user identity or a unique disposable test-run ID,
+        # even when this manager was constructed without require_managed.
+        # This makes accidental calls such as Volume(name).remove() fail
+        # closed instead of deleting a pre-existing or unowned Docker volume.
+        has_registry_identity = bool(self.volume_id and self.user_id)
+        has_test_run_identity = bool(self.test_run_id)
+        if not (has_registry_identity or has_test_run_identity):
+            raise VolumeError(
+                f"Refusing to remove Docker volume '{self.name}' without an ownership identity.",
+                details={
+                    "volume": self.name,
+                    "required": ["volume_id+user_id", "test_run_id"],
+                },
+            )
+        if bool(self.volume_id) != bool(self.user_id):
+            raise VolumeError(
+                f"Refusing to remove Docker volume '{self.name}' with incomplete registry identity.",
+                details={"volume": self.name},
+            )
 
-            self._validate_existing_identity(volume)
+        self._validate_existing_identity(volume)
 
-            # Inspect all attachments, including stopped containers. The
-            # final non-forced remove below also asks the daemon to enforce
-            # this invariant atomically with respect to active attachments.
-            try:
-                attached = self.client.containers.list(all=True, filters={"volume": self.name})
-            except Exception as exc:
-                raise VolumeError(
-                    f"Cannot verify container attachments for Docker volume '{self.name}'.",
-                    details={"volume": self.name, "blocker": "attachment_state_unknown", "error": str(exc)},
-                ) from exc
-            if attached:
-                raise VolumeError(
-                    f"Refusing to remove Docker volume '{self.name}' while containers are attached.",
-                    details={
-                        "volume": self.name,
-                        "blocker": "container_attachments",
-                        "containers": [str(getattr(item, "id", "unknown")) for item in attached],
-                    },
-                )
+        # Inspect all attachments, including stopped containers. The final
+        # non-forced remove below also asks the daemon to enforce this
+        # invariant atomically with respect to active attachments.
+        try:
+            attached = self.client.containers.list(all=True, filters={"volume": self.name})
+        except Exception as exc:
+            raise VolumeError(
+                f"Cannot verify container attachments for Docker volume '{self.name}'.",
+                details={"volume": self.name, "blocker": "attachment_state_unknown", "error": str(exc)},
+            ) from exc
+        if attached:
+            raise VolumeError(
+                f"Refusing to remove Docker volume '{self.name}' while containers are attached.",
+                details={
+                    "volume": self.name,
+                    "blocker": "container_attachments",
+                    "containers": [str(getattr(item, "id", "unknown")) for item in attached],
+                },
+            )
         try:
             volume.remove(force=False)
             logger.info("Volume '%s' deleted.", self.name)
