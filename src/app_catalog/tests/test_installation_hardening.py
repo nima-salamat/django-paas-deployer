@@ -29,6 +29,16 @@ class ApplicationInstallationHardeningTests(TestCase):
             price_per_hour=0,
             storage_type=StorageTypeChoices.SSD,
         )
+        cls.database_plan = Plan.objects.create(
+            name="Bronze",
+            platform="postgresql",
+            plan_type=PlanTypeChoices.DB,
+            max_cpu=2.0,
+            max_ram=4096,
+            max_storage=20,
+            price_per_hour=0,
+            storage_type=StorageTypeChoices.SSD,
+        )
 
     def _install(self, catalog_id="n8n-with-postgres-and-worker", variant="default", name="catalog-hardening"):
         return create_application_installation(
@@ -154,7 +164,7 @@ class ApplicationInstallationHardeningTests(TestCase):
                 "required": True,
             }],
         }
-        return definition, resolved, self.plan
+        return definition, resolved, {"web": self.plan}
 
     def test_secret_reference_cannot_be_baked_into_dockerfile(self):
         from unittest.mock import patch
