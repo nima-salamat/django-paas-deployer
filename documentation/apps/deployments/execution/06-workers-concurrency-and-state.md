@@ -19,6 +19,7 @@ Current Celery routing in `src/config/settings.py`:
 | `deployments.celery.tasks.stop` | `operations` | service stop |
 | `deployments.celery.tasks.build_base_runtime_image` | `base-images` | shared operator base-image build |
 | `deployments.celery.tasks.reclaim_released_volumes` | `operations` | retained-volume reclamation |
+| `deployments.celery.tasks.refresh_volume_usage_snapshots` | `operations` | periodic Docker volume usage snapshots |
 
 Scheduled monitor/sync work is defined in Celery Beat.
 
