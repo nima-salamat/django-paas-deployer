@@ -316,3 +316,30 @@ def test_database_rebuild_api_does_not_bypass_dbdeployer_ownership_rejection():
     assert "Container(name=container_name)" not in fallback_body
     assert "SwarmRuntime().remove_service_group(str(service.pk))" in fallback_body
     assert "DBDeployer().remove(container_name, service_id=str(service.pk))" in fallback
+
+
+
+def test_database_swarm_remove_forwards_service_owner_identity(monkeypatch):
+    from deployments.core.db_deployer import DBDeployer
+
+    observed = {}
+
+    class FakeSwarmRuntime:
+        def remove(self, name, *, service_id=None):
+            observed["name"] = name
+            observed["service_id"] = service_id
+
+    monkeypatch.setattr(
+        "deployments.core.db_deployer.swarm_enabled",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        "deployments.core.db_deployer.SwarmRuntime",
+        FakeSwarmRuntime,
+    )
+
+    assert DBDeployer().remove("db-tenant-service", service_id="service-123")
+    assert observed == {
+        "name": "db-tenant-service",
+        "service_id": "service-123",
+    }

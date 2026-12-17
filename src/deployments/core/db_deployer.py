@@ -3314,7 +3314,10 @@ class DBDeployer:
         if swarm_enabled():
             try:
                 # Resolve the managed Swarm Service by its canonical name.
-                removed = SwarmRuntime().remove(container_name)
+                removed = SwarmRuntime().remove(
+                    container_name,
+                    service_id=service_id,
+                )
                 logger.info("DB Swarm service '%s' removed.", container_name)
                 return True
             except docker.errors.NotFound:
