@@ -435,7 +435,6 @@ def _purge_service_runtime_resources(service) -> dict:
                 report["errors"].append(f"container: {exc}")
 
     # Image refs are removed only after the service runtime has converged.
-    # Image refs are removed only after the service runtime has converged.
     # The previous implementation tried just <service>:latest and used
     # force=True, while native Swarm images are tagged with immutable
     # version/release suffixes (for example app-...:1.00-r<release>). Reuse

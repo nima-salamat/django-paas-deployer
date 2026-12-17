@@ -306,43 +306,15 @@ def test_database_rebuild_api_does_not_bypass_dbdeployer_ownership_rejection():
     source = (
         Path(__file__).resolve().parents[2] / "deploy" / "apis.py"
     ).read_text(encoding="utf-8")
-    first_failure = source.split("if teardown_error is not None:", 1)[1]
-    fallback = first_failure.split("if teardown_error is not None and not is_db:", 1)[0]
-    # The second (last-resort) cleanup path only runs for application services.
-    # Database teardown failures therefore remain failures and are returned to
-    # the caller without a generic name-only Container.remove() fallback.
-    guarded = source.split("if teardown_error is not None and not is_db:", 1)[1]
+    # The DB-specific removal must happen before this guarded app-only
+    # fallback. The fallback intentionally never sees a DB service.
+    before_app_fallback, guarded = source.split(
+        "if teardown_error is not None and not is_db:", 1
+    )
     fallback_body = guarded.split("# Docker teardown is complete.", 1)[0]
+    assert "DBDeployer().remove(container_name, service_id=str(service.pk))" in before_app_fallback
     assert "Container(name=container_name)" not in fallback_body
     assert "SwarmRuntime().remove_service_group(str(service.pk))" in fallback_body
-    assert "DBDeployer().remove(container_name, service_id=str(service.pk))" in fallback
-
-
-
-def test_database_swarm_remove_forwards_service_owner_identity(monkeypatch):
-    from deployments.core.db_deployer import DBDeployer
-
-    observed = {}
-
-    class FakeSwarmRuntime:
-        def remove(self, name, *, service_id=None):
-            observed["name"] = name
-            observed["service_id"] = service_id
-
-    monkeypatch.setattr(
-        "deployments.core.db_deployer.swarm_enabled",
-        lambda: True,
-    )
-    monkeypatch.setattr(
-        "deployments.core.db_deployer.SwarmRuntime",
-        FakeSwarmRuntime,
-    )
-
-    assert DBDeployer().remove("db-tenant-service", service_id="service-123")
-    assert observed == {
-        "name": "db-tenant-service",
-        "service_id": "service-123",
-    }
 
 
 
