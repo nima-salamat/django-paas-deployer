@@ -66,6 +66,7 @@ jobs:
       CHANNEL_REDIS_URL: redis://127.0.0.1:6379/0
       PASSDEPLOYER_TEST_RUN_ID: gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}
       PASSDEPLOYER_FRAMEWORK_E2E: "1"
+      DOCKER_STORAGE_PROBE_IMAGE: python:3.11-slim@sha256:b27df5841f3355e9473f9a516d38a6783b6c8dfeacaf2d14a240f443b368ddb6
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -76,6 +77,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pytest pytest-django
+      - name: Preload the pinned Docker-host storage probe image
+        run: |
+          set -euxo pipefail
+          docker pull "$DOCKER_STORAGE_PROBE_IMAGE"
+          docker image inspect "$DOCKER_STORAGE_PROBE_IMAGE" >/dev/null
       - name: Prepare isolated control and worker databases
         env:
           PGPASSWORD: paas_ci

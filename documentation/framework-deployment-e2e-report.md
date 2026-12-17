@@ -40,6 +40,8 @@ For each framework scenario it verifies:
 
 The application test database containers and their database volumes are separate from the control-plane PostgreSQL/Redis services used by Django and Celery.
 
+The GitHub Actions job explicitly preloads the exact digest-pinned `DOCKER_STORAGE_PROBE_IMAGE` before deployment tests. This is intentional: production volume preflight does not silently pull helper images; it fails closed when the operator's configured trusted probe image is absent. The test job satisfies that documented prerequisite without weakening the production safety contract.
+
 ## Ownership and cleanup
 
 Every per-scenario resource receives a unique `passdeployer.test_run` label. Cleanup first discovers containers using that exact label and then verifies the label before removal. The application volume is removed through the ownership-aware Docker volume manager with the registry volume ID, user ID, service ID, and test-run ID. The database volume and test network are separately label-checked. If ownership cannot be proven or a volume remains attached, cleanup reports a failure and preserves the resource rather than deleting by name alone.
