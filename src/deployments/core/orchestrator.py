@@ -1299,9 +1299,14 @@ class DeploymentOrchestrator:
         collisions = []
         for container_port, bindings in desired.items():
             for binding in bindings or []:
-                host_port = str(binding.get("HostPort") or "")
+                host_port = str(binding.get("HostPort") or "").strip()
                 protocol = str(container_port).rsplit("/", 1)[-1].lower()
-                if not host_port:
+                # Docker uses HostPort="0" to request an ephemeral port.
+                # The daemon records that request in HostConfig.PortBindings,
+                # while the actual assigned port is exposed separately under
+                # NetworkSettings.Ports. Treating two "0" requests as the same
+                # fixed port falsely blocks safe start-first replacements.
+                if not host_port or host_port == "0":
                     continue
                 for old_binding in current.get(container_port, []) or []:
                     old_port = str(old_binding.get("HostPort") or "")

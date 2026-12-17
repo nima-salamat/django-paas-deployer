@@ -385,7 +385,8 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
             runtime_version="8.3" if framework in {"php", "laravel"} else "3.11", server_type=server_type or None,
             environment=env, runtime_options={"exposed_ports":{f"{port}/tcp":{}}, "port_bindings":{f"{port}/tcp":[{"HostIp":"127.0.0.1","HostPort":"0"}]}},
             labels={**ownership, "deployment.id":str(deployment.pk), "service.id":str(service.pk)},
-            health_timeout=180, start_timeout=120,
+            healthcheck_path="/health",
+        health_timeout=180, start_timeout=120,
         )
         result = DeploymentOrchestrator(deployment_id=config.labels["deployment.id"]).deploy(config)
         if not result.success:
@@ -403,7 +404,7 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         ports = app.attrs["NetworkSettings"]["Ports"][f"{port}/tcp"]
         assert ports and ports[0]["HostIp"] in {"127.0.0.1", "0.0.0.0"}, ports
         base = _published_url(app, port)
-        initial_health = _http(base+"/health")
+        initial_health = _wait_http(base+"/health", timeout=60)
         assert initial_health["status"] == "ok" and initial_health["marker"] == marker
         app_volume = client.volumes.get(registry_volume_source)
         app_volume.reload()
@@ -484,9 +485,10 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
             crash_result = None
             crash_error = None
             try:
-                crash_result = app.exec_run(
-                    ["python", "-c", "import os; os.kill(1, 9)"], user="0"
-                )
+                # Kill the container's main process through Docker's container
+                # API. An exec_run child is not a reliable proxy for PID 1 and
+                # can leave the real application process untouched.
+                app.kill(signal="SIGKILL")
             except docker.errors.DockerException as exc:
                 crash_error = str(exc)
             deadline = time.monotonic() + 60
