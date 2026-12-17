@@ -55,11 +55,10 @@ def django_find_entrypoint_from_settings(
         "wsgi": re.compile(r"(?<!\w)WSGI_APPLICATION\s*=\s*['\"]([\w\.]+)['\"]"),
     }
     preferred = (server_type or "").strip().lower() or None
-    order = (
-        (preferred, "wsgi" if preferred == "asgi" else "asgi")
-        if preferred in {"asgi", "wsgi"}
-        else ("asgi", "wsgi")
-    )
+    # An explicit WSGI/ASGI choice must be authoritative. Falling back to
+    # the other interface can produce a server command whose handler type
+    # does not match the selected runtime (and hides a missing configuration).
+    order = (preferred,) if preferred in {"asgi", "wsgi"} else ("asgi", "wsgi")
     for entrypoint_type in order:
         match = patterns[entrypoint_type].search(text)
         if match:
