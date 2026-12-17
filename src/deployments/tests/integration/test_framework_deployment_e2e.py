@@ -56,6 +56,16 @@ def _sources(framework: str, mode: str) -> dict[str, str]:
             "bootstrap/app.php": "<?php\nuse Illuminate\\Foundation\\Application;\nreturn Application::configure(basePath: dirname(__DIR__))->withRouting(web: __DIR__.'/../routes/web.php', health: '/up')->create();\n",
             "bootstrap/providers.php": "<?php\nreturn [];\n",
             "public/index.php": "<?php\nuse Illuminate\\Http\\Request;\ndefine('LARAVEL_START', microtime(true));\nrequire __DIR__.'/../vendor/autoload.php';\n$app=require_once __DIR__.'/../bootstrap/app.php';\n$app->handleRequest(Request::capture());\n",
+            "public/.htaccess": """<IfModule mod_rewrite.c>
+    <IfModule mod_negotiation.c>
+        Options -MultiViews -Indexes
+    </IfModule>
+    RewriteEngine On
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^ index.php [L]
+</IfModule>
+""",
             "routes/web.php": '''<?php
 use Illuminate\\Support\\Facades\\DB;
 use Illuminate\\Support\\Facades\\Route;
