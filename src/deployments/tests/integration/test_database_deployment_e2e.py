@@ -363,8 +363,10 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
         # registry identity. No resource is ever removed by a guessed name.
         if service is not None:
             try:
-                service.refresh_from_db()
+                # Successful lifecycle cleanup deletes the Service row; its
+                # in-memory instance must not be refreshed again in finally.
                 if Service.objects.filter(pk=service.pk).exists():
+                    service.refresh_from_db()
                     if str(service.status).lower() not in {
                         str(SERVICE_STATUS_CHOICES.STOPPED).lower(),
                         str(SERVICE_STATUS_CHOICES.FAILED).lower(),

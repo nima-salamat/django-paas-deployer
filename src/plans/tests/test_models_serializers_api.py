@@ -84,19 +84,19 @@ class PlanPermissionAndAPITests(TestCase):
         )
         self.viewer = User.objects.create_user(
             username="plan-viewer",
-            email=None,
+            email="plan-viewer@example.invalid",
             password="password123",
             is_staff=True,
         )
         self.manager = User.objects.create_user(
             username="plan-manager",
-            email=None,
+            email="plan-manager@example.invalid",
             password="password123",
             is_staff=True,
         )
         self.outsider = User.objects.create_user(
             username="plan-outsider",
-            email=None,
+            email="plan-outsider@example.invalid",
             password="password123",
             is_staff=True,
         )
