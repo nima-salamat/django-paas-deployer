@@ -5,6 +5,7 @@ from deployments.core.db_deployer import (
     _mysql_exec,
     _mysql_password_auth_clause,
     _reconcile_mysql_credentials,
+    _mysql_logs_show_final_server_without_temp,
 )
 
 
@@ -374,24 +375,31 @@ def test_swarm_db_failures_recover_runtime_after_apply():
 
 
 def test_mysql_existing_datadir_log_allows_final_server_readiness_without_temp_server():
-    from deployments.core.db_deployer import _mysql_logs_show_existing_initialized_datadir
-
-    assert _mysql_logs_show_existing_initialized_datadir(
+    assert _mysql_logs_show_final_server_without_temp(
         "Database directory appears to contain a database; Skipping initialization"
     )
-    assert _mysql_logs_show_existing_initialized_datadir(
+    assert _mysql_logs_show_final_server_without_temp(
         "[Entrypoint] Database already exists - skipping initialization"
     )
 
 
-def test_mysql_fresh_initialization_logs_do_not_look_like_existing_datadir():
-    from deployments.core.db_deployer import _mysql_logs_show_existing_initialized_datadir
+def test_mysql_and_mariadb_final_ready_logs_are_recognized_without_temp_sequence():
+    assert _mysql_logs_show_final_server_without_temp(
+        "2026-12-17T00:00:00Z 0 [System] /usr/sbin/mysqld: ready for connections. "
+        "Version: '8.0.36' port: 3306"
+    )
+    assert _mysql_logs_show_final_server_without_temp(
+        "2026-12-17 00:00:00 0 [Note] mariadbd: ready for connections. "
+        "Version: '11.8.10-MariaDB' port: 3306"
+    )
 
-    assert not _mysql_logs_show_existing_initialized_datadir(
+
+def test_mysql_fresh_initialization_logs_do_not_look_like_final_server():
+    assert not _mysql_logs_show_final_server_without_temp(
         "Initializing database files\n"
         "Starting temporary server\n"
         "Temporary server started\n"
     )
-    assert not _mysql_logs_show_existing_initialized_datadir(
+    assert not _mysql_logs_show_final_server_without_temp(
         "MySQL init process done. Ready for start up."
     )

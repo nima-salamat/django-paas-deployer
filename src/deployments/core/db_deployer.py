@@ -730,24 +730,32 @@ def _mysql_admin_ping(
 
 
 
-def _mysql_logs_show_existing_initialized_datadir(logs: str) -> bool:
-    """Recognize official MySQL/MariaDB entrypoint logs for an existing datadir.
+def _mysql_logs_show_final_server_without_temp(logs: str) -> bool:
+    """Recognize a final MySQL/MariaDB server without a temporary init server.
 
-    When a persistent volume already contains an initialized database, the
-    official entrypoint deliberately skips the temporary initialization
-    server. In that path there is no "temporary server stopped" log to wait
-    for; an explicit skip-initialization message is the safe signal to probe
-    the single final server directly.
+    Official image entrypoints differ by version and by whether the datadir
+    already exists. Some versions explicitly log "Skipping initialization";
+    others only emit the server's final "ready for connections" line. The
+    caller still requires an authenticated TCP SQL probe, so this log signal
+    cannot mistake the official temporary --skip-networking server for the
+    final listener.
     """
     lowered = str(logs or "").lower()
-    if "skipping initialization" not in lowered:
-        return False
-    return any(
+    if "skipping initialization" in lowered and any(
         marker in lowered
         for marker in (
             "database directory appears to contain a database",
             "database already exists",
             "database directory already exists",
+        )
+    ):
+        return True
+    return any(
+        marker in lowered
+        for marker in (
+            "mariadbd: ready for connections.",
+            "/usr/sbin/mysqld: ready for connections.",
+            "mysqld: ready for connections.",
         )
     )
 
@@ -772,10 +780,16 @@ def _mysql_wait_until_ready(
 
     We therefore require:
 
-        1. MySQL initialization to be finished.
-        2. Temporary server to have stopped.
-        3. Final mysqld to be running.
-        4. Final mysqld to answer the image's admin ping command.
+        1. Either official initialization completion + temporary-server shutdown,
+           or a final-daemon log path where no temporary server was observed.
+        2. Final mysqld to be running.
+        3. Admin ping AND an authenticated TCP SQL transport probe.
+
+    The TCP SQL probe is important because the official temporary server is
+    started with --skip-networking and cannot pass it, even if the socket-based
+    admin ping succeeds. Existing initialized volumes and MySQL image variants
+    that do not emit the temporary-server log sequence can therefore reach
+    readiness without weakening the transport check.
 
     After the entrypoint sets MYSQL_ROOT_PASSWORD on the temporary
     server, root requires a password.  Ping without MYSQL_PWD then
@@ -887,17 +901,18 @@ def _mysql_wait_until_ready(
             # ------------------------------------------------------------
 
             # Fresh initialization must prove the temporary server has
-            # exited before we trust a successful ping. Existing persistent
-            # data volumes follow a different official-entrypoint path: they
-            # emit an explicit "Skipping initialization" message and start
-            # only the final mysqld, without ever creating that temp server.
-            existing_datadir = (
+            # exited before we trust a successful ping. When the temporary
+            # server was never observed, recognize either an explicit existing
+            # datadir message or the final daemon's ready log. The subsequent
+            # TCP SQL probe is essential: the official temporary server runs
+            # with --skip-networking and therefore cannot satisfy this check.
+            final_server_without_temp = (
                 not temporary_server_started
-                and _mysql_logs_show_existing_initialized_datadir(logs_lower)
+                and _mysql_logs_show_final_server_without_temp(logs_lower)
             )
             final_server_candidate = (
                 initialization_finished and temporary_server_stopped
-            ) or existing_datadir
+            ) or final_server_without_temp
 
             if final_server_candidate and status == "running":
 
