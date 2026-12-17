@@ -122,12 +122,12 @@ def db(): return jsonify(framework='flask',database=result(),crud=['create','rea
             "manage.py": "import os\nfrom django.core.management import execute_from_command_line\nos.environ.setdefault('DJANGO_SETTINGS_MODULE','config.settings')\nexecute_from_command_line()\n",
             "config/__init__.py": "",
             "config/settings.py": (
-                "SECRET_KEY='e2e'\\nDEBUG=False\\nALLOWED_HOSTS=['*']\\n"
-                "ROOT_URLCONF='config.urls'\\nINSTALLED_APPS=[]\\nMIDDLEWARE=[]\\n"
+                "SECRET_KEY='e2e'\nDEBUG=False\nALLOWED_HOSTS=['*']\n"
+                "ROOT_URLCONF='config.urls'\nINSTALLED_APPS=[]\nMIDDLEWARE=[]\n"
                 + (
-                    "ASGI_APPLICATION='config.asgi.application'\\n"
+                    "ASGI_APPLICATION='config.asgi.application'\n"
                     if mode == "asgi"
-                    else "WSGI_APPLICATION='config.wsgi.application'\\n"
+                    else "WSGI_APPLICATION='config.wsgi.application'\n"
                 )
             ),
             "config/urls.py": "from django.urls import path\nfrom .views import health,db\nurlpatterns=[path('health',health),path('db',db)]\n",

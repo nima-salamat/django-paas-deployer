@@ -51,8 +51,8 @@ def django_find_entrypoint_from_settings(
         return None
     text = file_obj.read().decode("utf-8", errors="ignore")
     patterns = {
-        "asgi": re.compile(r"(?<!\\w)ASGI_APPLICATION\\s*=\\s*['\\"]([\\w\\.]+)['\\"]"),
-        "wsgi": re.compile(r"(?<!\\w)WSGI_APPLICATION\\s*=\\s*['\\"]([\\w\\.]+)['\\"]"),
+        "asgi": re.compile(r"(?<!\w)ASGI_APPLICATION\s*=\s*['\"]([\w\.]+)['\"]"),
+        "wsgi": re.compile(r"(?<!\w)WSGI_APPLICATION\s*=\s*['\"]([\w\.]+)['\"]"),
     }
     preferred = (server_type or "").strip().lower() or None
     order = (

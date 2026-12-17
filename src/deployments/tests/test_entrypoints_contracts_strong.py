@@ -176,10 +176,10 @@ class EntrypointRuntimeContractTests(unittest.TestCase):
         from deployments.core.entrypoints import resolve_django_entrypoint
 
         archive = make_tar({
-            "manage.py": 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")\\n',
+            "manage.py": 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")\n',
             "config/settings.py": (
-                'ASGI_APPLICATION = "config.asgi.application"\\n'
-                'WSGI_APPLICATION = "config.wsgi.application"\\n'
+                'ASGI_APPLICATION = "config.asgi.application"\n'
+                'WSGI_APPLICATION = "config.wsgi.application"\n'
             ),
         })
         wsgi = resolve_django_entrypoint(archive, server_type="wsgi")
@@ -194,8 +194,8 @@ class EntrypointRuntimeContractTests(unittest.TestCase):
         with self.assertRaises(DeploymentValidationError) as ctx:
             resolve_django_entrypoint(
                 make_tar({
-                    "manage.py": 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")\\n',
-                    "config/settings.py": 'ASGI_APPLICATION = "config.asgi.application"\\n',
+                    "manage.py": 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")\n',
+                    "config/settings.py": 'ASGI_APPLICATION = "config.asgi.application"\n',
                 }),
                 server_type="wsgi",
             )
