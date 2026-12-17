@@ -165,6 +165,7 @@ class ServiceUserDeletionTests(TestCase):
         from services.signals import delete_deploy_before_delete_service
 
         with patch("services.signals._cancel_active_deployments_for_service"), \
+             patch("services.signals.swarm_enabled", return_value=True), \
              patch("services.signals.SwarmRuntime") as swarm_cls:
             swarm_cls.return_value.remove_service_group.side_effect = RuntimeError(
                 "runtime failure"
@@ -235,6 +236,25 @@ class ServiceUserDeletionTests(TestCase):
             service.get_docker_service_name(),
             service_id=str(service.pk),
         )
+
+    def test_cascading_user_delete_removes_private_network_after_services(self):
+        from unittest.mock import patch
+        from services.models import PrivateNetwork
+
+        network_id = self.network.pk
+        self.assertTrue(Service.objects.filter(network_id=network_id).exists())
+
+        with patch("services.signals.Container.exists", return_value=False), \
+             patch("services.signals.Image.remove_by_name"), \
+             patch("services.signals._cleanup_service_cache_images"), \
+             patch("services.signals._cleanup_service_log_records"), \
+             patch("services.signals._cleanup_service_volumes"), \
+             patch("services.signals._cleanup_service_releases"), \
+             patch("services.signals.Network.network_exists", return_value=False):
+            self.user.delete()
+
+        self.assertFalse(Service.objects.filter(network_id=network_id).exists())
+        self.assertFalse(PrivateNetwork.objects.filter(pk=network_id).exists())
 
     def test_private_network_delete_is_blocked_by_primary_service_reference(self):
         from services.models import PrivateNetwork

@@ -724,11 +724,11 @@ def cleanup_volume_on_delete(sender, instance: Volume, **kwargs):
         raise
 
 
-@receiver(pre_delete, sender=PrivateNetwork)
+@receiver(post_delete, sender=PrivateNetwork)
 def cleanup_network_on_delete(sender, instance: PrivateNetwork, **kwargs):
-    """Remove an owned Docker network without deleting a still-used network."""
+    """Remove an owned Docker network after dependent Services are deleted."""
     logger.info(
-        "pre_delete PrivateNetwork '%s' → removing owned Docker network",
+        "post_delete PrivateNetwork '%s' → removing owned Docker network",
         instance.name,
     )
 
