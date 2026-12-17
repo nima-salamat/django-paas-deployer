@@ -801,3 +801,42 @@ def test_legacy_unlabelled_service_repository_image_is_released_without_force():
     assert removed == ["app-svc-legacy:1.00-rabc"]
     assert image.tags == ["shared/repository:1"]
     assert result["removed"] == 1
+
+
+
+def test_database_runtime_purge_uses_dbdeployer_owner_validation():
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+
+    from docker.errors import NotFound
+    from services.api import common
+
+    service = SimpleNamespace(
+        pk="db-service-123",
+        plan=SimpleNamespace(platform="mysql"),
+        get_docker_service_name=lambda: "db-db-service-123",
+    )
+    client = SimpleNamespace(
+        containers=SimpleNamespace(get=Mock(side_effect=NotFound("already removed"))),
+    )
+
+    class ClientProvider:
+        def __call__(self):
+            return client
+
+    db_remove = Mock(return_value=True)
+    with (
+        patch.object(common, "swarm_enabled", return_value=False),
+        patch.object(common, "Client", return_value=ClientProvider()),
+        patch.object(common, "DBDeployer") as db_deployer,
+        patch("services.signals._cleanup_service_cache_images", return_value={}),
+    ):
+        db_deployer.return_value.remove = db_remove
+        report = common._purge_service_runtime_resources(service)
+
+    db_remove.assert_called_once_with(
+        "db-db-service-123",
+        service_id="db-service-123",
+    )
+    assert report["runtime_converged"] is True
+    assert report["container"] == "removed"

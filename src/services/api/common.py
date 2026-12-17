@@ -362,30 +362,16 @@ def _purge_service_runtime_resources(service) -> dict:
             report["errors"].append(f"docker client: {exc}")
             return report
 
-        try:
-            container = client.containers.get(name)
+        is_database_service = str(
+            getattr(getattr(service, "plan", None), "platform", "") or ""
+        ).strip().lower() in DB_PLATFORMS
+
+        if is_database_service:
             try:
-                container.reload()
-                if str(getattr(container, "status", "") or "").lower() == "running":
-                    try:
-                        container.stop(timeout=15)
-                    except Exception as stop_exc:
-                        # Force removal below is the authoritative operation.
-                        logger.warning(
-                            "Graceful stop failed for container %s; attempting force removal: %s",
-                            name,
-                            stop_exc,
-                        )
-            except Exception as inspect_exc:
-                logger.warning(
-                    "Container inspection failed for %s; attempting force removal: %s",
-                    name,
-                    inspect_exc,
-                )
-            try:
-                container.remove(force=True)
-                # Verify against the daemon rather than trusting an accepted
-                # remove request; image cleanup must not race a live container.
+                # Database runtimes have an owner-checked removal contract.
+                # Do not fall back to Docker's raw name-based removal when
+                # DBDeployer refuses an unknown or mismatched service owner.
+                DBDeployer().remove(name, service_id=service_id)
                 try:
                     client.containers.get(name)
                 except DockerNotFound:
@@ -393,21 +379,62 @@ def _purge_service_runtime_resources(service) -> dict:
                     report["runtime_converged"] = True
                 else:
                     raise RuntimeError(
-                        f"Container {name!r} still exists after force removal."
+                        f"Database container {name!r} still exists after DBDeployer removal."
                     )
             except DockerNotFound:
                 report["container"] = "absent"
                 report["runtime_converged"] = True
             except Exception as exc:
                 report["container"] = "failed"
-                report["errors"].append(f"remove container: {exc}")
-        except DockerNotFound:
-            report["container"] = "absent"
-            report["runtime_converged"] = True
-        except Exception as exc:
-            report["container"] = "error"
-            report["errors"].append(f"container: {exc}")
+                report["errors"].append(f"remove database container: {exc}")
+        else:
+            try:
+                container = client.containers.get(name)
+                try:
+                    container.reload()
+                    if str(getattr(container, "status", "") or "").lower() == "running":
+                        try:
+                            container.stop(timeout=15)
+                        except Exception as stop_exc:
+                            # Force removal below is the authoritative operation.
+                            logger.warning(
+                                "Graceful stop failed for container %s; attempting force removal: %s",
+                                name,
+                                stop_exc,
+                            )
+                except Exception as inspect_exc:
+                    logger.warning(
+                        "Container inspection failed for %s; attempting force removal: %s",
+                        name,
+                        inspect_exc,
+                    )
+                try:
+                    container.remove(force=True)
+                    # Verify against the daemon rather than trusting an accepted
+                    # remove request; image cleanup must not race a live container.
+                    try:
+                        client.containers.get(name)
+                    except DockerNotFound:
+                        report["container"] = "removed"
+                        report["runtime_converged"] = True
+                    else:
+                        raise RuntimeError(
+                            f"Container {name!r} still exists after force removal."
+                        )
+                except DockerNotFound:
+                    report["container"] = "absent"
+                    report["runtime_converged"] = True
+                except Exception as exc:
+                    report["container"] = "failed"
+                    report["errors"].append(f"remove container: {exc}")
+            except DockerNotFound:
+                report["container"] = "absent"
+                report["runtime_converged"] = True
+            except Exception as exc:
+                report["container"] = "error"
+                report["errors"].append(f"container: {exc}")
 
+    # Image refs are removed only after the service runtime has converged.
     # Image refs are removed only after the service runtime has converged.
     # The previous implementation tried just <service>:latest and used
     # force=True, while native Swarm images are tagged with immutable

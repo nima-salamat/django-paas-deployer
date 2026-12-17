@@ -3310,13 +3310,21 @@ class DBDeployer:
         *,
         service_id: str | None = None,
     ) -> bool:
+        owner_id = str(service_id or "").strip()
+        if not owner_id:
+            raise DeploymentError(
+                f"Refusing to remove database container '{container_name}' without a Service owner identity.",
+                stage="container_ownership",
+                code="DATABASE_SERVICE_OWNER_REQUIRED",
+                details={"container": container_name},
+            )
 
         if swarm_enabled():
             try:
                 # Resolve the managed Swarm Service by its canonical name.
-                removed = SwarmRuntime().remove(
+                SwarmRuntime().remove(
                     container_name,
-                    service_id=service_id,
+                    service_id=owner_id,
                 )
                 logger.info("DB Swarm service '%s' removed.", container_name)
                 return True
@@ -3341,7 +3349,7 @@ class DBDeployer:
             _assert_database_container_identity(
                 container,
                 container_name=container_name,
-                service_id=service_id,
+                service_id=owner_id,
             )
 
             if container.status == "running":

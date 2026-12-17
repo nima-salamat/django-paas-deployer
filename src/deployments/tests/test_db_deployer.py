@@ -343,3 +343,43 @@ def test_database_swarm_remove_forwards_service_owner_identity(monkeypatch):
         "name": "db-tenant-service",
         "service_id": "service-123",
     }
+
+
+
+def test_database_remove_requires_service_owner_identity(monkeypatch):
+    from deployments.common.exceptions import DeploymentError
+    from deployments.core.db_deployer import DBDeployer
+
+    docker_factory = MagicMock()
+    monkeypatch.setattr("deployments.core.db_deployer.Client", docker_factory)
+    try:
+        DBDeployer().remove("db-ownerless")
+    except DeploymentError as exc:
+        assert exc.code == "DATABASE_SERVICE_OWNER_REQUIRED"
+    else:
+        raise AssertionError("DBDeployer.remove accepted a name-only deletion request.")
+    docker_factory.assert_not_called()
+
+
+def test_database_swarm_remove_requires_and_forwards_service_owner(monkeypatch):
+    from deployments.common.exceptions import DeploymentError
+    from deployments.core.db_deployer import DBDeployer
+
+    observed = {}
+
+    class FakeSwarmRuntime:
+        def remove(self, name, *, service_id=None):
+            observed.update(name=name, service_id=service_id)
+
+    monkeypatch.setattr("deployments.core.db_deployer.swarm_enabled", lambda: True)
+    monkeypatch.setattr("deployments.core.db_deployer.SwarmRuntime", FakeSwarmRuntime)
+
+    try:
+        DBDeployer().remove("db-ownerless")
+    except DeploymentError as exc:
+        assert exc.code == "DATABASE_SERVICE_OWNER_REQUIRED"
+    else:
+        raise AssertionError("Swarm DB removal accepted no service identity.")
+
+    DBDeployer().remove("db-owned", service_id="service-123")
+    assert observed == {"name": "db-owned", "service_id": "service-123"}
