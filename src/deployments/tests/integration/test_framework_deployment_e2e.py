@@ -51,7 +51,7 @@ def result():
 def _sources(framework: str, mode: str) -> dict[str, str]:
     if framework == "laravel":
         return {
-            "composer.json": '''{"name":"passdeployer/framework-e2e","type":"project","require":{"php":"^8.3","ext-pdo_mysql":"*","laravel/framework":"^13.0"},"autoload":{"psr-4":{"App\\\\":"app/"}},"config":{"optimize-autoloader":true,"sort-packages":true}}''',
+            "composer.json": '''{"name":"passdeployer/framework-e2e","type":"project","require":{"php":"^8.3","ext-pdo_mysql":"*","ext-mysqli":"*","laravel/framework":"^13.0"},"autoload":{"psr-4":{"App\\\\":"app/"}},"config":{"optimize-autoloader":true,"sort-packages":true}}''',
             "artisan": "#!/usr/bin/env php\n<?php\ndefine('LARAVEL_START', microtime(true));\nrequire __DIR__.'/vendor/autoload.php';\n$app=require_once __DIR__.'/bootstrap/app.php';\n$status=$app->handleCommand(new Symfony\\Component\\Console\\Input\\ArgvInput);\nexit($status);\n",
             "bootstrap/app.php": "<?php\nuse Illuminate\\Foundation\\Application;\nreturn Application::configure(basePath: dirname(__DIR__))->withRouting(web: __DIR__.'/../routes/web.php', health: '/up')->create();\n",
             "bootstrap/providers.php": "<?php\nreturn [];\n",

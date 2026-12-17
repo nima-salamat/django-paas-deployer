@@ -93,10 +93,19 @@ jobs:
             -Q base-images,deployments,operations > celery-worker.log 2>&1 &
           echo $! > celery-worker.pid
           for attempt in $(seq 1 60); do
+            if ! kill -0 "$(cat celery-worker.pid)" 2>/dev/null; then
+              echo "Celery worker exited before reporting ready."
+              cat celery-worker.log || true
+              exit 1
+            fi
             if grep -q "ready" celery-worker.log; then break; fi
             sleep 2
           done
-          grep -q "ready" celery-worker.log
+          if ! grep -q "ready" celery-worker.log; then
+            echo "Celery worker did not report ready within 120 seconds."
+            cat celery-worker.log || true
+            exit 1
+          fi
           celery -A config:celery_app inspect ping --timeout=10
       - name: Run actual deployment scenario
         run: |
