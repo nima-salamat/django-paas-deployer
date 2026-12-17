@@ -1,8 +1,8 @@
 """Opt-in Docker integration matrix through DeploymentOrchestrator.
 
 Run with PASSDEPLOYER_FRAMEWORK_E2E=1 and a disposable local Docker daemon.
-The app, database, network, and persistent database volume are labeled with
-PASSDEPLOYER_TEST_RUN_ID; cleanup verifies exact labels before removal.
+The app, database, network, database volume, and registry-backed application
+volume are labeled with a unique run identifier; cleanup verifies exact ownership.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from dataclasses import replace
 import docker
 import pytest
 
-from deployments.core.types import DeploymentConfig, NetworkSpec
+from deployments.core.types import DeploymentConfig, NetworkSpec, VolumeSpec
 
 pytestmark = [
     pytest.mark.deployment_integration,
@@ -211,6 +211,37 @@ def _published_url(container, port):
     return f"http://127.0.0.1:{bindings[0]['HostPort']}"
 
 
+def _assert_app_volume_file(container, path, value, *, create=False):
+    """Write/read a marker on the registry-backed application volume."""
+    command = "mkdir -p /data && "
+    if create:
+        command += f"printf '%s' '{value}' > '{path}' && "
+    command += f"test \"$(cat '{path}')\" = '{value}' && cat '{path}'"
+    result = container.exec_run(["/bin/sh", "-c", command], user="0")
+    output = result.output.decode("utf-8", "replace")
+    assert result.exit_code == 0, output
+    assert output == value, output
+
+
+def _redeployed_sources(framework: str, mode: str) -> dict[str, str]:
+    """Return a real framework source tree with a visibly changed health response."""
+    sources = _sources(framework, mode)
+    target, old, new = {
+        "fastapi": ("app.py", "'status':'ok'", "'status':'redeployed'"),
+        "flask": ("app.py", "jsonify(status='ok'", "jsonify(status='redeployed'"),
+        "django": ("config/views.py", "{'status':'ok'", "{'status':'redeployed'"),
+        "php": ("health/index.php", "['status'=>'ok'", "['status'=>'redeployed'"),
+        "laravel": ("routes/web.php", "['status'=>'ok'", "['status'=>'redeployed'"),
+    }[framework]
+    if old not in sources[target]:
+        raise AssertionError(
+            f"Could not prepare a meaningful {framework} redeployment: "
+            f"health response token {old!r} was not found in {target}."
+        )
+    sources[target] = sources[target].replace(old, new, 1)
+    return sources
+
+
 def _wait_database(container, engine, *, timeout=90):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -238,7 +269,7 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
     from deployments.core.manager.network_manager import Network
     from deploy.models import Deploy, DeployLog
     from plans.models import Plan
-    from services.models import PrivateNetwork, Service
+    from services.models import PrivateNetwork, Service, Volume as RegistryVolume
     from users.models import User
 
     client = docker.from_env(timeout=20)
@@ -255,6 +286,8 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
     name = None
     volume_name = f"vol-e2e-{slug}-db"
     network = volume = database = None
+    registry_volume_record = None
+    registry_volume_source = None
     source_zip = None
     app = None
     try:
@@ -269,6 +302,18 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         )
         name = service.get_docker_service_name()
         network = Network(network_name, "bridge", internal=False, attachable=True, labels=ownership).ensure()
+        # This is a real PaaS registry allocation, not an untracked Docker volume.
+        registry_volume_record = RegistryVolume.objects.create(
+            name=f"e2e-{uuid.uuid4().hex[:20]}",
+            user=tenant,
+            service=service,
+            default_bind="/data",
+            default_mode="rw",
+            service_attachments={str(service.pk): {"bind": "/data", "mode": "rw"}},
+            size_mb=64,
+        )
+        registry_volume_source = registry_volume_record.get_docker_volume_name()
+        # Keep the database disk independent so its data survives DB-container restarts.
         volume = client.volumes.create(name=volume_name, labels={"managed-by":"django-paas-deployer", **ownership})
         if engine == "postgres":
             db_image, db_path = "postgres:16", "/var/lib/postgresql/data"
@@ -277,7 +322,7 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         else:
             db_image, db_path = "mariadb:11.8", "/var/lib/mysql"
             db_env = {"MARIADB_DATABASE":"framework_e2e", "MARIADB_USER":"framework_e2e", "MARIADB_PASSWORD":"framework-e2e-password", "MARIADB_ROOT_PASSWORD":"root-framework-e2e-password"}
-            env = {"DB_HOST":db_name, "DB_PORT":"3306", "DB_USER":"framework_e2e", "DB_PASSWORD":"framework-e2e-password", "DB_DATABASE":"framework_e2e"}
+            env = {"DB_HOST":db_name, "DB_PORT":"3306", "DB_USER":"framework_e2e", "DB_USERNAME":"framework_e2e", "DB_PASSWORD":"framework-e2e-password", "DB_DATABASE":"framework_e2e"}
         database = client.containers.run(db_image, name=db_name, detach=True, network=network_name,
                                         environment=db_env, volumes={volume_name:{"bind":db_path,"mode":"rw"}},
                                         labels={"managed-by":"django-paas-deployer", **ownership})
@@ -291,7 +336,11 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
                 archive.writestr(path, content)
         port = 80 if framework == "php" else 8000
         marker = case
-        env.update({"APP_MARKER":marker, "E2E_FRAMEWORK":framework})
+        env.update({
+            "APP_MARKER": marker,
+            "E2E_FRAMEWORK": framework,
+            "APP_KEY": "base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        })
         if framework == "django":
             env["DJANGO_SETTINGS_MODULE"] = "config.settings"
         deployment = Deploy.objects.create(name=name[:50], service=service, version="1.00")
@@ -304,7 +353,17 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
             name=name, tag="test", zip_path=source_zip,
             dockerfile_template=dockerfile,
             max_cpu=1, max_ram=768, networks=[NetworkSpec(network_name, "bridge", internal=False)],
-            volumes=[], port=port, read_only=False, platform=framework, platform_type="app",
+            volumes=[
+                VolumeSpec(
+                    source=registry_volume_source,
+                    target="/data",
+                    mode="rw",
+                    mount_type="volume",
+                    create=True,
+                    size_mb=int(registry_volume_record.size_mb),
+                )
+            ],
+            port=port, read_only=False, platform=framework, platform_type="app",
             runtime_version="8.3" if framework in {"php", "laravel"} else "3.11", server_type=server_type or None,
             environment=env, runtime_options={"exposed_ports":{f"{port}/tcp":{}}, "port_bindings":{f"{port}/tcp":[{"HostIp":"127.0.0.1","HostPort":"0"}]}},
             labels={**ownership, "deployment.id":str(deployment.pk), "service.id":str(service.pk)},
@@ -327,7 +386,20 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         assert ports and ports[0]["HostIp"] in {"127.0.0.1", "0.0.0.0"}, ports
         base = _published_url(app, port)
         initial_health = _http(base+"/health")
-        assert initial_health["marker"] == marker
+        assert initial_health["status"] == "ok" and initial_health["marker"] == marker
+        app_volume = client.volumes.get(registry_volume_source)
+        app_volume.reload()
+        app_volume_labels = dict(app_volume.attrs.get("Labels") or {})
+        assert app_volume_labels.get("passdeployer.test_run") == case, app_volume_labels
+        assert app_volume_labels.get("passdeployer.volume") == str(registry_volume_record.pk), app_volume_labels
+        assert app_volume_labels.get("passdeployer.user") == str(tenant.pk), app_volume_labels
+        mounts = app.attrs.get("Mounts") or []
+        assert any(
+            mount.get("Destination") == "/data" and mount.get("Name") == registry_volume_source
+            for mount in mounts
+        ), mounts
+        app_volume_marker = f"/data/marker-{uuid.uuid4().hex}.txt"
+        _assert_app_volume_file(app, app_volume_marker, marker, create=True)
         data = _http(base+"/db")
         assert data["database"] == marker and data["crud"] == ["create","read","update","delete"], data
         if framework in {"php", "laravel"}:
@@ -347,7 +419,28 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         service.refresh_from_db()
         assert service.status == "stopped" and service.desired_state == "stopped"
         assert app.reload() is None and app.status == "exited"
-        Container(name).start()
+        # Queue and execute the real restart worker with a lifecycle generation fence.
+        from core.global_settings.config import SERVICE_STATUS_CHOICES
+        from deployments.core.state.manager import StateManager
+        from services.lifecycle import bump_lifecycle
+        restart_generation = bump_lifecycle(service.pk, desired_state="running")
+        restart_task_id = str(uuid.uuid4())
+        StateManager.transition_service(
+            service.pk,
+            SERVICE_STATUS_CHOICES.QUEUED,
+            update_fields={"task_id": restart_task_id},
+        )
+        from deployments.celery.tasks import restart_service
+        restart_result = restart_service.apply(
+            args=[str(service.pk)],
+            kwargs={"expected_lifecycle_generation": restart_generation},
+            task_id=restart_task_id,
+            throw=True,
+        )
+        assert restart_result.successful(), restart_result.result
+        service.refresh_from_db()
+        assert service.status == SERVICE_STATUS_CHOICES.RUNNING
+        assert service.desired_state == "running" and service.task_id is None
         app.reload()
         assert app.status == "running"
         base = _published_url(app, port)
@@ -355,9 +448,7 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         assert restarted_health["marker"] == marker
         if framework == "fastapi":
             assert restarted_health["boot"] != initial_health["boot"]
-        service.status = "running"
-        service.desired_state = "running"
-        service.save(update_fields=["status", "desired_state"])
+        _assert_app_volume_file(app, app_volume_marker, marker)
         assert _http(base+"/db")["database"] == marker
 
         # Restart the independently owned database container and verify both
@@ -367,6 +458,8 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         assert _wait_http(base+"/db")["database"] == marker
 
         # Exercise Docker's restart policy after an unexpected process kill.
+        # The boot identity is FastAPI-specific; all frameworks still verify
+        # their configured restart policy above and their lifecycle task below.
         if framework == "fastapi":
             before_crash_boot = _wait_http(base+"/health")["boot"]
             before_restart_count = int(app.attrs.get("RestartCount", 0))
@@ -377,8 +470,6 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
                     ["python", "-c", "import os; os.kill(1, 9)"], user="0"
                 )
             except docker.errors.DockerException as exc:
-                # Docker may close the exec session when PID 1 exits; this is
-                # expected for the simulated process crash.
                 crash_error = str(exc)
             deadline = time.monotonic() + 60
             recovered_health = None
@@ -410,55 +501,64 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
             )
             base = _published_url(app, port)
             assert recovered_health["marker"] == marker
+            _assert_app_volume_file(app, app_volume_marker, marker)
 
-            # Change application code and environment, then exercise the
-            # orchestrator's actual replacement path.
-            redeployed_sources = _sources(framework, server_type)
-            redeployed_sources["app.py"] = redeployed_sources["app.py"].replace(
-                "'status':'ok'", "'status':'redeployed'"
-            )
-            with zipfile.ZipFile(source_zip, "w", zipfile.ZIP_DEFLATED) as archive:
-                for path, content in redeployed_sources.items():
-                    archive.writestr(path, content)
-            second_deploy = Deploy.objects.create(name=name[:50], service=service, version="1.01")
-            second_config = replace(
-                config,
-                tag="test-v2",
-                environment={**env, "APP_MARKER": marker + "-v2"},
-                labels={**ownership, "deployment.id":str(second_deploy.pk), "service.id":str(service.pk)},
-            )
-            second_result = DeploymentOrchestrator(
-                deployment_id=str(second_deploy.pk)
-            ).deploy(second_config)
-            assert second_result.success, second_result
-            app = client.containers.get(name)
-            base = _published_url(app, port)
-            health = _wait_http(base+"/health")
-            assert health["status"] == "redeployed" and health["marker"] == marker + "-v2", health
-            # Marker rows are insert-once; the DB data should remain from v1.
-            assert _http(base+"/db")["database"] == marker
+        # Redeploy every framework/runtime through the real orchestrator.
+        redeployed_sources = _redeployed_sources(framework, server_type)
+        with zipfile.ZipFile(source_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+            for path, content in redeployed_sources.items():
+                archive.writestr(path, content)
+        second_deploy = Deploy.objects.create(
+            name=f"{name[:39]}-v2",
+            service=service,
+            version="1.01",
+        )
+        second_config = replace(
+            config,
+            tag="test-v2",
+            environment={**env, "APP_MARKER": marker + "-v2"},
+            labels={**ownership, "deployment.id":str(second_deploy.pk), "service.id":str(service.pk)},
+        )
+        second_result = DeploymentOrchestrator(
+            deployment_id=str(second_deploy.pk)
+        ).deploy(second_config)
+        assert second_result.success, second_result
+        app = client.containers.get(name)
+        assert _labels(app).get("passdeployer.test_run") == case
+        base = _published_url(app, port)
+        health = _wait_http(base+"/health")
+        assert health["status"] == "redeployed" and health["marker"] == marker + "-v2", health
+        assert _http(base+"/db")["database"] == marker
+        _assert_app_volume_file(app, app_volume_marker, marker)
 
-            # A bad replacement must fail and restore the last healthy app.
-            failed_deploy = Deploy.objects.create(name=name[:50], service=service, version="1.02")
-            failed_config = replace(
-                second_config,
-                tag="test-failed",
-                entry_point="exit 29",
-                labels={**ownership, "deployment.id":str(failed_deploy.pk), "service.id":str(service.pk)},
-            )
-            failed_result = DeploymentOrchestrator(
-                deployment_id=str(failed_deploy.pk)
-            ).deploy(failed_config)
-            assert not failed_result.success, failed_result
-            assert failed_result.rollback_performed and not failed_result.rollback_failed, failed_result
-            app = client.containers.get(name)
-            base = _published_url(app, port)
-            assert _wait_http(base+"/health") == health
+        # A bad readiness path fails after the candidate starts, forcing the
+        # orchestrator to restore the previous healthy runtime for every platform.
+        failed_deploy = Deploy.objects.create(
+            name=f"{name[:34]}-failed",
+            service=service,
+            version="1.02",
+        )
+        failed_config = replace(
+            second_config,
+            tag="test-failed",
+            healthcheck_path="/__passdeployer_forced_failure__",
+            health_timeout=12,
+            labels={**ownership, "deployment.id":str(failed_deploy.pk), "service.id":str(service.pk)},
+        )
+        failed_result = DeploymentOrchestrator(
+            deployment_id=str(failed_deploy.pk)
+        ).deploy(failed_config)
+        assert not failed_result.success, failed_result
+        assert failed_result.rollback_performed and not failed_result.rollback_failed, failed_result
+        app = client.containers.get(name)
+        base = _published_url(app, port)
+        assert _wait_http(base+"/health") == health
+        _assert_app_volume_file(app, app_volume_marker, marker)
 
         logs = app.logs(tail=250).decode("utf-8", "replace")
         assert "Traceback (most recent call last)" not in logs, logs
         assert "Fatal error" not in logs, logs
-        app_image = client.images.get(config.image_ref)
+        app_image = client.images.get(second_config.image_ref)
         assert app_image.attrs["Config"]["Labels"].get("passdeployer.test_run") == case
         # Delete the stopped service through its lifecycle cleanup path, then
         # confirm that the app container is gone in Docker.
@@ -485,6 +585,19 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
                     client.images.remove(image.id, force=False)
         except Exception as exc:
             failures.append(f"owned app images: {exc}")
+        if registry_volume_record is not None and registry_volume_source:
+            try:
+                from deployments.core.manager.volume_manager import Volume as DockerVolume
+                DockerVolume(
+                    name=registry_volume_source,
+                    require_managed=True,
+                    service_id=str(service.pk),
+                    volume_id=str(registry_volume_record.pk),
+                    user_id=str(tenant.pk),
+                    test_run_id=case,
+                ).remove()
+            except Exception as exc:
+                failures.append(f"owned PaaS application volume: {exc}")
         if volume is not None:
             try:
                 volume.reload()

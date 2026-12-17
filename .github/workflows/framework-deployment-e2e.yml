@@ -1,6 +1,8 @@
 name: Framework deployment E2E
 
 on:
+  push:
+    branches: [master]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -42,16 +44,6 @@ jobs:
           --label passdeployer.test_run=gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}
           --health-cmd="redis-cli ping"
           --health-interval=5s --health-timeout=5s --health-retries=20
-      mariadb:
-        image: mariadb:11.8
-        env:
-          MARIADB_ROOT_PASSWORD: paas_ci
-          MARIADB_DATABASE: paas_ci
-        ports: [3306:3306]
-        options: >-
-          --label passdeployer.test_run=gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}
-          --health-cmd="healthcheck.sh --connect --innodb_initialized"
-          --health-interval=5s --health-timeout=5s --health-retries=30
     env:
       DJANGO_SETTINGS_MODULE: config.settings_e2e
       SECRET_KEY: framework-e2e-ci-only-secret
@@ -82,12 +74,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install pytest pytest-django
       - name: Prepare isolated control and worker databases
         env:
           PGPASSWORD: paas_ci
         run: |
           set -euxo pipefail
-          createdb -h 127.0.0.1 -U paas_ci deployment_logs
           createdb -h 127.0.0.1 -U paas_ci test_paas_ci
           createdb -h 127.0.0.1 -U paas_ci test_deployment_logs
           DB_NAME=test_paas_ci python manage.py migrate --noinput

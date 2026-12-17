@@ -296,6 +296,7 @@ class DeploymentOrchestrator:
                 service_id=service_id,
                 application_id=str((config.labels or {}).get("application.id") or "") or None,
                 deployment_id=str((config.labels or {}).get("deployment.id") or "") or None,
+                test_run_id=str((config.labels or {}).get("passdeployer.test_run") or "") or None,
             )
             from dataclasses import replace as _replace
             config = _replace(config, volumes=effective_volumes)
