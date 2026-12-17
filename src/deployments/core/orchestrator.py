@@ -1280,7 +1280,7 @@ class DeploymentOrchestrator:
 
     @staticmethod
     def _assert_rolling_port_compatible(existing: Container, config: DeploymentConfig) -> None:
-        """Reject legacy start-first replacement when host ports would collide."""
+        """Reject legacy start-first replacement when host sockets would collide."""
         desired = dict((config.runtime_options or {}).get("port_bindings") or {})
         if not desired:
             return
@@ -1297,21 +1297,60 @@ class DeploymentOrchestrator:
             )
         current = ((info.get("HostConfig") or {}).get("PortBindings") or {})
         collisions = []
+
+        def _host_addresses_overlap(left: str, right: str) -> bool:
+            # Docker's empty HostIp and wildcard addresses reserve all local
+            # interfaces. Treat them as overlapping every concrete address.
+            wildcard = {"", "0.0.0.0", "::", "[::]"}
+            left = str(left or "").strip().lower()
+            right = str(right or "").strip().lower()
+            return left == right or left in wildcard or right in wildcard
+
+        # Host socket allocation is independent of the container-side port.
+        # A service changing 8000/tcp to 9000/tcp can still collide with the
+        # previous service if both request 127.0.0.1:18765/tcp.
+        old_bindings = []
+        for old_container_port, old_items in current.items():
+            old_protocol = str(old_container_port).rsplit("/", 1)[-1].lower()
+            for old_binding in old_items or []:
+                old_port = str(old_binding.get("HostPort") or "").strip()
+                if not old_port or old_port == "0":
+                    continue
+                old_bindings.append(
+                    {
+                        "container_port": str(old_container_port),
+                        "host_port": old_port,
+                        "protocol": old_protocol,
+                        "host_ip": str(old_binding.get("HostIp") or ""),
+                    }
+                )
+
         for container_port, bindings in desired.items():
+            protocol = str(container_port).rsplit("/", 1)[-1].lower()
             for binding in bindings or []:
                 host_port = str(binding.get("HostPort") or "").strip()
-                protocol = str(container_port).rsplit("/", 1)[-1].lower()
-                # Docker uses HostPort="0" to request an ephemeral port.
-                # The daemon records that request in HostConfig.PortBindings,
-                # while the actual assigned port is exposed separately under
-                # NetworkSettings.Ports. Treating two "0" requests as the same
-                # fixed port falsely blocks safe start-first replacements.
+                # HostPort=0 asks Docker to allocate an ephemeral port. The
+                # actual port is available only after create; two zero values
+                # are not a collision and must be safe for start-first replace.
                 if not host_port or host_port == "0":
                     continue
-                for old_binding in current.get(container_port, []) or []:
-                    old_port = str(old_binding.get("HostPort") or "")
-                    if old_port == host_port:
-                        collisions.append({"container_port": container_port, "host_port": host_port, "protocol": protocol})
+                host_ip = str(binding.get("HostIp") or "")
+                for old_binding in old_bindings:
+                    if (
+                        old_binding["host_port"] == host_port
+                        and old_binding["protocol"] == protocol
+                        and _host_addresses_overlap(old_binding["host_ip"], host_ip)
+                    ):
+                        collisions.append(
+                            {
+                                "container_port": str(container_port),
+                                "existing_container_port": old_binding["container_port"],
+                                "host_port": host_port,
+                                "protocol": protocol,
+                                "host_ip": host_ip or "0.0.0.0",
+                                "existing_host_ip": old_binding["host_ip"] or "0.0.0.0",
+                            }
+                        )
         if collisions:
             raise DeploymentError(
                 "The legacy runtime cannot perform a start-first replacement with the same published host port.",
