@@ -2876,6 +2876,11 @@ class DBDeployer:
                         if deployment_id
                         else {}
                     ),
+                    **(
+                        {"passdeployer.test_run": str(cfg["passdeployer.test_run"])}
+                        if cfg.get("passdeployer.test_run")
+                        else {}
+                    ),
                 },
             )
 

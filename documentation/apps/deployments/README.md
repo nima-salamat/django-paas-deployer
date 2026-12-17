@@ -71,6 +71,7 @@ This package does not own tenant desired state, catalog definitions, plan policy
 - [Database deployments](execution/10-database-deployments.md)
 - [Testing, contracts and invariants](execution/11-testing-contracts-and-invariants.md)
 - [Framework deployment E2E evidence and limitations](../../framework-deployment-e2e-report.md)
+- [Database deployment E2E evidence and limitations](../../database-deployment-e2e-report.md)
 - [Models](models.md)
 - [Tests](tests.md)
 
