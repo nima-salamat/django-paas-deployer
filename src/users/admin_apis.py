@@ -319,6 +319,11 @@ class AdminUserListAPIView(APIView):
             u_new.is_superuser = False
 
         u_new.save()
+        # Keep the one-to-one permission record present for every user created
+        # through the admin API. An empty rule list grants no permissions, but
+        # makes the permission relation explicit and avoids missing reverse
+        # relations in consumers that inspect user.rule.
+        Rule.objects.get_or_create(user=u_new, defaults={"rules": []})
         try:
             from core.app_cache import invalidate_all_users_admin
             invalidate_all_users_admin()

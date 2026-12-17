@@ -9,6 +9,7 @@ from core.global_settings.config import COLOR_CHOICES, PaymentChoices
 from users.validators import ImageValidator
 import uuid
 import random
+from decimal import Decimal
 
 
 
@@ -116,7 +117,10 @@ class Receipt(models.Model):
     def change_balance(cls, receipt):
         with transaction.atomic():
             user = receipt.user
-            user.balance += receipt.amount
+            # Newly-created model instances may still hold the integer field
+            # default (0), while unsaved DecimalField input can remain a string
+            # on the Receipt instance. Normalize both operands before addition.
+            user.balance = Decimal(str(user.balance or 0)) + Decimal(str(receipt.amount or 0))
             receipt.status = PaymentChoices.PAYED
             user.save()
             receipt.save()

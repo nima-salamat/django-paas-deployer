@@ -32,7 +32,7 @@ class AuthModelInvariantTests(TestCase):
         second.refresh_from_db()
         self.assertFalse(first.is_active)
         self.assertTrue(second.is_active)
-        self.assertIs(LoginSettings.get_solo(), second)
+        self.assertEqual(LoginSettings.get_solo().pk, second.pk)
 
     def test_login_settings_rejects_disabling_all_identifiers(self):
         settings = LoginSettings(
@@ -151,6 +151,9 @@ class AuthAdminPermissionAPITests(TestCase):
         staff_rule = Rule.objects.get(user=self.staff)
         staff_rule.rules = ["login_settings.view", "login_settings.manage"]
         staff_rule.save()
+        # force_authenticate reuses this in-memory user between requests; clear
+        # a cached missing reverse OneToOne relation as a new request would.
+        self.staff.refresh_from_db()
 
         allowed = self.client.patch(
             "/auth/api/admin/login-settings/",

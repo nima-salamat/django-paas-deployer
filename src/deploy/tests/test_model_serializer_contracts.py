@@ -94,8 +94,10 @@ class DeployModelAndSerializerTests(TestCase):
             data={"version": 2},
             partial=True,
         )
-        # version alone is mutable; executable fields are protected.
-        self.assertTrue(serializer.is_valid(), serializer.errors)
+        # A revision-bound deployment is immutable as a whole: version,
+        # source archive and executable config cannot be edited in place.
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("revision", serializer.errors)
 
         serializer = DeploySerializer(
             instance=deploy,

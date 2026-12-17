@@ -13,7 +13,7 @@ User = get_user_model()
 
 class TicketModelSerializerInvariantTests(TestCase):
     def setUp(self):
-        self.user = User.objects.create_user(username="ticket-serializer", password="password123")
+        self.user = User.objects.create_user(username="ticket-serializer", email=None, password="password123")
         self.department = Department.objects.create(name="Support", slug="support-test")
 
     def test_department_generates_unique_slug_when_missing(self):
@@ -68,9 +68,9 @@ class TicketModelSerializerInvariantTests(TestCase):
 class TicketPermissionMatrixTests(TestCase):
     def setUp(self):
         self.factory = APIRequestFactory()
-        self.owner = User.objects.create_user(username="ticket-owner", password="password123")
-        self.staff = User.objects.create_user(username="ticket-staff", password="password123", is_staff=True)
-        self.stranger = User.objects.create_user(username="ticket-stranger", password="password123")
+        self.owner = User.objects.create_user(username="ticket-owner", email=None, password="password123")
+        self.staff = User.objects.create_user(username="ticket-staff", email=None, password="password123", is_staff=True)
+        self.stranger = User.objects.create_user(username="ticket-stranger", email=None, password="password123")
         self.superuser = User.objects.create_superuser(username="ticket-super", email="super@example.com", password="password123")
         self.department = Department.objects.create(name="Tech")
         self.ticket = Ticket.objects.create(
@@ -97,7 +97,7 @@ class TicketPermissionMatrixTests(TestCase):
         permission = CanManageTicket()
         self.assertTrue(permission.has_object_permission(self.request(self.staff), None, self.ticket))
 
-        other_staff = User.objects.create_user(username="ticket-other-staff", password="password123", is_staff=True)
+        other_staff = User.objects.create_user(username="ticket-other-staff", email=None, password="password123", is_staff=True)
         self.assertFalse(
             permission.has_object_permission(self.request(other_staff), None, self.ticket)
         )
