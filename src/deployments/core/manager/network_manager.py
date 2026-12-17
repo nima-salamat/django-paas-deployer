@@ -25,7 +25,10 @@ class Network(Client):
                 internal=self.internal,
                 attachable=self.attachable,
                 check_duplicate=True,
-                labels={"managed-by": "django-paas-deployer", **self.labels},
+                # Reserved ownership labels are server-controlled. Caller labels
+                # may add run metadata but cannot make a managed network appear
+                # owned by an arbitrary principal.
+                labels={**self.labels, "managed-by": "django-paas-deployer"},
             )
             logger.info("Network '%s' created with driver '%s'", self.name, self.driver)
             return network
