@@ -311,6 +311,84 @@ def _mysql_string(value: str) -> str:
     )
 
 
+def _database_container_labels(container) -> dict[str, str]:
+    """Return normalized Docker labels for a raw database container."""
+    labels = getattr(container, "labels", None)
+    if not isinstance(labels, dict):
+        attrs = getattr(container, "attrs", {}) or {}
+        labels = (attrs.get("Config") or {}).get("Labels") or {}
+    return {str(key): str(value) for key, value in dict(labels or {}).items()}
+
+
+def _assert_database_container_identity(
+    container,
+    *,
+    container_name: str,
+    platform: str | None = None,
+    service_id: str | None = None,
+) -> dict[str, str]:
+    """Prove a named Docker container is a PassDeployer database before mutation.
+
+    Older managed database containers predate the explicit service.id label.
+    They may be adopted only when both the managed-by and database-platform
+    labels match the canonical service container name. A present but
+    mismatched service identity is never treated as legacy.
+    """
+    labels = _database_container_labels(container)
+    if labels.get("managed-by") != "django-paas-deployer":
+        raise DeploymentError(
+            f"Refusing to mutate database container '{container_name}': it is not owned by PassDeployer.",
+            stage="container_ownership",
+            code="DATABASE_CONTAINER_OWNERSHIP_MISMATCH",
+            details={"container": container_name, "labels": labels},
+        )
+    if labels.get("platform-type") != "DB":
+        raise DeploymentError(
+            f"Refusing to mutate container '{container_name}': it is not marked as a database runtime.",
+            stage="container_ownership",
+            code="DATABASE_CONTAINER_OWNERSHIP_MISMATCH",
+            details={"container": container_name, "labels": labels},
+        )
+    if platform and labels.get("platform") != str(platform):
+        raise DeploymentError(
+            f"Refusing to mutate database container '{container_name}' for a different platform.",
+            stage="container_ownership",
+            code="DATABASE_CONTAINER_PLATFORM_MISMATCH",
+            details={
+                "container": container_name,
+                "expected_platform": str(platform),
+                "actual_platform": labels.get("platform"),
+            },
+        )
+    owner = labels.get("service.id") or labels.get("passdeployer.service")
+    if owner and service_id and owner != str(service_id):
+        raise DeploymentError(
+            f"Refusing to mutate database container '{container_name}': service ownership does not match.",
+            stage="container_ownership",
+            code="DATABASE_CONTAINER_OWNERSHIP_MISMATCH",
+            details={
+                "container": container_name,
+                "expected_service_id": str(service_id),
+                "actual_service_id": owner,
+            },
+        )
+    # A modern service-owned database must carry its owner label. The only
+    # accepted ownerless record is a pre-label legacy container with exact
+    # PassDeployer + DB + platform provenance and the canonical service name.
+    if service_id and not owner and (
+        labels.get("managed-by") != "django-paas-deployer"
+        or labels.get("platform-type") != "DB"
+        or not labels.get("platform")
+    ):
+        raise DeploymentError(
+            f"Refusing to adopt legacy database container '{container_name}' without sufficient provenance.",
+            stage="container_ownership",
+            code="DATABASE_CONTAINER_OWNERSHIP_UNKNOWN",
+            details={"container": container_name, "labels": labels},
+        )
+    return labels
+
+
 def _safe_bool(value: Any) -> bool:
     return str(value or "").strip().lower() in {
         "1",
@@ -2501,6 +2579,12 @@ class DBDeployer:
             )
 
             old_container.reload()
+            _assert_database_container_identity(
+                old_container,
+                container_name=container_name,
+                platform=platform,
+                service_id=service_id,
+            )
 
             if old_container.status == "running":
 
@@ -2773,12 +2857,25 @@ class DBDeployer:
                 stdin_open=True,
 
                 labels={
-                    "managed-by":
-                        "django-paas-deployer",
-                    "platform":
-                        platform,
-                    "platform-type":
-                        "DB",
+                    "managed-by": "django-paas-deployer",
+                    "platform": platform,
+                    "platform-type": "DB",
+                    **(
+                        {
+                            "service.id": str(service_id),
+                            "passdeployer.service": str(service_id),
+                        }
+                        if service_id
+                        else {}
+                    ),
+                    **(
+                        {
+                            "deployment.id": str(deployment_id),
+                            "passdeployer.deployment": str(deployment_id),
+                        }
+                        if deployment_id
+                        else {}
+                    ),
                 },
             )
 
@@ -3169,6 +3266,8 @@ class DBDeployer:
     def remove(
         self,
         container_name: str,
+        *,
+        service_id: str | None = None,
     ) -> bool:
 
         if swarm_enabled():
@@ -3195,6 +3294,11 @@ class DBDeployer:
             )
 
             container.reload()
+            _assert_database_container_identity(
+                container,
+                container_name=container_name,
+                service_id=service_id,
+            )
 
             if container.status == "running":
 

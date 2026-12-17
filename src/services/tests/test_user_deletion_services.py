@@ -225,7 +225,8 @@ class ServiceUserDeletionTests(TestCase):
             delete_deploy_before_delete_service(Service, service)
 
         db_deployer_cls.return_value.remove.assert_called_once_with(
-            service.get_docker_service_name()
+            service.get_docker_service_name(),
+            service_id=str(service.pk),
         )
 
     def test_private_network_delete_is_blocked_by_primary_service_reference(self):

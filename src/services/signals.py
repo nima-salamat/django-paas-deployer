@@ -172,7 +172,7 @@ def cleanup_service_resources(service: Service) -> None:
                     f"Failed to remove DB Swarm runtime for service '{service.name}'."
                 ) from exc
         else:
-            DBDeployer().remove(service_name)
+            DBDeployer().remove(service_name, service_id=str(service.pk))
     elif swarm_enabled():
         try:
             SwarmRuntime().remove_service_group(str(service.pk))

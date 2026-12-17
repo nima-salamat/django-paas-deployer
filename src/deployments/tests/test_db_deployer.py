@@ -191,3 +191,109 @@ def test_db_default_volume_is_created_for_data_directory_when_side_volume_exists
     assert result["target"] == "/var/lib/postgresql/data"
     assert manager.create.call_args.kwargs["default_bind"] == "/var/lib/postgresql/data"
 
+
+
+
+def test_database_container_identity_requires_passdeployer_database_provenance():
+    from deployments.common.exceptions import DeploymentError
+    from deployments.core.db_deployer import _assert_database_container_identity
+
+    labels = {
+        "managed-by": "django-paas-deployer",
+        "platform-type": "DB",
+        "platform": "mariadb",
+        "service.id": "service-123",
+        "passdeployer.service": "service-123",
+    }
+    container = SimpleNamespace(labels=labels, attrs={})
+
+    assert _assert_database_container_identity(
+        container,
+        container_name="db-service-123",
+        platform="mariadb",
+        service_id="service-123",
+    ) == labels
+
+    for bad_labels in (
+        {**labels, "service.id": "another-service"},
+        {**labels, "managed-by": "untrusted"},
+        {**labels, "platform-type": "APP"},
+        {**labels, "platform": "postgresql"},
+    ):
+        candidate = SimpleNamespace(labels=bad_labels, attrs={})
+        try:
+            _assert_database_container_identity(
+                candidate,
+                container_name="db-service-123",
+                platform="mariadb",
+                service_id="service-123",
+            )
+        except DeploymentError:
+            continue
+        raise AssertionError(f"Unowned database container accepted: {bad_labels!r}")
+
+
+def test_database_container_identity_accepts_strict_legacy_managed_database():
+    from deployments.core.db_deployer import _assert_database_container_identity
+
+    legacy = SimpleNamespace(
+        labels={
+            "managed-by": "django-paas-deployer",
+            "platform-type": "DB",
+            "platform": "postgresql",
+        },
+        attrs={},
+    )
+    _assert_database_container_identity(
+        legacy,
+        container_name="db-legacy-service",
+        platform="postgresql",
+        service_id="service-legacy",
+    )
+
+
+def test_database_container_identity_rejects_ownerless_unknown_container():
+    from deployments.common.exceptions import DeploymentError
+    from deployments.core.db_deployer import _assert_database_container_identity
+
+    unknown = SimpleNamespace(
+        labels={"managed-by": "django-paas-deployer"},
+        attrs={},
+    )
+    try:
+        _assert_database_container_identity(
+            unknown,
+            container_name="db-suspect",
+            service_id="service-123",
+        )
+    except DeploymentError as exc:
+        assert exc.code == "DATABASE_CONTAINER_OWNERSHIP_MISMATCH"
+    else:
+        raise AssertionError("An unclassified container was accepted as a database runtime.")
+
+
+def test_database_remove_validates_owner_before_stopping_or_deleting():
+    from deployments.common.exceptions import DeploymentError
+    container = MagicMock()
+    container.status = "running"
+    container.labels = {
+        "managed-by": "django-paas-deployer",
+        "platform-type": "DB",
+        "platform": "mariadb",
+        "service.id": "another-service",
+    }
+    client = MagicMock()
+    client.containers.get.return_value = container
+
+    with patch("deployments.core.db_deployer.swarm_enabled", return_value=False), \
+         patch("deployments.core.db_deployer.Client") as client_cls:
+        client_cls.return_value.return_value = client
+        try:
+            DBDeployer().remove("db-service-123", service_id="service-123")
+        except DeploymentError as exc:
+            assert exc.code == "DATABASE_CONTAINER_OWNERSHIP_MISMATCH"
+        else:
+            raise AssertionError("DBDeployer removed a database owned by another service.")
+
+    container.stop.assert_not_called()
+    container.remove.assert_not_called()
