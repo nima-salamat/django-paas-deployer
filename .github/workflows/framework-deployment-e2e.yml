@@ -45,6 +45,7 @@ jobs:
           --health-cmd="redis-cli ping"
           --health-interval=5s --health-timeout=5s --health-retries=20
     env:
+      PYTHONPATH: src
       DJANGO_SETTINGS_MODULE: config.settings_e2e
       SECRET_KEY: framework-e2e-ci-only-secret
       DEBUG: "1"
