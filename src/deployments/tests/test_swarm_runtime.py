@@ -145,13 +145,18 @@ class ContainerRuntimeEnvironmentTests(unittest.TestCase):
         binds = {
             "managed-volume-123": {"bind": "/data", "mode": "rw"},
         }
+        untrusted_bind = {
+            "/var/run/docker.sock": {"bind": "/host-docker.sock", "mode": "rw"},
+        }
         with patch("deployments.core.manager.client_manager.get_docker_client"):
             container = Container(
                 name="host-config-managed-volumes",
                 volumes=binds,
+                extra_host_config={"binds": untrusted_bind},
             )
             no_volumes = Container(name="host-config-no-volumes")
 
+        # Only the VolumeMountManager-produced map is allowed through.
         self.assertEqual(container._host_config_kwargs()["binds"], binds)
         self.assertNotIn("binds", no_volumes._host_config_kwargs())
 

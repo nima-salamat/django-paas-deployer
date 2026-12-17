@@ -269,8 +269,9 @@ class Container(Client):
             kwargs["tmpfs"] = dict(self.extra_host_config["tmpfs"])
 
         # Deliberately do not merge arbitrary host config. Values such as
-        # privileged, devices, binds, pid_mode, network_mode, cap_add and
-        # security_opt are security boundaries and are server-owned.
+        # privileged, devices, pid_mode, network_mode, cap_add and security_opt
+        # are security boundaries and are server-owned. Bind mounts are handled
+        # separately above and can only come from VolumeMountManager validation.
 
         return kwargs
 
