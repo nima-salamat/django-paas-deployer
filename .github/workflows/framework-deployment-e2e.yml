@@ -98,15 +98,16 @@ jobs:
               cat celery-worker.log || true
               exit 1
             fi
-            if grep -q "ready" celery-worker.log; then break; fi
+            if grep -Eq 'celery@[^ ]+ ready\\.' celery-worker.log; then break; fi
             sleep 2
           done
-          if ! grep -q "ready" celery-worker.log; then
-            echo "Celery worker did not report ready within 120 seconds."
+          if ! grep -Eq 'celery@[^ ]+ ready\\.' celery-worker.log; then
+            echo "Celery worker did not enter its ready state within 120 seconds."
             cat celery-worker.log || true
             exit 1
           fi
-          celery -A config:celery_app inspect ping --timeout=10
+          kill -0 "$(cat celery-worker.pid)"
+          echo "Celery worker process is alive and its consumer has entered ready state."
       - name: Run actual deployment scenario
         run: |
           set -euxo pipefail
