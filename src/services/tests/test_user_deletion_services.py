@@ -9,6 +9,7 @@ from deploy.models import Deploy, DeploymentStatusChoices
 from plans.models import Plan
 from services.models import (
     Service,
+    PrivateNetwork,
     ServiceEndpoint,
     ServiceEnvironmentVariable,
     ServiceProcess,
@@ -44,10 +45,15 @@ class ServiceUserDeletionTests(TestCase):
             price_per_hour=0,
             storage_type=StorageTypeChoices.SSD,
         )
+        self.network = PrivateNetwork.objects.create(
+            user=self.user,
+            name="service-delete-network",
+        )
         self.service = Service.objects.create(
             name="service-delete",
             user=self.user,
             plan=self.plan,
+            network=self.network,
         )
 
     def test_service_owned_state_cascades_and_runtime_cleanup_signal_runs(self):
@@ -214,6 +220,7 @@ class ServiceUserDeletionTests(TestCase):
             name="database-delete-service",
             user=self.user,
             plan=db_plan,
+            network=self.network,
         )
 
         with patch("services.signals._cancel_active_deployments_for_service"), \

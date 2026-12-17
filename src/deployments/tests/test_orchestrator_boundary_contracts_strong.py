@@ -154,7 +154,14 @@ class OrchestratorBoundaryContracts(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "LEGACY_START_FIRST_PORT_CONFLICT")
         self.assertEqual(
             ctx.exception.details["collisions"],
-            [{"container_port": "8000/tcp", "host_port": "18765", "protocol": "tcp"}],
+            [{
+                "container_port": "8000/tcp",
+                "existing_container_port": "8000/tcp",
+                "host_port": "18765",
+                "protocol": "tcp",
+                "host_ip": "127.0.0.1",
+                "existing_host_ip": "127.0.0.1",
+            }],
         )
 
     def test_rolling_replacement_allows_fixed_port_when_old_container_used_ephemeral(self):

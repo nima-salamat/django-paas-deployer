@@ -865,8 +865,11 @@ class PythonSrcLayoutImportPathTests(unittest.TestCase):
             Config(),
             None,
         )
-        self.assertIn("uvicorn app.main:app", out)
-        self.assertIn("--app-dir /app/src", out)
+        # DockerfileGenerator emits Exec-form CMD as a JSON array, not a
+        # shell-form command string. Assert the exact argv tokens while
+        # preserving the source-root behavior.
+        self.assertIn('"uvicorn", "app.main:app"', out)
+        self.assertIn('"--app-dir", "/app/src"', out)
         self.assertNotIn("uvicorn src.app.main:app", out)
 
 
@@ -950,10 +953,12 @@ class PythonRuntimeLayoutTests(unittest.TestCase):
             None,
         )
 
-        self.assertIn("uvicorn app.main:app", out)
-        self.assertIn("--app-dir /app/src", out)
-        self.assertNotIn("uvicorn src.app.main:app", out)
-        self.assertNotIn("uvicorn src.app.main:app", out)
+        # DockerfileGenerator emits Exec-form CMD as a JSON array, not a
+        # shell-form command string. Assert the exact argv tokens while
+        # preserving the source-root behavior.
+        self.assertIn('"uvicorn", "app.main:app"', out)
+        self.assertIn('"--app-dir", "/app/src"', out)
+        self.assertNotIn('"uvicorn", "src.app.main:app"', out)
 
 
 # ---------------------------------------------------------------------------
