@@ -229,6 +229,7 @@ class DeploymentOrchestrator:
                 build_labels={
                     "io.passdeployer.deployment": str(self.logger.deployment_id or ""),
                     "io.passdeployer.service": str((config.labels or {}).get("service.id") or ""),
+                    **({"passdeployer.test_run": str(config.labels["passdeployer.test_run"])} if config.labels.get("passdeployer.test_run") else {}),
                 },
             )
             built_image = image.create(
@@ -854,6 +855,7 @@ class DeploymentOrchestrator:
                     config.name,
                     deploy_id=self.logger.deployment_id,
                     reason=exc.message or "deployment cancelled",
+                    service_id=(config.labels or {}).get("service.id"),
                 )
             except Exception:
                 pass
@@ -984,6 +986,7 @@ class DeploymentOrchestrator:
                     config.name,
                     deploy_id=self.logger.deployment_id,
                     reason=detailed_message or exc.message or "deploy failure",
+                    service_id=(config.labels or {}).get("service.id"),
                 )
             except Exception:
                 pass
@@ -1389,6 +1392,10 @@ class DeploymentOrchestrator:
             Network(
                 spec.name, spec.driver,
                 internal=spec.internal, attachable=spec.attachable,
+                labels=(
+                    {"passdeployer.test_run": str(config.labels["passdeployer.test_run"])}
+                    if config.labels.get("passdeployer.test_run") else None
+                ),
             ).ensure()
             self.logger.info(
                 "network_creation",

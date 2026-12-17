@@ -138,6 +138,40 @@ class ContainerRuntimeEnvironmentTests(unittest.TestCase):
         self.assertEqual(config["security_opt"], ["no-new-privileges:true"])
         self.assertNotIn("privileged", config)
 
+    def test_host_config_publishes_explicit_localhost_port_binding(self):
+        from unittest.mock import patch
+        from deployments.core.manager.container_manager import Container
+
+        binding = {"8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18765"}]}
+        with patch("deployments.core.manager.client_manager.get_docker_client"):
+            container = Container(
+                name="host-config-port-binding",
+                exposed_ports={"8000/tcp": {}},
+                port_bindings=binding,
+            )
+
+        self.assertEqual(container._host_config_kwargs()["port_bindings"], binding)
+
+    def test_host_config_forwards_normalized_restart_policy(self):
+        from unittest.mock import patch
+        from deployments.core.manager.container_manager import Container
+
+        with patch("deployments.core.manager.client_manager.get_docker_client"):
+            defaulted = Container(name="host-config-restart-default")
+            explicit = Container(
+                name="host-config-restart-explicit",
+                restart_policy={"Name": "on-failure", "MaximumRetryCount": 4},
+            )
+
+        self.assertEqual(
+            defaulted._host_config_kwargs()["restart_policy"],
+            {"Name": "unless-stopped"},
+        )
+        self.assertEqual(
+            explicit._host_config_kwargs()["restart_policy"],
+            {"Name": "on-failure", "MaximumRetryCount": 4},
+        )
+
     def test_docker_container_defaults_xdg_runtime_dir_to_writable_tmp(self):
         from unittest.mock import patch
         from deployments.core.manager.container_manager import Container

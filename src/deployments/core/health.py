@@ -114,6 +114,11 @@ class DockerHealthChecker:
 
             if status == "unhealthy":
                 break
+            # A process that has already exited cannot become ready on a
+            # later poll. Fail immediately so broken images surface their
+            # startup logs instead of consuming the entire readiness budget.
+            if status in {"exited", "dead", "removed"}:
+                break
             time.sleep(max(0.05, interval))
 
         reason = self._failure_message(
@@ -243,6 +248,8 @@ class DockerHealthChecker:
             return f"Container '{container_name}' started but the application at '{path}' did not accept readiness connections."
         if last_status == "unhealthy":
             return f"Container '{container_name}' reported unhealthy during deployment readiness checks."
+        if last_status in {"exited", "dead", "removed"}:
+            return f"Container '{container_name}' terminated before it became ready (status={last_status})."
         return f"Container '{container_name}' did not become ready before the {timeout}s readiness timeout."
 
     @staticmethod
@@ -253,6 +260,8 @@ class DockerHealthChecker:
             return "The application container started, but the application did not become ready to receive traffic. Check the readiness path, port, and application startup logs."
         if last_status == "unhealthy":
             return "The application container started but failed its Docker health check. Review the container health output and application logs."
+        if last_status in {"exited", "dead", "removed"}:
+            return "The application process exited during startup. Review the container logs and runtime command."
         return "The deployment container did not become ready before the readiness timeout. Check application startup logs and runtime configuration."
 
     def _success(self, container_name, status, *, docker_healthcheck, consecutive_polls=None):

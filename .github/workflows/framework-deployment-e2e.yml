@@ -1,0 +1,131 @@
+name: Framework deployment E2E
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: ${{ matrix.scenario }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario:
+          - fastapi
+          - flask
+          - django-wsgi
+          - django-asgi
+          - php
+          - laravel
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: paas_ci
+          POSTGRES_PASSWORD: paas_ci
+          POSTGRES_DB: paas_ci
+        ports: [5432:5432]
+        options: >-
+          --label passdeployer.test_run=gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}
+          --health-cmd="pg_isready -U paas_ci -d paas_ci"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      redis:
+        image: redis:7
+        ports: [6379:6379]
+        options: >-
+          --label passdeployer.test_run=gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}
+          --health-cmd="redis-cli ping"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+      mariadb:
+        image: mariadb:11.8
+        env:
+          MARIADB_ROOT_PASSWORD: paas_ci
+          MARIADB_DATABASE: paas_ci
+        ports: [3306:3306]
+        options: >-
+          --label passdeployer.test_run=gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      DJANGO_SETTINGS_MODULE: config.settings_e2e
+      SECRET_KEY: framework-e2e-ci-only-secret
+      DEBUG: "1"
+      SWARM_ENABLED: "0"
+      DB_NAME: paas_ci
+      DB_USER: paas_ci
+      DB_PASSWORD: paas_ci
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DEPLOYMENT_LOG_DB_NAME: deployment_logs
+      DEPLOYMENT_LOG_DB_USER: paas_ci
+      DEPLOYMENT_LOG_DB_PASSWORD: paas_ci
+      DEPLOYMENT_LOG_DB_HOST: 127.0.0.1
+      DEPLOYMENT_LOG_DB_PORT: "5432"
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/0
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/1
+      CHANNEL_REDIS_URL: redis://127.0.0.1:6379/0
+      PASSDEPLOYER_TEST_RUN_ID: gha-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.scenario }}
+      PASSDEPLOYER_FRAMEWORK_E2E: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install repository and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Prepare isolated control and worker databases
+        env:
+          PGPASSWORD: paas_ci
+        run: |
+          set -euxo pipefail
+          createdb -h 127.0.0.1 -U paas_ci deployment_logs
+          createdb -h 127.0.0.1 -U paas_ci test_paas_ci
+          createdb -h 127.0.0.1 -U paas_ci test_deployment_logs
+          DB_NAME=test_paas_ci python manage.py migrate --noinput
+          DB_NAME=test_paas_ci DEPLOYMENT_LOG_DB_NAME=test_deployment_logs python manage.py migrate --database=deployment_logs --noinput
+      - name: Start and verify external Celery worker
+        run: |
+          set -euxo pipefail
+          nohup env DB_NAME=test_paas_ci DEPLOYMENT_LOG_DB_NAME=test_deployment_logs \
+            celery -A config:celery_app worker --loglevel=INFO --pool=solo --concurrency=1 \
+            -Q base-images,deployments,operations > celery-worker.log 2>&1 &
+          echo $! > celery-worker.pid
+          for attempt in $(seq 1 60); do
+            if grep -q "ready" celery-worker.log; then break; fi
+            sleep 2
+          done
+          grep -q "ready" celery-worker.log
+          celery -A config:celery_app inspect ping --timeout=10
+      - name: Run actual deployment scenario
+        run: |
+          set -euxo pipefail
+          case "${{ matrix.scenario }}" in
+            django-wsgi) selector='django-wsgi' ;;
+            django-asgi) selector='django-asgi' ;;
+            *) selector='${{ matrix.scenario }}' ;;
+          esac
+          python -m pytest --reuse-db -m deployment_integration -q -s \
+            src/deployments/tests/integration/test_framework_deployment_e2e.py -k "$selector" \
+            2>&1 | tee framework-e2e-pytest.log
+      - name: Stop only this job's worker
+        if: always()
+        run: |
+          if test -f celery-worker.pid; then kill "$(cat celery-worker.pid)" || true; fi
+      - name: Preserve runtime diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: framework-e2e-${{ matrix.scenario }}-${{ github.run_id }}
+          path: |
+            framework-e2e-pytest.log
+            celery-worker.log
+          if-no-files-found: ignore

@@ -9,12 +9,13 @@ logger = logging.getLogger(__name__)
 
 
 class Network(Client):
-    def __init__(self, name: str, driver: str = "bridge", *, internal: bool = True, attachable: bool = True):
+    def __init__(self, name: str, driver: str = "bridge", *, internal: bool = True, attachable: bool = True, labels: dict | None = None):
         super().__init__()
         self.name = name
         self.driver = driver or "bridge"
         self.internal = internal
         self.attachable = attachable
+        self.labels = {str(k): str(v) for k, v in (labels or {}).items()}
 
     def create(self) -> docker.models.networks.Network:
         try:
@@ -24,7 +25,7 @@ class Network(Client):
                 internal=self.internal,
                 attachable=self.attachable,
                 check_duplicate=True,
-                labels={"managed-by": "django-paas-deployer"},
+                labels={"managed-by": "django-paas-deployer", **self.labels},
             )
             logger.info("Network '%s' created with driver '%s'", self.name, self.driver)
             return network

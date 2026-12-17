@@ -42,6 +42,8 @@ def test_waiter_timeout_is_structured_base_phase_failure():
 
 def test_pending_renewal_is_preserved_across_retry():
     source = (ROOT / "deployments" / "celery" / "tasks.py").read_text(encoding="utf-8")
+    declaration = source.split("def _mark_base_image_retry_pending", 1)[0]
+    assert not declaration.rstrip().endswith("@shared_task(bind=True, max_retries=2, default_retry_delay=10)")
     retry = source.split("def _mark_base_image_retry_pending", 1)[1].split("def _mark_base_image_terminal_failure", 1)[0]
     assert "last_error_details" in retry
     assert "details = dict" in retry

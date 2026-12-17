@@ -812,7 +812,6 @@ def rollback_deployment(
         raise
 
 
-@shared_task(bind=True, max_retries=2, default_retry_delay=10)
 def _mark_base_image_retry_pending(base_image_id, task_id: str, exc: Exception) -> None:
     row = BaseRuntimeImage.objects.filter(pk=base_image_id).values(
         "build_task_id", "last_error_details", "image_ref"

@@ -479,7 +479,12 @@ def _build_spec(
         build_scope="base_image",
         build_options={"pull": True, "no_cache": bool(force_rebuild)},
         build_labels={
-            "io.passdeployer.base-runtime": f"{spec.logical_runtime}:{spec.version}:{spec.variant}"
+            "io.passdeployer.base-runtime": f"{spec.logical_runtime}:{spec.version}:{spec.variant}",
+            **(
+                {"passdeployer.test_run": os.environ["PASSDEPLOYER_TEST_RUN_ID"]}
+                if os.environ.get("PASSDEPLOYER_TEST_RUN_ID")
+                else {}
+            ),
         },
         deployment_id=f"base:{spec.image_ref}",
     )

@@ -87,6 +87,21 @@ class HealthCheckerTests(unittest.TestCase):
         self.assertFalse(result['healthcheck'])
 
     @patch('deployments.core.health.Container')
+    def test_exited_container_fails_readiness_immediately(self, container_cls):
+        container = Mock()
+        container.status.return_value = 'exited'
+        container.inspect.return_value = {'State': {'Running': False, 'ExitCode': 3}}
+        container_cls.return_value = container
+        checker = DockerHealthChecker()
+        started = __import__('time').monotonic()
+        with self.assertRaises(HealthCheckError) as ctx:
+            checker.wait_until_healthy('failed-app', timeout=30, interval=0.01)
+        self.assertLess(__import__('time').monotonic() - started, 1)
+        self.assertEqual(ctx.exception.details['last_status'], 'exited')
+        self.assertIn('terminated before it became ready', ctx.exception.message)
+        container.status.assert_called_once()
+
+    @patch('deployments.core.health.Container')
     def test_cancellation_during_readiness(self, container_cls):
         container = Mock()
         container.status.return_value = 'running'

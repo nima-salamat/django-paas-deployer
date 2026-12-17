@@ -181,6 +181,16 @@ class Container(Client):
         version rejects one of the options.
         """
         kwargs: dict[str, Any] = {}
+        # Restart policy is part of the application lifecycle contract. The
+        # manager normalized it correctly but previously omitted it from the
+        # Docker host configuration, leaving every container at Docker's
+        # default policy of "no".
+        kwargs["restart_policy"] = dict(self.restart_policy)
+        # Port publication belongs to Docker's host configuration. Keeping
+        # this on the Container instance without passing it here left
+        # orchestrated deployments reachable only from Docker networks.
+        if self.port_bindings:
+            kwargs["port_bindings"] = dict(self.port_bindings)
         # Keep one-off Docker helper containers on Docker's local log
         # backend: several internal operations need container.logs() after
         # wait/remove. Fluent Bit's fluentd driver is applied to Swarm
@@ -918,7 +928,10 @@ class Container(Client):
     @classmethod
     def find_owned(cls, *, deployment_id: str | None = None, service_id: str | None = None, all: bool = True) -> list[dict]:
         """List managed containers matching positive deployment/service ownership labels."""
-        client = cls("_unused")
+        # This is a collection query and has no container name. Constructing a
+        # Container with a sentinel used to run Docker-name validation and
+        # reject the lookup before it reached Docker.
+        client = Client()
         filters = {"label": ["managed-by=django-paas-deployer"]}
         if deployment_id is not None:
             filters["label"].append(f"deployment.id={deployment_id}")
