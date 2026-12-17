@@ -285,7 +285,11 @@ def test_database_remove_validates_owner_before_stopping_or_deleting():
     client = MagicMock()
     client.containers.get.return_value = container
 
-    with patch("deployments.core.db_deployer.swarm_enabled", return_value=False), \
+    fake_service = SimpleNamespace(
+        get_docker_service_name=lambda: "db-service-123",
+    )
+    with patch("services.models.Service.objects.get", return_value=fake_service), \
+         patch("deployments.core.db_deployer.swarm_enabled", return_value=False), \
          patch("deployments.core.db_deployer.Client") as client_cls:
         client_cls.return_value.return_value = client
         try:
@@ -343,6 +347,10 @@ def test_database_swarm_remove_requires_and_forwards_service_owner(monkeypatch):
         def remove(self, name, *, service_id=None):
             observed.update(name=name, service_id=service_id)
 
+    fake_service = SimpleNamespace(
+        get_docker_service_name=lambda: "db-owned",
+    )
+    monkeypatch.setattr("services.models.Service.objects.get", lambda pk: fake_service)
     monkeypatch.setattr("deployments.core.db_deployer.swarm_enabled", lambda: True)
     monkeypatch.setattr("deployments.core.db_deployer.SwarmRuntime", FakeSwarmRuntime)
 
@@ -355,3 +363,50 @@ def test_database_swarm_remove_requires_and_forwards_service_owner(monkeypatch):
 
     DBDeployer().remove("db-owned", service_id="service-123")
     assert observed == {"name": "db-owned", "service_id": "service-123"}
+
+
+
+def test_database_remove_binds_legacy_runtime_name_to_persisted_service(monkeypatch):
+    from deployments.common.exceptions import DeploymentError
+    from deployments.core.db_deployer import _assert_database_service_container_name
+
+    fake_service = SimpleNamespace(
+        get_docker_service_name=lambda: "db-canonical-service",
+    )
+    monkeypatch.setattr("services.models.Service.objects.get", lambda pk: fake_service)
+
+    _assert_database_service_container_name(
+        "db-canonical-service",
+        service_id="service-123",
+    )
+
+    for name, code in (
+        ("db-another-service", "DATABASE_CONTAINER_NAME_MISMATCH"),
+        ("", "DATABASE_CONTAINER_NAME_MISMATCH"),
+    ):
+        try:
+            _assert_database_service_container_name(name, service_id="service-123")
+        except DeploymentError as exc:
+            assert exc.code == code
+        else:
+            raise AssertionError("A DB runtime name not bound to the Service was accepted.")
+
+
+def test_database_remove_refuses_missing_service_before_touching_docker(monkeypatch):
+    from deployments.common.exceptions import DeploymentError
+    from deployments.core.db_deployer import _assert_database_service_container_name
+    from services.models import Service
+
+    def missing_service(*, pk):
+        raise Service.DoesNotExist()
+
+    monkeypatch.setattr("services.models.Service.objects.get", missing_service)
+    try:
+        _assert_database_service_container_name(
+            "db-legacy-service",
+            service_id="deleted-service",
+        )
+    except DeploymentError as exc:
+        assert exc.code == "DATABASE_SERVICE_OWNER_NOT_FOUND"
+    else:
+        raise AssertionError("A deleted Service identity was accepted.")

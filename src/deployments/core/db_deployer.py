@@ -389,6 +389,53 @@ def _assert_database_container_identity(
     return labels
 
 
+def _assert_database_service_container_name(
+    container_name: str,
+    *,
+    service_id: str,
+) -> None:
+    """Bind a requested DB runtime name to the persisted owning Service.
+
+    This is especially important for legacy containers that predate the
+    service.id Docker label. Their generic managed/DB/platform labels are
+    insufficient on their own; the supplied Service must still resolve and
+    derive the exact same canonical Docker name.
+    """
+    from services.models import Service
+
+    owner_id = str(service_id or "").strip()
+    if not owner_id:
+        raise DeploymentError(
+            "A database Service owner identity is required.",
+            stage="container_ownership",
+            code="DATABASE_SERVICE_OWNER_REQUIRED",
+            details={"container": str(container_name or "")},
+        )
+    try:
+        service = Service.objects.get(pk=owner_id)
+    except Service.DoesNotExist as exc:
+        raise DeploymentError(
+            f"Database Service owner '{owner_id}' no longer exists; refusing name-based runtime removal.",
+            stage="container_ownership",
+            code="DATABASE_SERVICE_OWNER_NOT_FOUND",
+            details={"container": str(container_name or ""), "service_id": owner_id},
+        ) from exc
+
+    expected_name = str(service.get_docker_service_name())
+    actual_name = str(container_name or "").strip()
+    if actual_name != expected_name:
+        raise DeploymentError(
+            f"Database container '{actual_name}' does not belong to Service '{owner_id}'.",
+            stage="container_ownership",
+            code="DATABASE_CONTAINER_NAME_MISMATCH",
+            details={
+                "container": actual_name,
+                "service_id": owner_id,
+                "expected_container_name": expected_name,
+            },
+        )
+
+
 def _safe_bool(value: Any) -> bool:
     return str(value or "").strip().lower() in {
         "1",
@@ -3333,6 +3380,10 @@ class DBDeployer:
                 code="DATABASE_SERVICE_OWNER_REQUIRED",
                 details={"container": container_name},
             )
+        _assert_database_service_container_name(
+            container_name,
+            service_id=owner_id,
+        )
 
         if swarm_enabled():
             try:
