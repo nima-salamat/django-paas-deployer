@@ -370,3 +370,28 @@ def test_swarm_db_failures_recover_runtime_after_apply():
     assert 'recover_runtime("credential_reconciliation")' in block
     assert "runtime.rollback_service(container_name)" in block
     assert "runtime.remove(container_name)" in block
+
+
+
+def test_mysql_existing_datadir_log_allows_final_server_readiness_without_temp_server():
+    from deployments.core.db_deployer import _mysql_logs_show_existing_initialized_datadir
+
+    assert _mysql_logs_show_existing_initialized_datadir(
+        "Database directory appears to contain a database; Skipping initialization"
+    )
+    assert _mysql_logs_show_existing_initialized_datadir(
+        "[Entrypoint] Database already exists - skipping initialization"
+    )
+
+
+def test_mysql_fresh_initialization_logs_do_not_look_like_existing_datadir():
+    from deployments.core.db_deployer import _mysql_logs_show_existing_initialized_datadir
+
+    assert not _mysql_logs_show_existing_initialized_datadir(
+        "Initializing database files\n"
+        "Starting temporary server\n"
+        "Temporary server started\n"
+    )
+    assert not _mysql_logs_show_existing_initialized_datadir(
+        "MySQL init process done. Ready for start up."
+    )

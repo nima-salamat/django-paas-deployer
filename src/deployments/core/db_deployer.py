@@ -730,6 +730,28 @@ def _mysql_admin_ping(
 
 
 
+def _mysql_logs_show_existing_initialized_datadir(logs: str) -> bool:
+    """Recognize official MySQL/MariaDB entrypoint logs for an existing datadir.
+
+    When a persistent volume already contains an initialized database, the
+    official entrypoint deliberately skips the temporary initialization
+    server. In that path there is no "temporary server stopped" log to wait
+    for; an explicit skip-initialization message is the safe signal to probe
+    the single final server directly.
+    """
+    lowered = str(logs or "").lower()
+    if "skipping initialization" not in lowered:
+        return False
+    return any(
+        marker in lowered
+        for marker in (
+            "database directory appears to contain a database",
+            "database already exists",
+            "database directory already exists",
+        )
+    )
+
+
 def _mysql_wait_until_ready(
     client,
     container_name: str,
@@ -769,6 +791,7 @@ def _mysql_wait_until_ready(
     last_logs = ""
 
     initialization_finished = False
+    temporary_server_started = False
     temporary_server_stopped = False
     notfound_streak = 0
     root_password = _clean(root_password)
@@ -842,6 +865,10 @@ def _mysql_wait_until_ready(
             # Detect temporary server shutdown
             # ------------------------------------------------------------
 
+            temporary_started = "temporary server started" in logs_lower
+            if temporary_started:
+                temporary_server_started = True
+
             temporary_stopped = (
                 "temporary server stopped" in logs_lower
                 or
@@ -859,11 +886,20 @@ def _mysql_wait_until_ready(
             # applied MYSQL_ROOT_PASSWORD, root requires that password.
             # ------------------------------------------------------------
 
-            if (
-                initialization_finished
-                and temporary_server_stopped
-                and status == "running"
-            ):
+            # Fresh initialization must prove the temporary server has
+            # exited before we trust a successful ping. Existing persistent
+            # data volumes follow a different official-entrypoint path: they
+            # emit an explicit "Skipping initialization" message and start
+            # only the final mysqld, without ever creating that temp server.
+            existing_datadir = (
+                not temporary_server_started
+                and _mysql_logs_show_existing_initialized_datadir(logs_lower)
+            )
+            final_server_candidate = (
+                initialization_finished and temporary_server_stopped
+            ) or existing_datadir
+
+            if final_server_candidate and status == "running":
 
                 try:
                     ready, probe_output, _admin = _mysql_admin_ping(
