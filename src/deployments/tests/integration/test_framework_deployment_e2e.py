@@ -569,7 +569,13 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         assert failed_result.rollback_performed and not failed_result.rollback_failed, failed_result
         app = client.containers.get(name)
         base = _published_url(app, port)
-        assert _wait_http(base+"/health") == health
+        restored_health = _wait_http(base+"/health")
+        # Rollback restores the previous release/image, but the old container
+        # may need its process restarted while it is renamed back into service.
+        # The boot UUID is process identity, not release identity; assert the
+        # stable application version marker and status instead.
+        assert restored_health["status"] == health["status"], restored_health
+        assert restored_health["marker"] == health["marker"], restored_health
         _assert_app_volume_file(app, app_volume_marker, marker)
 
         logs = app.logs(tail=250).decode("utf-8", "replace")
