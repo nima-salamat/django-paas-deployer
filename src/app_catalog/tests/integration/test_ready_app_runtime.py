@@ -22,7 +22,7 @@ pytest.importorskip("django")
 pytest.importorskip("celery")
 pytest.importorskip("docker")
 
-from django.test import TestCase
+from django.test import TransactionTestCase
 from app_catalog.models import ApplicationInstance, ApplicationStatus
 from app_catalog.services import create_application_installation
 from app_catalog.tasks import start_application_installation
@@ -31,7 +31,41 @@ from users.models import User
 from core.global_settings.config import PlanTypeChoices, StorageTypeChoices
 
 
-class ReadyApplicationRuntimeTests(TestCase):
+class ReadyApplicationRuntimeTests(TransactionTestCase):
+    """Use committed rows because an external Celery worker reads this DB.
+
+    TestCase wraps each method in an uncommitted transaction. The real worker
+    could receive the task before that transaction committed and then observe
+    ApplicationInstance.DoesNotExist, making the integration test incapable of
+    exercising the coordinator.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self._instance_id = None
+
+    def tearDown(self):
+        try:
+            if self._instance_id:
+                from app_catalog.apis import _queue_ready_app_deletion
+
+                _queue_ready_app_deletion(str(self._instance_id))
+                deadline = time.monotonic() + int(
+                    os.getenv("DEPLOYMENT_INTEGRATION_CLEANUP_TIMEOUT", "240")
+                )
+                while time.monotonic() < deadline:
+                    if not ApplicationInstance.objects.filter(
+                        pk=self._instance_id
+                    ).exists():
+                        break
+                    time.sleep(2)
+                self.assertFalse(
+                    ApplicationInstance.objects.filter(pk=self._instance_id).exists(),
+                    "Ready App cleanup did not remove the run-owned installation.",
+                )
+        finally:
+            super().tearDown()
+
     def _plans(self):
         common = {
             "max_cpu": 2.0,
@@ -77,6 +111,7 @@ class ReadyApplicationRuntimeTests(TestCase):
                 },
             },
         )
+        self._instance_id = instance.pk
 
         start_application_installation.delay(str(instance.pk))
 
