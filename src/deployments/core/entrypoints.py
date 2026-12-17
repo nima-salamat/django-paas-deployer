@@ -27,7 +27,18 @@ def django_read_settings_module_from_tar(tar: tarfile.TarFile):
     return None
 
 
-def django_find_entrypoint_from_settings(tar: tarfile.TarFile):
+def django_find_entrypoint_from_settings(
+    tar: tarfile.TarFile,
+    *,
+    server_type: str | None = None,
+):
+    """Resolve the selected Django application module from its settings file.
+
+    When both ASGI and WSGI applications are configured, an explicit runtime
+    selection must choose the matching module. Reusing the first detected
+    module while merely changing its server type can produce invalid commands
+    such as Gunicorn loading an ASGIHandler module.
+    """
     settings_module = django_read_settings_module_from_tar(tar)
     if not settings_module:
         return None
@@ -39,12 +50,18 @@ def django_find_entrypoint_from_settings(tar: tarfile.TarFile):
     if not file_obj:
         return None
     text = file_obj.read().decode("utf-8", errors="ignore")
-    patterns = (
-        ("asgi", re.compile(r"(?<!\w)ASGI_APPLICATION\s*=\s*['\"]([\w\.]+)['\"]")),
-        ("wsgi", re.compile(r"(?<!\w)WSGI_APPLICATION\s*=\s*['\"]([\w\.]+)['\"]")),
+    patterns = {
+        "asgi": re.compile(r"(?<!\\w)ASGI_APPLICATION\\s*=\\s*['\\"]([\\w\\.]+)['\\"]"),
+        "wsgi": re.compile(r"(?<!\\w)WSGI_APPLICATION\\s*=\\s*['\\"]([\\w\\.]+)['\\"]"),
+    }
+    preferred = (server_type or "").strip().lower() or None
+    order = (
+        (preferred, "wsgi" if preferred == "asgi" else "asgi")
+        if preferred in {"asgi", "wsgi"}
+        else ("asgi", "wsgi")
     )
-    for entrypoint_type, pattern in patterns:
-        match = pattern.search(text)
+    for entrypoint_type in order:
+        match = patterns[entrypoint_type].search(text)
         if match:
             module = match.group(1).rsplit(".", 1)[0]
             return {"type": entrypoint_type, "module": module}
@@ -76,19 +93,34 @@ def resolve_django_entrypoint(tar_stream, *, server_type: str | None = None) -> 
         )
     tar_stream.seek(0)
     with tarfile.open(fileobj=tar_stream, mode="r:*") as tar:
-        detected = django_find_entrypoint_from_settings(tar)
+        detected = django_find_entrypoint_from_settings(
+            tar,
+            server_type=server_type_clean,
+        )
     tar_stream.seek(0)
     if detected is None:
+        requested = (
+            f" for the requested {server_type_clean.upper()} runtime"
+            if server_type_clean
+            else ""
+        )
+        setting = (
+            f"{server_type_clean.upper()}_APPLICATION"
+            if server_type_clean
+            else "ASGI_APPLICATION or WSGI_APPLICATION"
+        )
         raise DeploymentValidationError(
-            "Django entrypoint could not be detected. "
-            "Ensure manage.py and ASGI_APPLICATION or WSGI_APPLICATION exist.",
+            "Django entrypoint could not be detected"
+            f"{requested}. Ensure the matching {setting} setting exists "
+            "in the module referenced by manage.py.",
             stage="entrypoint_detection",
             details={"platform": "django", "server_type_override": server_type_clean},
         )
-    if server_type_clean is not None and server_type_clean != detected["type"]:
-        return {"type": server_type_clean, "module": detected["module"], "override": True}
-    return {"type": detected["type"], "module": detected["module"], "override": False}
-
+    return {
+        "type": detected["type"],
+        "module": detected["module"],
+        "override": bool(server_type_clean),
+    }
 
 
 

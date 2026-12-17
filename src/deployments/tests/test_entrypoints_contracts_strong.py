@@ -172,19 +172,35 @@ class EntrypointRuntimeContractTests(unittest.TestCase):
         self.assertEqual(asgi, {"type": "asgi", "module": "config.asgi", "override": False})
         self.assertEqual(wsgi, {"type": "wsgi", "module": "config.wsgi", "override": False})
 
-    def test_django_server_type_override_changes_type_but_not_module(self):
+    def test_django_server_type_override_selects_matching_module_when_both_exist(self):
         from deployments.core.entrypoints import resolve_django_entrypoint
 
-        result = resolve_django_entrypoint(
-            make_tar({
-                "manage.py": 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")\n',
-                "config/settings.py": 'ASGI_APPLICATION = "config.asgi.application"\n',
-            }),
-            server_type="wsgi",
-        )
-        self.assertEqual(result["type"], "wsgi")
-        self.assertEqual(result["module"], "config.asgi")
-        self.assertTrue(result["override"])
+        archive = make_tar({
+            "manage.py": 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")\\n',
+            "config/settings.py": (
+                'ASGI_APPLICATION = "config.asgi.application"\\n'
+                'WSGI_APPLICATION = "config.wsgi.application"\\n'
+            ),
+        })
+        wsgi = resolve_django_entrypoint(archive, server_type="wsgi")
+        self.assertEqual(wsgi, {"type": "wsgi", "module": "config.wsgi", "override": True})
+
+        asgi = resolve_django_entrypoint(archive, server_type="asgi")
+        self.assertEqual(asgi, {"type": "asgi", "module": "config.asgi", "override": True})
+
+    def test_django_server_type_override_rejects_missing_matching_application(self):
+        from deployments.core.entrypoints import resolve_django_entrypoint
+
+        with self.assertRaises(DeploymentValidationError) as ctx:
+            resolve_django_entrypoint(
+                make_tar({
+                    "manage.py": 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")\\n',
+                    "config/settings.py": 'ASGI_APPLICATION = "config.asgi.application"\\n',
+                }),
+                server_type="wsgi",
+            )
+        self.assertEqual(ctx.exception.stage, "entrypoint_detection")
+        self.assertIn("WSGI_APPLICATION", str(ctx.exception))
 
     def test_django_rejects_invalid_server_type_before_source_scan(self):
         from deployments.core.entrypoints import resolve_django_entrypoint
