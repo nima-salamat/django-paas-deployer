@@ -213,7 +213,7 @@ def _queue_database_deploy(service, config, *, name: str, version: float):
 @pytest.mark.parametrize("platform", PLATFORMS)
 @pytest.mark.django_db(transaction=True, databases=["default", "deployment_logs"])
 @pytest.mark.deployment_integration
-def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(platform):
+def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(platform, monkeypatch):
     from core.global_settings.config import (
         NameChoices,
         PlanTypeChoices,
@@ -230,6 +230,14 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
     from plans.models import Plan
     from users.models import User
 
+    # The production default mirror is operator-managed and is not guaranteed
+    # to contain every upstream database tag. This integration matrix tests the
+    # DB runtime lifecycle itself against official public images, independently
+    # of the deployment environment's private mirror availability.
+    monkeypatch.setattr(
+        "deployments.core.db_deployer.MIRROR_DOCKER",
+        "docker.io/library",
+    )
     client = docker.from_env(timeout=30)
     endpoint = str(client.api.base_url).lower()
     if endpoint.startswith(("tcp://", "ssh://", "https://")) or not endpoint.startswith(
