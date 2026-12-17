@@ -1,5 +1,5 @@
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.test import TestCase
 from django.utils import timezone
@@ -103,6 +103,27 @@ class ServiceUserDeletionTests(TestCase):
         self.assertFalse(ShellSession.objects.filter(pk=shell.pk).exists())
         self.target_user.refresh_from_db()
         self.assertTrue(User.objects.filter(pk=self.target_user.pk).exists())
+
+    def test_service_cleanup_uses_container_adapter_remove_contract(self):
+        from services.signals import cleanup_service_resources
+
+        container = Mock()
+        container.exists.return_value = True
+        container.is_running.return_value = False
+        container.client.containers.get.return_value.labels = {
+            "managed-by": "django-paas-deployer",
+            "service.id": str(self.service.pk),
+        }
+
+        with patch("services.signals.Container", return_value=container), \
+             patch("services.signals.swarm_enabled", return_value=False), \
+             patch("services.signals._cancel_active_deployments_for_service"), \
+             patch("services.signals._cleanup_service_cache_images"), \
+             patch("services.signals._cleanup_service_volumes"), \
+             patch("services.signals._cleanup_service_releases"):
+            cleanup_service_resources(self.service)
+
+        container.remove.assert_called_once_with()
 
     def test_pending_and_running_deployments_receive_cancellation_before_service_cleanup(self):
         pending = Deploy.objects.create(

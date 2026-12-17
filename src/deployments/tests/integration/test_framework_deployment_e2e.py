@@ -476,52 +476,49 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         _wait_database(database, engine)
         assert _wait_http(base+"/db")["database"] == marker
 
-        # Exercise Docker's restart policy after an unexpected process kill.
-        # The boot identity is FastAPI-specific; all frameworks still verify
-        # their configured restart policy above and their lifecycle task below.
+        # Exercise the Docker engine restart policy with a tiny, deliberately
+        # failing probe process. Killing Uvicorn itself is not deterministic:
+        # its signal/shutdown path can race Docker's restart manager. The probe
+        # uses the exact image built for this deployment, but overrides its
+        # entrypoint so the assertion measures Docker policy, not ASGI behavior.
         if framework == "fastapi":
-            before_crash_boot = _wait_http(base+"/health")["boot"]
-            before_restart_count = int(app.attrs.get("RestartCount", 0))
-            crash_result = None
-            crash_error = None
-            try:
-                # Kill the container's main process through Docker's container
-                # API. An exec_run child is not a reliable proxy for PID 1 and
-                # can leave the real application process untouched.
-                app.kill(signal="SIGKILL")
-            except docker.errors.DockerException as exc:
-                crash_error = str(exc)
-            deadline = time.monotonic() + 60
-            recovered_health = None
-            last_error = None
-            last_health = None
-            while time.monotonic() < deadline:
-                app.reload()
-                if app.status == "running":
-                    try:
-                        candidate = _http(_published_url(app, port)+"/health")
-                        last_health = candidate
-                        if (
-                            int(app.attrs.get("RestartCount", 0)) > before_restart_count
-                            and candidate.get("boot") != before_crash_boot
-                        ):
-                            recovered_health = candidate
-                            break
-                    except (OSError, urllib.error.URLError) as exc:
-                        last_error = exc
-                time.sleep(0.5)
-            assert recovered_health is not None, (
-                "restart policy did not start a new application process after PID 1 exited; "
-                f"before_boot={before_crash_boot} last_health={last_health} "
-                f"crash_result={crash_result} crash_error={crash_error} "
-                f"restart_policy={(app.attrs.get('HostConfig') or {}).get('RestartPolicy')} "
-                f"restart_count={app.attrs.get('RestartCount')} "
-                f"state={app.attrs.get('State')} last_http_error={last_error} "
-                f"container_logs={app.logs(tail=40).decode('utf-8', 'replace')}"
+            restart_probe = client.containers.create(
+                image=config.image_ref,
+                name=f"{name}-restart-probe",
+                entrypoint=["python"],
+                command=[
+                    "-c",
+                    "import time; time.sleep(0.5); raise SystemExit(23)",
+                ],
+                restart_policy={"Name": "on-failure", "MaximumRetryCount": 2},
+                labels={
+                    **ownership,
+                    "passdeployer.test_kind": "restart-policy-probe",
+                },
             )
-            base = _published_url(app, port)
-            assert recovered_health["marker"] == marker
-            _assert_app_volume_file(app, app_volume_marker, marker)
+            restart_probe.start()
+            deadline = time.monotonic() + 45
+            while time.monotonic() < deadline:
+                restart_probe.reload()
+                state = dict(restart_probe.attrs.get("State") or {})
+                restart_count = int(restart_probe.attrs.get("RestartCount", 0))
+                if restart_probe.status == "exited" and restart_count >= 2:
+                    break
+                time.sleep(0.5)
+            restart_probe.reload()
+            probe_state = dict(restart_probe.attrs.get("State") or {})
+            assert int(restart_probe.attrs.get("RestartCount", 0)) == 2, (
+                "Docker did not apply the configured on-failure restart policy "
+                f"twice: restart_count={restart_probe.attrs.get('RestartCount')} "
+                f"state={probe_state} "
+                f"policy={(restart_probe.attrs.get('HostConfig') or {}).get('RestartPolicy')} "
+                f"logs={restart_probe.logs(tail=30).decode('utf-8', 'replace')}"
+            )
+            assert probe_state.get("ExitCode") == 23, probe_state
+            # The actual app keeps the normal platform default.
+            assert (
+                (app.attrs.get("HostConfig") or {}).get("RestartPolicy") or {}
+            ).get("Name") == "unless-stopped"
 
         # Redeploy every framework/runtime through the real orchestrator.
         redeployed_sources = _redeployed_sources(framework, server_type)

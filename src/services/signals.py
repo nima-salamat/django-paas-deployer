@@ -212,7 +212,10 @@ def cleanup_service_resources(service: Service) -> None:
 
         logger.info("Removing owned container '%s'...", service_name)
         try:
-            container.remove(force=True)
+            # Container is the PassDeployer lifecycle adapter; it owns the
+            # force=True Docker SDK call internally and exposes remove() with
+            # no SDK-specific keyword arguments.
+            container.remove()
         except Exception:
             logger.exception("Failed to remove owned container '%s'", service_name)
             raise
