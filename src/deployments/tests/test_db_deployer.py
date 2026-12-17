@@ -297,3 +297,22 @@ def test_database_remove_validates_owner_before_stopping_or_deleting():
 
     container.stop.assert_not_called()
     container.remove.assert_not_called()
+
+
+
+def test_database_rebuild_api_does_not_bypass_dbdeployer_ownership_rejection():
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[2] / "deploy" / "apis.py"
+    ).read_text(encoding="utf-8")
+    first_failure = source.split("if teardown_error is not None:", 1)[1]
+    fallback = first_failure.split("if teardown_error is not None and not is_db:", 1)[0]
+    # The second (last-resort) cleanup path only runs for application services.
+    # Database teardown failures therefore remain failures and are returned to
+    # the caller without a generic name-only Container.remove() fallback.
+    guarded = source.split("if teardown_error is not None and not is_db:", 1)[1]
+    fallback_body = guarded.split("# Docker teardown is complete.", 1)[0]
+    assert "Container(name=container_name)" not in fallback_body
+    assert "SwarmRuntime().remove_service_group(str(service.pk))" in fallback_body
+    assert "DBDeployer().remove(container_name, service_id=str(service.pk))" in fallback

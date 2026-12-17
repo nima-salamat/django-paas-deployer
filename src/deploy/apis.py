@@ -1023,22 +1023,22 @@ class DeployViewSet(ModelViewSet):
                     attempt, container_name, exc,
                 )
 
-        if teardown_error is not None:
-            # Last-resort idempotent cleanup for app containers. Do not queue
-            # the rebuild until Docker confirms that the old container is gone.
+        if teardown_error is not None and not is_db:
+            # Last-resort idempotent cleanup is intentionally limited to app
+            # containers. DBDeployer.remove() validates platform/service owner
+            # labels before stopping or deleting a database. Falling back to a
+            # generic Container(name) here would bypass that ownership fence
+            # precisely when it rejected a suspicious same-name runtime.
             try:
-                if swarm_enabled() and not is_db:
+                if swarm_enabled():
                     SwarmRuntime().remove_service_group(str(service.pk))
-                elif swarm_enabled() and is_db:
-                    SwarmRuntime().remove(container_name)
                 else:
                     container = Container(name=container_name)
                     if container.exists():
                         container.stop(timeout=10)
                         container.remove()
-                    if not is_db:
-                        Image.remove_by_name(container_name)
-                        Image.remove_by_name(canonical_image_ref(container_name, "latest"))
+                Image.remove_by_name(container_name)
+                Image.remove_by_name(canonical_image_ref(container_name, "latest"))
                 teardown_error = None
             except Exception as exc:
                 logger.exception(
