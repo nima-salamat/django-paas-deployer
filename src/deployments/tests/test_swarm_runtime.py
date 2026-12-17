@@ -138,6 +138,23 @@ class ContainerRuntimeEnvironmentTests(unittest.TestCase):
         self.assertEqual(config["security_opt"], ["no-new-privileges:true"])
         self.assertNotIn("privileged", config)
 
+    def test_host_config_passes_only_prevalidated_volume_binds(self):
+        from unittest.mock import patch
+        from deployments.core.manager.container_manager import Container
+
+        binds = {
+            "managed-volume-123": {"bind": "/data", "mode": "rw"},
+        }
+        with patch("deployments.core.manager.client_manager.get_docker_client"):
+            container = Container(
+                name="host-config-managed-volumes",
+                volumes=binds,
+            )
+            no_volumes = Container(name="host-config-no-volumes")
+
+        self.assertEqual(container._host_config_kwargs()["binds"], binds)
+        self.assertNotIn("binds", no_volumes._host_config_kwargs())
+
     def test_host_config_publishes_explicit_localhost_port_binding(self):
         from unittest.mock import patch
         from deployments.core.manager.container_manager import Container

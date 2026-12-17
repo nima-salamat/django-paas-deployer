@@ -186,6 +186,12 @@ class Container(Client):
         # Docker host configuration, leaving every container at Docker's
         # default policy of "no".
         kwargs["restart_policy"] = dict(self.restart_policy)
+        # self.volumes is not arbitrary caller host configuration: it is
+        # the already-validated bind map returned by VolumeMountManager.
+        # Omitting it here silently created containers without their
+        # registry-backed persistent storage even though preflight succeeded.
+        if self.volumes:
+            kwargs["binds"] = dict(self.volumes)
         # Port publication belongs to Docker's host configuration. Keeping
         # this on the Container instance without passing it here left
         # orchestrated deployments reachable only from Docker networks.
