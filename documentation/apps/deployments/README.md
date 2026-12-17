@@ -70,6 +70,7 @@ This package does not own tenant desired state, catalog definitions, plan policy
 - [Logs, health, rollback and cleanup](execution/09-logs-health-rollback-cleanup.md)
 - [Database deployments](execution/10-database-deployments.md)
 - [Testing, contracts and invariants](execution/11-testing-contracts-and-invariants.md)
+- [Framework deployment E2E evidence and limitations](../../framework-deployment-e2e-report.md)
 - [Models](models.md)
 - [Tests](tests.md)
 
