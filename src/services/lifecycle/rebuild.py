@@ -31,7 +31,7 @@ def fence_and_teardown_service_runtime(service, *, platform: str) -> tuple[int, 
         generation = bump_lifecycle(service.pk, desired_state="running")
         try:
             if normalized_platform in DB_PLATFORMS:
-                DBDeployer().remove(service_name)
+                DBDeployer().remove(service_name, service_id=service_id)
             elif swarm_enabled():
                 SwarmRuntime().remove_service_group(service_id)
             else:

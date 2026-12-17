@@ -1009,7 +1009,7 @@ class DeployViewSet(ModelViewSet):
         for attempt in range(1, 3):
             try:
                 if is_db:
-                    DBDeployer().remove(container_name)
+                    DBDeployer().remove(container_name, service_id=str(service.pk))
                 elif swarm_enabled():
                     SwarmRuntime().remove_service_group(str(service.pk))
                 else:

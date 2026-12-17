@@ -1,0 +1,455 @@
+"""Real Docker integration coverage for tenant database Service deployments.
+
+This test deliberately enters through run_db_deploy rather than constructing
+database containers directly. It exercises the immutable Deploy revision,
+lifecycle generation fence, DBDeployer, registry-backed default data volume,
+credential setup, stop/redeploy, and owner-scoped service cleanup.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+import uuid
+
+import docker
+import pytest
+
+RUN_ID = os.environ.get("PASSDEPLOYER_TEST_RUN_ID", "local-db-e2e")
+
+
+PLATFORMS = [
+    pytest.param("mariadb", id="mariadb"),
+    pytest.param("mysql", id="mysql"),
+    pytest.param("postgresql", id="postgresql"),
+    pytest.param("mongodb", id="mongodb"),
+    pytest.param("redis", id="redis"),
+]
+
+
+_DATA_PATHS = {
+    "mysql": "/var/lib/mysql",
+    "mariadb": "/var/lib/mysql",
+    "postgresql": "/var/lib/postgresql/data",
+    "mongodb": "/data/db",
+    "redis": "/data",
+}
+
+
+def _database_config(platform: str, database: str, *, run_id: str) -> dict[str, str]:
+    password = f"DbE2e-{uuid.uuid4().hex[:20]}-Pass"
+    username = f"pd_{uuid.uuid4().hex[:8]}"
+    config = {
+        "database": database,
+        "passdeployer.test_run": run_id,
+    }
+    if platform in {"mysql", "mariadb"}:
+        config.update(
+            {
+                "root_password": f"Root-{uuid.uuid4().hex[:20]}-Pass",
+                "username": username,
+                "password": password,
+            }
+        )
+    elif platform == "postgresql":
+        config.update({"username": username, "password": password})
+    elif platform == "mongodb":
+        config.update({"username": "root", "password": password})
+    elif platform == "redis":
+        config.update({"password": password})
+    return config
+
+
+def _run(container, command, *, environment=None) -> str:
+    result = container.exec_run(command, environment=environment)
+    raw = result.output
+    output = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw or "")
+    assert result.exit_code == 0, (
+        f"Command failed in {container.name}: {command!r}\n"
+        f"exit_code={result.exit_code}\n{output}"
+    )
+    return output.strip()
+
+
+def _database_operation(container, platform: str, config: dict, marker: str, *, write: bool) -> str:
+    database = config["database"]
+    password = config["password"]
+    if platform in {"mysql", "mariadb"}:
+        client = "mysql" if platform == "mysql" else "mariadb"
+        table = "passdeployer_e2e_marker"
+        statements = [
+            f"CREATE TABLE IF NOT EXISTS {table} (id VARCHAR(96) PRIMARY KEY, value VARCHAR(255) NOT NULL)"
+        ]
+        if write:
+            statements.append(
+                f"INSERT INTO {table}(id,value) VALUES('{marker}','{marker}') "
+                "ON DUPLICATE KEY UPDATE value=VALUES(value)"
+            )
+        statements.append(f"SELECT value FROM {table} WHERE id='{marker}'")
+        command = [
+            client, "--protocol=tcp", "-h", "127.0.0.1", "-P", "3306",
+            "-u", config["username"], "-D", database, "-Nse", "; ".join(statements),
+        ]
+        output = _run(container, command, environment={"MYSQL_PWD": password})
+        return output.splitlines()[-1].strip()
+
+    if platform == "postgresql":
+        table = "passdeployer_e2e_marker"
+        statements = [
+            f"CREATE TABLE IF NOT EXISTS {table} (id VARCHAR(96) PRIMARY KEY, value VARCHAR(255) NOT NULL)"
+        ]
+        if write:
+            statements.append(
+                f"INSERT INTO {table}(id,value) VALUES('{marker}','{marker}') "
+                "ON CONFLICT (id) DO UPDATE SET value=EXCLUDED.value"
+            )
+        statements.append(f"SELECT value FROM {table} WHERE id='{marker}'")
+        command = [
+            "psql", "-h", "127.0.0.1", "-p", "5432", "-U", config["username"],
+            "-d", database, "-v", "ON_ERROR_STOP=1", "-At", "-c", "; ".join(statements),
+        ]
+        output = _run(container, command, environment={"PGPASSWORD": password})
+        return output.splitlines()[-1].strip()
+
+    if platform == "mongodb":
+        js = ""
+        if write:
+            js += (
+                f"db.passdeployer_e2e.updateOne({{_id:'{marker}'}},"
+                f"{{$set:{{value:'{marker}'}}}},{{upsert:true}});"
+            )
+        js += f"print(db.passdeployer_e2e.findOne({{_id:'{marker}'}}).value)"
+        output = _run(
+            container,
+            [
+                "mongosh", "--quiet", "--host", "127.0.0.1", "--port", "27017",
+                "--username", config["username"], "--password", password,
+                "--authenticationDatabase", "admin", database, "--eval", js,
+            ],
+        )
+        return output.splitlines()[-1].strip()
+
+    if platform == "redis":
+        key = f"passdeployer:e2e:{marker}"
+        auth = ["redis-cli", "--no-auth-warning", "-a", password]
+        if write:
+            _run(container, auth + ["SET", key, marker])
+            # Force an RDB snapshot before the container is removed/recreated.
+            _run(container, auth + ["SAVE"])
+        return _run(container, auth + ["GET", key]).strip()
+
+    raise AssertionError(f"Unsupported test platform: {platform}")
+
+
+def _wait_database_marker(container, platform, config, marker, *, write, timeout=180):
+    deadline = time.monotonic() + timeout
+    last_error = None
+    while time.monotonic() < deadline:
+        try:
+            container.reload()
+            if container.status != "running":
+                last_error = f"container status is {container.status}"
+            else:
+                value = _database_operation(container, platform, config, marker, write=write)
+                if value == marker:
+                    return
+                last_error = f"expected marker {marker!r}, got {value!r}"
+        except Exception as exc:
+            last_error = f"{type(exc).__name__}: {exc}"
+        time.sleep(1)
+    container.reload()
+    raise AssertionError(
+        f"{platform} never returned its persisted marker: {last_error}\n"
+        f"state={container.attrs.get('State')}\n"
+        f"logs={container.logs(tail=120).decode('utf-8', 'replace')}"
+    )
+
+
+def _queue_database_deploy(service, config, *, name: str, version: float):
+    from core.global_settings.config import SERVICE_STATUS_CHOICES
+    from deploy.models import Deploy
+    from deployments.celery.tasks import run_db_deploy
+    from deployments.core.state.manager import StateManager
+    from services.lifecycle import bump_lifecycle
+
+    generation = bump_lifecycle(service.pk, desired_state="running")
+    service.refresh_from_db()
+    StateManager.transition_service(
+        service.pk,
+        SERVICE_STATUS_CHOICES.QUEUED,
+        update_fields={"task_id": None},
+        expected_lifecycle_generation=generation,
+        expected_desired_state="running",
+    )
+    service.refresh_from_db()
+    previous = service.selected_deploy
+    deploy = Deploy.objects.create(
+        name=name,
+        service=service,
+        version=version,
+        config=dict(config),
+        previous_deploy=previous,
+    )
+    assert deploy.expected_lifecycle_generation == generation
+
+    task_id = str(uuid.uuid4())
+    result = run_db_deploy.apply(
+        args=[str(deploy.pk)],
+        task_id=task_id,
+        throw=True,
+    )
+    assert result.successful(), result.result
+    deploy.refresh_from_db()
+    service.refresh_from_db()
+    from deploy.models import DeploymentStatusChoices
+
+    assert deploy.status == DeploymentStatusChoices.SUCCEEDED, deploy.error_message
+    assert service.status == SERVICE_STATUS_CHOICES.RUNNING
+    assert service.desired_state == "running"
+    assert service.active_revision_id == deploy.revision_id
+    return deploy
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+@pytest.mark.django_db(transaction=True, databases=["default", "deployment_logs"])
+@pytest.mark.deployment_integration
+def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(platform):
+    from core.global_settings.config import (
+        NameChoices,
+        PlanTypeChoices,
+        SERVICE_STATUS_CHOICES,
+        StorageTypeChoices,
+    )
+    from deploy.models import Deploy
+    from deployments.celery.services.stop_service import StopService
+    from deployments.core.manager.volume_manager import Volume as DockerVolume
+    from deployments.core.manager.network_manager import Network
+    from services.lifecycle.fencing import bump_lifecycle
+    from services.models import PrivateNetwork, Service, Volume as RegistryVolume
+    from services.signals import delete_service_with_runtime_cleanup
+    from plans.models import Plan
+    from users.models import User
+
+    client = docker.from_env(timeout=30)
+    endpoint = str(client.api.base_url).lower()
+    if endpoint.startswith(("tcp://", "ssh://", "https://")) or not endpoint.startswith(
+        ("unix://", "npipe://", "http+docker://local")
+    ):
+        client.close()
+        pytest.fail(f"Database E2E requires a local Docker daemon; found {endpoint}")
+    client.ping()
+
+    run_id = f"{RUN_ID}-{uuid.uuid4().hex[:12]}-{platform}"
+    slug = f"db-{platform}-{uuid.uuid4().hex[:8]}"
+    docker_network = None
+    service = None
+    tenant = None
+    plan = None
+    private_network = None
+    registry_volume = None
+    cleanup_errors = []
+    config = _database_config(platform, f"pd{uuid.uuid4().hex[:10]}", run_id=run_id)
+    marker = f"persist-{uuid.uuid4().hex}"
+    container_name = None
+
+    try:
+        tenant = User.objects.create_user(
+            username=f"e2e_{slug}"[:32],
+            email=f"{slug}@example.invalid",
+        )
+        plan = Plan.objects.create(
+            name=NameChoices.BRONZE,
+            platform=platform,
+            plan_type=PlanTypeChoices.DB,
+            max_cpu=1,
+            max_ram=1024,
+            max_storage=4,
+            price_per_hour=0,
+            storage_type=StorageTypeChoices.SSD,
+        )
+        private_network = PrivateNetwork.objects.create(
+            name=slug[:50],
+            user=tenant,
+        )
+        network_name = private_network.get_docker_network_name()
+        docker_network = Network(
+            network_name,
+            "bridge",
+            internal=False,
+            attachable=True,
+            labels={"passdeployer.test_run": run_id},
+        ).ensure()
+        service = Service.objects.create(
+            name=slug[:30],
+            user=tenant,
+            plan=plan,
+            network=private_network,
+            desired_state="stopped",
+            read_only=False,
+        )
+        container_name = service.get_docker_service_name()
+
+        first_deploy = _queue_database_deploy(
+            service,
+            config,
+            name=f"{platform}-v1",
+            version=1.0,
+        )
+        container = client.containers.get(container_name)
+        container.reload()
+        labels = dict(container.labels or {})
+        assert labels.get("managed-by") == "django-paas-deployer", labels
+        assert labels.get("platform-type") == "DB", labels
+        assert labels.get("platform") == platform, labels
+        assert labels.get("service.id") == str(service.pk), labels
+        assert labels.get("deployment.id") == str(first_deploy.pk), labels
+        assert labels.get("passdeployer.test_run") == run_id, labels
+        assert (
+            (container.attrs.get("HostConfig") or {}).get("RestartPolicy") or {}
+        ).get("Name") == "unless-stopped"
+
+        registry_volume = RegistryVolume.objects.get(service=service)
+        docker_volume_name = registry_volume.get_docker_volume_name()
+        volume = client.volumes.get(docker_volume_name)
+        volume.reload()
+        volume_labels = dict(volume.attrs.get("Labels") or {})
+        assert volume_labels.get("managed-by") == "django-paas-deployer"
+        assert volume_labels.get("passdeployer.volume") == str(registry_volume.pk)
+        assert volume_labels.get("passdeployer.user") == str(tenant.pk)
+        assert volume_labels.get("passdeployer.service") == str(service.pk)
+        assert any(
+            mount.get("Destination") == _DATA_PATHS[platform]
+            and mount.get("Name") == docker_volume_name
+            for mount in (container.attrs.get("Mounts") or [])
+        ), container.attrs.get("Mounts")
+
+        _wait_database_marker(container, platform, config, marker, write=True)
+
+        # Stop through the actual service lifecycle worker. The registry row
+        # and named Docker volume must remain present for the next deployment.
+        StopService().execute(service.pk)
+        service.refresh_from_db()
+        assert service.status == SERVICE_STATUS_CHOICES.STOPPED
+        assert client.volumes.get(docker_volume_name) is not None
+
+        second_deploy = _queue_database_deploy(
+            service,
+            config,
+            name=f"{platform}-v2",
+            version=2.0,
+        )
+        container = client.containers.get(container_name)
+        container.reload()
+        second_labels = dict(container.labels or {})
+        assert second_labels.get("service.id") == str(service.pk), second_labels
+        assert second_labels.get("deployment.id") == str(second_deploy.pk), second_labels
+        assert second_labels.get("passdeployer.test_run") == run_id, second_labels
+        assert client.volumes.get(docker_volume_name) is not None
+        _wait_database_marker(container, platform, config, marker, write=False)
+
+        StopService().execute(service.pk)
+        service.refresh_from_db()
+        assert service.status == SERVICE_STATUS_CHOICES.STOPPED
+        delete_service_with_runtime_cleanup(service.pk)
+        assert not Service.objects.filter(pk=service.pk).exists()
+        with pytest.raises(docker.errors.NotFound):
+            client.containers.get(container_name)
+        with pytest.raises(docker.errors.NotFound):
+            client.volumes.get(docker_volume_name)
+        assert not RegistryVolume.objects.filter(pk=registry_volume.pk).exists()
+
+    finally:
+        # Best-effort recovery is strictly scoped to this service's labels and
+        # registry identity. No resource is ever removed by a guessed name.
+        if service is not None:
+            try:
+                service.refresh_from_db()
+                if Service.objects.filter(pk=service.pk).exists():
+                    if str(service.status).lower() not in {
+                        str(SERVICE_STATUS_CHOICES.STOPPED).lower(),
+                        str(SERVICE_STATUS_CHOICES.FAILED).lower(),
+                    }:
+                        StopService().execute(service.pk)
+                        service.refresh_from_db()
+                    if str(service.status).lower() in {
+                        str(SERVICE_STATUS_CHOICES.STOPPED).lower(),
+                        str(SERVICE_STATUS_CHOICES.FAILED).lower(),
+                    }:
+                        delete_service_with_runtime_cleanup(service.pk)
+            except Exception as exc:
+                cleanup_errors.append(f"service cleanup: {type(exc).__name__}: {exc}")
+
+            if container_name:
+                try:
+                    candidate = client.containers.get(container_name)
+                    candidate.reload()
+                    owner = dict(candidate.labels or {})
+                    if (
+                        owner.get("managed-by") == "django-paas-deployer"
+                        and owner.get("platform-type") == "DB"
+                        and owner.get("service.id") == str(service.pk)
+                    ):
+                        candidate.remove(force=True)
+                    else:
+                        cleanup_errors.append(
+                            "database container ownership mismatch; resource preserved"
+                        )
+                except docker.errors.NotFound:
+                    pass
+                except Exception as exc:
+                    cleanup_errors.append(f"container cleanup: {type(exc).__name__}: {exc}")
+
+        if registry_volume is not None:
+            try:
+                registry_volume.refresh_from_db()
+                DockerVolume(
+                    name=registry_volume.get_docker_volume_name(),
+                    require_managed=True,
+                    service_id=str(service.pk),
+                    volume_id=str(registry_volume.pk),
+                    user_id=str(tenant.pk),
+                ).remove()
+            except RegistryVolume.DoesNotExist:
+                pass
+            except docker.errors.NotFound:
+                pass
+            except Exception as exc:
+                cleanup_errors.append(f"volume cleanup: {type(exc).__name__}: {exc}")
+
+        if docker_network is not None:
+            try:
+                raw_network = client.networks.get(private_network.get_docker_network_name())
+                raw_network.reload()
+                labels = dict(raw_network.attrs.get("Labels") or {})
+                if (
+                    labels.get("passdeployer.test_run") == run_id
+                    and not raw_network.attrs.get("Containers")
+                ):
+                    raw_network.remove()
+                elif labels.get("passdeployer.test_run") != run_id:
+                    cleanup_errors.append("network ownership mismatch; resource preserved")
+                else:
+                    cleanup_errors.append("test-owned network still has attachments; resource preserved")
+            except docker.errors.NotFound:
+                pass
+            except Exception as exc:
+                cleanup_errors.append(f"network cleanup: {type(exc).__name__}: {exc}")
+
+        if private_network is not None:
+            try:
+                private_network.delete()
+            except Exception as exc:
+                cleanup_errors.append(f"private network row cleanup: {type(exc).__name__}: {exc}")
+        if plan is not None:
+            try:
+                plan.delete()
+            except Exception as exc:
+                cleanup_errors.append(f"plan row cleanup: {type(exc).__name__}: {exc}")
+        if tenant is not None:
+            try:
+                tenant.delete()
+            except Exception as exc:
+                cleanup_errors.append(f"test tenant cleanup: {type(exc).__name__}: {exc}")
+        client.close()
+        if cleanup_errors:
+            raise AssertionError("Database E2E ownership-scoped cleanup incomplete: " + "; ".join(cleanup_errors))
