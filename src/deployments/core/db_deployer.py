@@ -2604,27 +2604,26 @@ class DBDeployer:
             volume_binds[source] = {"bind": target, "mode": mode}
 
         _emit_volume_usage_warnings(log, registry_volume_rows)
-                    return self._deploy_swarm_database(
-                service_id=str(service_id or ""),
-                container_name=container_name,
-                platform=platform,
-                full_image=full_image,
-                environment=environment,
-                command=command,
-                networks=networks,
-                volume_binds=volume_binds,
-                target_port=container_port,
-                published_port=host_port,
-                host_port=host_port,
-                cfg=cfg,
-                force_reinit=force_reinit,
-                deployment_id=deployment_id,
-                log=log,
-                registry_volume_rows=registry_volume_rows,
-                cancel_check=cancel_check,
-                ownership_check=ownership_check,
-            )
-
+        return self._deploy_swarm_database(
+            service_id=str(service_id or ""),
+            container_name=container_name,
+            platform=platform,
+            full_image=full_image,
+            environment=environment,
+            command=command,
+            networks=networks,
+            volume_binds=volume_binds,
+            target_port=container_port,
+            published_port=host_port,
+            host_port=host_port,
+            cfg=cfg,
+            force_reinit=force_reinit,
+            deployment_id=deployment_id,
+            log=log,
+            registry_volume_rows=registry_volume_rows,
+            cancel_check=cancel_check,
+            ownership_check=ownership_check,
+        )
 
     # =========================================================================
     # Remove
@@ -2639,7 +2638,7 @@ class DBDeployer:
         owner_id = str(service_id or "").strip()
         if not owner_id:
             raise DeploymentError(
-                f"Refusing to remove database container '{container_name}' without a Service owner identity.",
+                f"Refusing to remove database service '{container_name}' without a Service owner identity.",
                 stage="container_ownership",
                 code="DATABASE_SERVICE_OWNER_REQUIRED",
                 details={"container": container_name},
@@ -2649,20 +2648,18 @@ class DBDeployer:
             service_id=owner_id,
         )
 
-                    try:
-                # Resolve the managed Swarm Service by its canonical name.
-                SwarmRuntime().remove(
-                    container_name,
-                    service_id=owner_id,
-                )
-                logger.info("DB Swarm service '%s' removed.", container_name)
-                return True
-            except docker.errors.NotFound:
-                return False
-            except (APIError, docker.errors.DockerException) as exc:
-                raise DeploymentError(
-                    f"Failed to remove DB Swarm service '{container_name}'.",
-                    stage="container_removal",
-                    details={"error": str(exc)},
-                ) from exc
-
+        try:
+            SwarmRuntime().remove(
+                container_name,
+                service_id=owner_id,
+            )
+            logger.info("DB Swarm service '%s' removed.", container_name)
+            return True
+        except docker.errors.NotFound:
+            return False
+        except (APIError, docker.errors.DockerException) as exc:
+            raise DeploymentError(
+                f"Failed to remove DB Swarm service '{container_name}'.",
+                stage="container_removal",
+                details={"error": str(exc)},
+            ) from exc
