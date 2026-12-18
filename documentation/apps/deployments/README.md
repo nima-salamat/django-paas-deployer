@@ -79,14 +79,14 @@ This package does not own tenant desired state, catalog definitions, plan policy
 
 `src/deployments/` contains substantially more architecture than its Django model surface: lifecycle objects, planning contracts, runtime value objects/protocols, platform strategies, Celery tasks, reconciliation decisions, infrastructure adapters and concrete managers. These non-ORM contracts are first-class documentation surfaces and are inventoried by [COVERAGE.md](../COVERAGE.md).
 
-## Production compatibility boundaries
+## Production runtime boundary
 
-The normal Swarm production path is owned by `DeploymentLifecycleExecutor` and
-consumes the native `DeploymentPlan` through `RuntimeContract`.
-
-The legacy `Deploy` facade and `DeploymentPlanCompatibilityCompiler` remain
-isolated compatibility paths for explicit non-Swarm or legacy callers. They are
-not alternate sources of Service authority.
+All managed application and database deployments use the native
+`DeploymentPlan` through `DeploymentLifecycleExecutor`, `RuntimeContract`
+and `SwarmRuntimeAdapter`. There is no standalone Docker deploy mode, legacy
+`Deploy` facade, or plan-to-legacy-DTO compatibility bridge. Docker Engine is
+used for image builds and ownership-checked cleanup, not as a second workload
+orchestration backend.
 
 ## Reading order
 
@@ -106,17 +106,11 @@ Source: `src/deployments/management/commands/migrate_runtime_log_driver.py`.
 
 The command defaults to a dry run and lists PassDeployer-owned Swarm services that need the selected logging driver. `--apply` updates the service TaskTemplate using Docker's version check and increments ForceUpdate so Swarm replaces the task generation. `--driver json-file --apply` is the rollback path. It refuses Fluentd migration while `LOG_INGEST_ENABLED=0`.
 
-### consume_docker_events
-
-Source: src/deployments/management/commands/consume_docker_events.py.
-
-Long-running Docker Engine event reconciliation for the non-Swarm container runtime. It consumes managed container lifecycle, health and OOM events and feeds the existing Deploy/DeployLog pipeline. When Swarm is enabled it deliberately does not consume container events and instead remains idle because Swarm task state is reconciled by the scheduler. Docker disconnects are retried with bounded backoff.
-
 ### run_log_collector
 
 Source: src/deployments/management/commands/run_log_collector.py.
 
-Runs the persistent runtime-log collector. It discovers managed containers or Swarm services, acquires per-stream leases, catches up recent output, follows live output, enforces logging policy/rate limits, persists sanitized entries when configured, and publishes realtime events. Lease loss stops a follower so a stale collector cannot continue publishing another collector's stream.
+Runs the persistent runtime-log collector. It discovers managed Swarm services, acquires per-stream leases, catches up recent output, follows live task output, enforces logging policy/rate limits, persists sanitized entries when configured, and publishes realtime events. Lease loss stops a follower so a stale collector cannot continue publishing another collector's stream.
 
 
 ## Additional production modules

@@ -16,7 +16,6 @@ Important installation variables include:
 
 ## Swarm variables
 
-- `SWARM_ENABLED`
 - `SWARM_CLUSTER_NAME`
 - `SWARM_IMAGE_REGISTRY`
 - `SWARM_IMAGE_NAMESPACE`

@@ -75,22 +75,19 @@ A transient DeploymentConfig may still be created for the Dockerfile generator
 and build subsystem. It is not the runtime contract and is never passed to
 SwarmRuntimeAdapter.
 
-### Compatibility boundaries
+### Runtime boundary
 
-The legacy Deploy facade and DeploymentOrchestrator remain only for the
-explicit non-Swarm compatibility path. They are not part of the normal
-SWARM-enabled execution path.
+There is one managed workload backend: Docker Swarm. The legacy `Deploy`
+facade, the plan-to-DTO compatibility compiler and the non-Swarm
+`DeploymentOrchestrator` path have been removed. A transient
+`DeploymentConfig` remains only in the Dockerfile/image-build subsystem; the
+native RuntimeContract and Swarm adapter consume `DeploymentPlan` directly.
 
-DeploymentPlanCompatibilityCompiler remains available only for legacy callers
-and tests. The native runtime adapter accepts DeploymentPlan directly.
+The adapter delegates concrete Docker API operations to `core.swarm`. That is
+an infrastructure boundary, not a second deployment lifecycle.
 
-The runtime adapter still delegates the concrete Docker API implementation to
-core.swarm. That delegation is an infrastructure boundary, not a second
-deployment lifecycle.
-
-ReconciliationPlanner remains pure. Concrete scheduled monitoring still owns
-compatibility-only observation/repair integration and must preserve the
-fail-closed identity rules.
+ReconciliationPlanner remains pure. Scheduled monitoring observes and repairs
+Swarm services only, preserving fail-closed resource identity rules.
 
 ## Dependency direction
 
@@ -115,10 +112,8 @@ Concrete runtime
 Docker / Swarm
 ```
 
-Two compatibility exceptions are deliberate:
-
-1. the application boundary still contains an explicit legacy `Deploy` facade branch for non-Swarm compatibility;
-2. the runtime adapter currently delegates down into `core/swarm.py`.
+The concrete runtime adapter delegates to `core/swarm.py`; this is the single
+supported infrastructure implementation, not a compatibility exception.
 
 There is a second direction for reconciliation:
 
@@ -163,7 +158,7 @@ Use this package when changing the **semantic lifecycle contract**.
 - `DeploymentStrategyResolver` chooses the workload strategy.
 - `cancellation.py` contains framework-neutral cancellation policy.
 
-**Called by:** `DeployService._execute_native_swarm_lifecycle()` on the normal Swarm path; the executor owns common production lifecycle sequencing. The legacy orchestrator path is explicit non-Swarm compatibility.
+**Called by:** `DeployService._execute_native_swarm_lifecycle()`; the executor owns production lifecycle sequencing for the Swarm runtime.
 
 **Preconditions:** lifecycle composition must already have a RuntimeSelection, strategy, persistence port and ownership/cancellation callbacks.
 

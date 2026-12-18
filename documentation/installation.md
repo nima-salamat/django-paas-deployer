@@ -8,9 +8,28 @@ Tenant storage quota is a logical Service policy; standard Docker local volumes 
 
 Canonical storage/domain semantics are now under [apps/services/models.md](apps/services/models.md) and the deep runtime discussion in [deployments/05-runtime-and-swarm.md](apps/deployments/execution/05-runtime-and-swarm.md).
 
-## Legacy mode
+## Required runtime: Docker Swarm
 
-SWARM_ENABLED=0 remains an explicit compatibility mode. The normal architecture is Swarm-first.
+PassDeployer has one managed workload runtime: Docker Swarm services and tasks.
+The Docker Engine API is still used to build immutable images, but application
+and database workloads are never deployed as standalone containers.
+
+Before starting or upgrading the control plane:
+
+1. Ensure Docker Swarm is active and this host is a manager.
+2. Back up application/database data and inventory existing PassDeployer
+   standalone containers and user workloads.
+3. Migrate workloads to Swarm services or redeploy them through PassDeployer.
+4. Ensure the external `proxy_net` network is an attachable Swarm overlay.
+   The wrapper will not replace a bridge network that may still be shared.
+5. Start the control plane with `./scripts/compose.sh up -d --build`.
+
+The wrapper now fails safely if the manager prerequisite is missing or if
+`proxy_net` / the log-ingestion network has the wrong driver, scope or
+attachability. It does not automatically convert standalone containers,
+bridge networks, or their storage. Historical resources are removed only by
+ownership-checked cleanup during the relevant Service deletion/rebuild flow;
+otherwise migrate or remove them manually after verifying ownership.
 
 
 ## Optional: use the existing Matrix PostgreSQL server

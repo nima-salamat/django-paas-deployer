@@ -84,10 +84,12 @@ cleanup holds a PostgreSQL transaction advisory lock through database commit,
 bumps the lifecycle generation to `deleted`, and removes only owned resources.
 A busy Service cannot be deleted while a worker still owns its session lock.
 
-The normal Swarm execution path does not construct `DeploymentOrchestrator` and
-does not require `DeploymentPlanCompatibilityCompiler` or `DeploymentConfig`
-as the semantic RuntimeContract input. Compatibility code remains isolated for
-legacy/non-Swarm callers.
+All managed application and database workloads execute as Docker Swarm
+services. The semantic execution path is
+`DeploymentPlan -> DeploymentLifecycleExecutor -> RuntimeContract ->
+SwarmRuntimeAdapter -> SwarmRuntime`. The removed standalone Docker deploy
+facade and compatibility bridge are not available. Docker Engine remains the
+build API for immutable images; it is not an alternate workload runtime.
 
 
 ## Runtime truth versus desired state
@@ -106,6 +108,9 @@ Runtime service logs are owned by logs. Deployment lifecycle events are DeployLo
 
 Wagtail is an administration/presentation layer. Domain apps retain ownership and permission rules. Runtime-authoritative fields should remain controlled by domain workflows.
 
-## Transitional compatibility
+## Runtime prerequisite
 
-SWARM_ENABLED=0 remains a legacy compatibility runtime mode. Core deployment execution is documented in deployments/.
+An active Docker Swarm manager is mandatory for managed workload operations.
+The Compose wrapper fails closed when Swarm is inactive or when a required
+external network is still a local bridge. See [installation](installation.md)
+for the pre-upgrade migration boundary.
