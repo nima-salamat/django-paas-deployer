@@ -40,7 +40,6 @@ def test_force_rebuild_takes_transaction_lock_and_fences_before_swarm_removal(mo
             events.append(("fence", service_id, desired_state)) or 17
         ),
     )
-    monkeypatch.setattr(rebuild, "swarm_enabled", lambda: True)
     monkeypatch.setattr(rebuild, "SwarmRuntime", Runtime)
     from services import signals
     cleanup_calls = []
@@ -90,7 +89,6 @@ def test_force_rebuild_returns_teardown_error_after_fencing_instead_of_raising(m
             events.append("fence") or 23
         ),
     )
-    monkeypatch.setattr(rebuild, "swarm_enabled", lambda: True)
     monkeypatch.setattr(rebuild, "SwarmRuntime", Runtime)
 
     generation, error = rebuild.fence_and_teardown_service_runtime(

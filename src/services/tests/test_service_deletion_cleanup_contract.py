@@ -168,7 +168,6 @@ def test_service_swarm_cleanup_executes_with_signal_instance():
 
     with (
         patch.object(signals, "_cancel_active_deployments_for_service"),
-        patch.object(signals, "swarm_enabled", return_value=True),
         patch.object(signals, "SwarmRuntime") as runtime_class,
         patch.object(signals, "Container") as container_class,
         patch.object(signals, "Image"),

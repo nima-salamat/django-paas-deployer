@@ -102,7 +102,7 @@ class ReadyAppRuntimeSupervisorTests(TestCase):
         )
         return instance, service, deploy, network
 
-    @override_settings(DEPLOYMENT_DOMAIN="apps.example.test", SWARM_ENABLED=False)
+    @override_settings(DEPLOYMENT_DOMAIN="apps.example.test")
     def test_supervisor_repairs_public_endpoint_from_installation_snapshot(self):
         instance, service, _deploy, _network = self._application()
 
@@ -112,9 +112,12 @@ class ReadyAppRuntimeSupervisorTests(TestCase):
         }
         service.save(update_fields=["runtime_config", "updated_at"])
 
-        with patch(
-            "app_catalog.catalog.ApplicationCatalog.get",
-            side_effect=AssertionError("recovery must not consult the current catalog"),
+        with (
+            patch(
+                "app_catalog.catalog.ApplicationCatalog.get",
+                side_effect=AssertionError("recovery must not consult the current catalog"),
+            ),
+            patch("deployments.core.swarm.SwarmRuntime"),
         ):
             result = ApplicationStackExecutor(str(instance.pk)).supervise_runtime()
 
@@ -123,8 +126,8 @@ class ReadyAppRuntimeSupervisorTests(TestCase):
         self.assertEqual(endpoint.target_port, 8088)
         self.assertEqual(endpoint.hostname, "supervised-web.apps.example.test")
 
-    @override_settings(DEPLOYMENT_DOMAIN="apps.example.test", SWARM_ENABLED=True)
-    def test_supervisor_repairs_legacy_public_tcp_endpoint_and_live_traefik_route(self):
+    @override_settings(DEPLOYMENT_DOMAIN="apps.example.test")
+    def test_supervisor_repairs_stale_public_tcp_endpoint_and_live_traefik_route(self):
         instance, service, _deploy, _network = self._application()
         endpoint = ServiceEndpoint.objects.create(
             service=service,
@@ -141,7 +144,6 @@ class ReadyAppRuntimeSupervisorTests(TestCase):
         _loaded_instance, plan = executor._load()
 
         with (
-            patch("app_catalog.executor.swarm_enabled", return_value=True),
             patch("deployments.core.swarm.SwarmRuntime") as runtime_cls,
         ):
             repaired = executor._ensure_public_endpoints(instance, plan)

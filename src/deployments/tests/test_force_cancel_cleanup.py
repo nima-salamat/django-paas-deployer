@@ -1,32 +1,38 @@
-from types import SimpleNamespace
+import pytest
 
 
-def test_force_cancel_cleanup_does_not_remove_a_shared_deployment_image(monkeypatch):
+@pytest.mark.django_db
+def test_force_cancel_cleanup_is_swarm_only_and_uses_owned_resource_journal(monkeypatch):
+    from types import SimpleNamespace
     from services.api import runtime
+    from deploy.models import DeploymentResource
 
-    class Images:
-        def __init__(self): self.removed=[]
-        def remove(self, ref, force=True): self.removed.append(ref)
-    class Containers:
-        def list(self, all=True): return []
-    images=Images(); client=SimpleNamespace(images=images, containers=Containers())
-    monkeypatch.setattr(runtime, "swarm_enabled", lambda: False)
-    monkeypatch.setattr(runtime, "Client", lambda: (lambda: client))
-    monkeypatch.setattr(runtime, "DockerNotFound", type("DNF", (Exception,), {}))
+    class FakeSwarmRuntime:
+        def __init__(self):
+            self.client = SimpleNamespace(services=SimpleNamespace())
+
+    monkeypatch.setattr(runtime, "SwarmRuntime", FakeSwarmRuntime)
     monkeypatch.setattr(
-        "deployments.celery.services.deploy_service._docker_tag_from_deploy",
-        lambda v: str(v),
+        DeploymentResource.objects,
+        "filter",
+        lambda **kwargs: DeploymentResource.objects.none(),
     )
-    service=SimpleNamespace(id=SimpleNamespace(hex="12345678"), get_docker_service_name=lambda: "svc")
-    deploy=SimpleNamespace(pk=42, version="1.20")
-    report=runtime._force_cancel_runtime_cleanup(service, container_name="svc", deploy=deploy)
-    assert images.removed == []
-    assert report["images"] == []
+    service = SimpleNamespace(pk="service-123", active_revision_id=None)
+    deploy = SimpleNamespace(pk=42)
+
+    report = runtime._force_cancel_runtime_cleanup(
+        service,
+        container_name="svc",
+        deploy=deploy,
+    )
+
+    assert report["runtime"] == "docker-swarm"
+    assert report["services"] == []
+    assert report["errors"] == []
 
 
 def test_force_cancel_cleanup_stops_before_runtime_access_after_lifecycle_loss(monkeypatch):
-    import pytest
-
+    from types import SimpleNamespace
     from deployments.common.exceptions import StaleDeploymentWorkerError
     from services.api import runtime
 
@@ -34,8 +40,8 @@ def test_force_cancel_cleanup_stops_before_runtime_access_after_lifecycle_loss(m
     deploy = SimpleNamespace(pk=42)
     monkeypatch.setattr(
         runtime,
-        "Client",
-        lambda: pytest.fail("stale cleanup must not connect to Docker"),
+        "SwarmRuntime",
+        lambda: pytest.fail("stale cleanup must not connect to the Swarm manager"),
     )
 
     with pytest.raises(StaleDeploymentWorkerError):

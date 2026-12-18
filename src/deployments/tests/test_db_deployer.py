@@ -272,35 +272,6 @@ def test_database_container_identity_rejects_ownerless_unknown_container():
         raise AssertionError("An unclassified container was accepted as a database runtime.")
 
 
-def test_database_remove_validates_owner_before_stopping_or_deleting():
-    from deployments.common.exceptions import DeploymentError
-    container = MagicMock()
-    container.status = "running"
-    container.labels = {
-        "managed-by": "django-paas-deployer",
-        "platform-type": "DB",
-        "platform": "mariadb",
-        "service.id": "another-service",
-    }
-    client = MagicMock()
-    client.containers.get.return_value = container
-
-    fake_service = SimpleNamespace(
-        get_docker_service_name=lambda: "db-service-123",
-    )
-    with patch("services.models.Service.objects.get", return_value=fake_service), \
-         patch("deployments.core.db_deployer.swarm_enabled", return_value=False), \
-         patch("deployments.core.db_deployer.Client") as client_cls:
-        client_cls.return_value.return_value = client
-        try:
-            DBDeployer().remove("db-service-123", service_id="service-123")
-        except DeploymentError as exc:
-            assert exc.code == "DATABASE_CONTAINER_OWNERSHIP_MISMATCH"
-        else:
-            raise AssertionError("DBDeployer removed a database owned by another service.")
-
-    container.stop.assert_not_called()
-    container.remove.assert_not_called()
 
 
 
@@ -326,15 +297,12 @@ def test_database_remove_requires_service_owner_identity(monkeypatch):
     from deployments.common.exceptions import DeploymentError
     from deployments.core.db_deployer import DBDeployer
 
-    docker_factory = MagicMock()
-    monkeypatch.setattr("deployments.core.db_deployer.Client", docker_factory)
     try:
         DBDeployer().remove("db-ownerless")
     except DeploymentError as exc:
         assert exc.code == "DATABASE_SERVICE_OWNER_REQUIRED"
     else:
         raise AssertionError("DBDeployer.remove accepted a name-only deletion request.")
-    docker_factory.assert_not_called()
 
 
 def test_database_swarm_remove_requires_and_forwards_service_owner(monkeypatch):
@@ -351,7 +319,6 @@ def test_database_swarm_remove_requires_and_forwards_service_owner(monkeypatch):
         get_docker_service_name=lambda: "db-owned",
     )
     monkeypatch.setattr("services.models.Service.objects.get", lambda pk: fake_service)
-    monkeypatch.setattr("deployments.core.db_deployer.swarm_enabled", lambda: True)
     monkeypatch.setattr("deployments.core.db_deployer.SwarmRuntime", FakeSwarmRuntime)
 
     try:
@@ -366,7 +333,7 @@ def test_database_swarm_remove_requires_and_forwards_service_owner(monkeypatch):
 
 
 
-def test_database_remove_binds_legacy_runtime_name_to_persisted_service(monkeypatch):
+def test_database_swarm_service_name_is_bound_to_persisted_service(monkeypatch):
     from deployments.common.exceptions import DeploymentError
     from deployments.core.db_deployer import _assert_database_service_container_name
 
