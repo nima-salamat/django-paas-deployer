@@ -13,12 +13,10 @@ from celery.result import AsyncResult
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
-from docker.errors import NotFound as DockerNotFound
 from core.utils import make_uuid4
 
 from core.global_settings.config import MAX_DEPLOY_TIME_MINUTE, SERVICE_STATUS_CHOICES
-from deployments.core.manager.container_manager import Container
-from deployments.core.swarm import SwarmRuntime, swarm_enabled
+from deployments.core.swarm import SwarmRuntime
 from deployments.core.state.manager import StateManager
 from deployments.core.state.locks import acquire_service_deployment_lock
 from deployments.common.exceptions import DeploymentLockError, StaleDeploymentWorkerError
@@ -191,8 +189,6 @@ PRE_CONTAINER_STAGES = frozenset({
 
 @shared_task(name="deployments.celery.schedules.sync_swarm_infrastructure")
 def sync_swarm_infrastructure():
-    if not swarm_enabled():
-        return {"status": "disabled"}
     try:
         from deployments.core.swarm import sync_swarm_nodes
         return sync_swarm_nodes()
@@ -616,7 +612,7 @@ def _recover_stale_pending_deploys(policies) -> None:
     its update timestamp is stale, the Swarm recovery helper fences the
     service advisory lock before touching state or owned resources.
     """
-    if not swarm_enabled() or not policies.get("recovery_enabled", True):
+    if not policies.get("recovery_enabled", True):
         return
 
     stale_after = int(policies.get("stale_worker_seconds", 120))
@@ -682,296 +678,8 @@ def _finalize_superseded_stale_deploy(locked, reason: str) -> None:
 
 
 def _recover_stale_running_deploys(policies) -> None:
-    if swarm_enabled():
-        return _recover_stale_running_deploys_swarm(policies)
-    """Converge stale workers only when external resources prove ownership.
-
-    A service keeps its previous container under the canonical name during
-    image build, so inspecting only ``container running/healthy`` is unsafe: it
-    can describe the *previous* release rather than the stale deployment.
-    """
-    stale_after = int(policies.get("stale_worker_seconds", 120))
-    cutoff = timezone.now() - timedelta(seconds=max(stale_after * 2, 60))
-    candidates = (
-        Deploy.objects.select_related("service")
-        .filter(status=DeploymentStatusChoices.RUNNING)
-        .filter(
-            Q(worker_heartbeat_at__lt=cutoff)
-            | Q(worker_heartbeat_at__isnull=True, started_at__lt=cutoff)
-            | Q(
-                worker_heartbeat_at__isnull=True,
-                started_at__isnull=True,
-                updated_at__lt=cutoff,
-            )
-        )
-        .order_by("worker_heartbeat_at")[: int(policies.get("monitor_batch_size", 50))]
-    )
-    for deploy in candidates:
-        if _monitor_lease_lost():
-            return
-        try:
-            # A stale timestamp alone is not proof of worker death. A live
-            # deployment holds this session-level lock for its full execution.
-            with acquire_service_deployment_lock(deploy.service_id):
-                service_name = deploy.service.get_docker_service_name()
-                container = Container(service_name)
-                runtime = container.inspect_runtime()
-                labels = container.get_labels() if runtime.get("exists") else {}
-
-                with transaction.atomic():
-                    locked = (
-                        Deploy.objects.select_for_update().select_related("service")
-                        .filter(pk=deploy.pk).first()
-                    )
-                    if not locked or locked.status != DeploymentStatusChoices.RUNNING:
-                        continue
-                    if not _deploy_worker_is_stale(locked, cutoff):
-                        continue
-
-                    owner_task = str(locked.execution_task_id or "")
-                    service = locked.service
-                    stage = (locked.stage or "").strip().lower()
-                    service_task_id = str(service.task_id or "")
-                    if owner_task and service_task_id not in (owner_task, ""):
-                        _finalize_superseded_stale_deploy(
-                            locked,
-                            "A newer worker owns the Service; the stale deployment was finalized without changing the Service.",
-                        )
-                        continue
-
-                    expected_generation = locked.expected_lifecycle_generation
-                    if (
-                        expected_generation is not None
-                        and int(service.lifecycle_generation or 0) != int(expected_generation)
-                    ):
-                        _finalize_superseded_stale_deploy(
-                            locked,
-                            "The Service lifecycle generation changed; stale deployment recovery did not touch the runtime.",
-                        )
-                        continue
-
-                    if str(service.desired_state or "stopped").lower() != "running":
-                        _finalize_superseded_stale_deploy(
-                            locked,
-                            "The Service no longer desires a running runtime; stale deployment recovery was cancelled.",
-                        )
-                        continue
-
-                    expected_active_revision = str(locked.expected_active_revision_id or "")
-                    actual_active_revision = str(service.active_revision_id or "")
-                    allowed_active_revisions = {
-                        expected_active_revision,
-                        str(locked.revision_id or ""),
-                    }
-                    if actual_active_revision not in allowed_active_revisions:
-                        _finalize_superseded_stale_deploy(
-                            locked,
-                            "The active Service revision changed; stale deployment recovery left the newer runtime untouched.",
-                        )
-                        continue
-
-                    owned_by_deploy = str(labels.get("deployment.id") or "") == str(locked.pk)
-
-                    # Only the activation boundary proves that readiness has already
-                    # completed. A healthy canonical-name container during build/start
-                    # may still be the previous release.
-                    if owned_by_deploy and stage == "activation" and runtime.get("running") and runtime.get("health") in (None, "healthy"):
-                        try:
-                            locked = ensure_revision_for_deploy(locked)
-                        except Exception:
-                            logger.exception("Could not materialize revision for stale deployment %s", locked.pk)
-                            continue
-                        current_active = get_authoritative_deploy(service)
-                        current_selected = current_active.pk if current_active else None
-                        if current_selected != locked.pk:
-                            expected_previous = locked.previous_deploy_id
-                            if current_selected != expected_previous:
-                                logger.warning(
-                                    "Refusing stale activation recovery for deploy=%s: active deploy changed from expected=%s to=%s",
-                                    locked.pk, expected_previous, current_selected,
-                                )
-                                continue
-                            activate_revision_locked(service, locked.revision_id)
-
-                        StateManager.transition_deploy_system_terminal(
-                            locked.pk,
-                            DeploymentStatusChoices.SUCCEEDED,
-                            update_fields={
-                                "stage": "deployment_completed",
-                                "progress": 100,
-                                "status_message": "Deployment recovered after worker interruption; activation had already completed.",
-                                "error_message": "",
-                                "health_status": "healthy",
-                                "container_status": "running",
-                            },
-                            event_payload={
-                                "event_id": str(uuid.uuid4()),
-                                "trace_id": str(locked.pk),
-                                "deployment_id": str(locked.pk),
-                                "service_id": str(locked.service_id),
-                                "revision_id": str(getattr(locked, "revision_id", "") or ""),
-                                "task_id": "stale-recovery",
-                                "event_type": "deployment.deployment_completed.info",
-                                "stage": "deployment_completed",
-                                "level": "info",
-                                "message": "Deployment recovered after worker interruption; activation had already completed.",
-                                "progress": 100,
-                                "details": {"controlled_by": "stale_recovery", "health_status": "healthy"},
-                            },
-                        )
-                        StateManager.transition_service(
-                            locked.service_id, SERVICE_STATUS_CHOICES.RUNNING,
-                            update_fields={"deployed_at": timezone.now(), "deploy_started": None, "task_id": None},
-                        )
-                        logger.warning("Recovered stale activated deploy %s as succeeded.", locked.pk)
-                        continue
-
-                    # If the canonical container belongs to the stale deployment
-                    # but activation has not been committed, remove only that
-                    # replacement and attempt to restore the recorded previous
-                    # deployment resource. Never touch an unrelated/newer resource.
-                    if owned_by_deploy and stage in {"container_creation", "container_startup", "health_check"}:
-                        if runtime.get("exists"):
-                            try:
-                                container.stop(timeout=5)
-                            except Exception:
-                                pass
-                            try:
-                                container.remove()
-                            except Exception as exc:
-                                logger.warning("Failed to remove stale replacement container for deploy=%s: %s", locked.pk, exc)
-
-                        restored = False
-                        previous_id = locked.previous_deploy_id
-                        if previous_id:
-                            previous_resources = Container.find_owned(
-                                deployment_id=str(previous_id), service_id=str(service.pk), all=True,
-                            )
-                            for previous in previous_resources:
-                                try:
-                                    previous_name = previous.name
-                                    previous_obj = Container(previous_name)
-                                    previous_obj.rename(service_name)
-                                    restored = True
-                                    break
-                                except Exception as exc:
-                                    logger.warning("Unable to restore previous deployment resource %s: %s", previous.name, exc)
-                        if restored:
-                            logger.warning("Rolled back stale deploy %s to previous deployment %s.", locked.pk, previous_id)
-                            StateManager.transition_deploy_system_terminal(
-                                locked.pk,
-                                DeploymentStatusChoices.ROLLED_BACK,
-                                update_fields={
-                                    "stage": "rollback",
-                                    "progress": 100,
-                                    "status_message": "Deployment worker stopped before activation; previous deployment restored.",
-                                    "error_message": "",
-                                },
-                                event_payload={
-                                    "event_id": str(uuid.uuid4()),
-                                    "trace_id": str(locked.pk),
-                                    "deployment_id": str(locked.pk),
-                                    "service_id": str(locked.service_id),
-                                    "revision_id": str(getattr(locked, "revision_id", "") or ""),
-                                    "task_id": "stale-recovery",
-                                    "event_type": "deployment.rollback.info",
-                                    "stage": "rollback",
-                                    "level": "info",
-                                    "message": "Deployment worker stopped before activation; previous deployment restored.",
-                                    "progress": 100,
-                                    "details": {"controlled_by": "stale_recovery", "previous_deploy_id": str(previous_id or "")},
-                                },
-                            )
-                            StateManager.transition_service(
-                                locked.service_id, SERVICE_STATUS_CHOICES.RUNNING,
-                                update_fields={"deployed_at": timezone.now(), "deploy_started": None, "task_id": None},
-                            )
-                        else:
-                            message = (
-                                "Deployment worker stopped before activation and the previous deployment "
-                                "could not be restored automatically."
-                            )
-                            StateManager.transition_deploy_system_terminal(
-                                locked.pk,
-                                DeploymentStatusChoices.FAILED,
-                                update_fields={
-                                    "stage": "worker_lost",
-                                    "progress": 100,
-                                    "status_message": message,
-                                    "error_message": message,
-                                },
-                                event_payload={
-                                    "event_id": str(uuid.uuid4()),
-                                    "trace_id": str(locked.pk),
-                                    "deployment_id": str(locked.pk),
-                                    "service_id": str(locked.service_id),
-                                    "revision_id": str(getattr(locked, "revision_id", "") or ""),
-                                    "task_id": "stale-recovery",
-                                    "event_type": "deployment.worker_lost.error",
-                                    "stage": "worker_lost",
-                                    "level": "error",
-                                    "message": message,
-                                    "progress": 100,
-                                    "details": {"controlled_by": "stale_recovery", "previous_deploy_id": str(previous_id or "")},
-                                },
-                            )
-                            StateManager.transition_service(
-                                locked.service_id, SERVICE_STATUS_CHOICES.FAILED,
-                                update_fields={"deploy_started": None, "task_id": None},
-                            )
-                        continue
-
-                    # Pre-container or otherwise ambiguous crashes are never inferred
-                    # as success from the old canonical container. Fail closed.
-                    message = (
-                        "Deployment worker stopped responding before activation. "
-                        "The platform could not prove that the replacement deployment became active."
-                    )
-                    StateManager.transition_deploy_system_terminal(
-                        locked.pk,
-                        DeploymentStatusChoices.FAILED,
-                        update_fields={
-                            "stage": "worker_lost",
-                            "progress": 100,
-                            "status_message": message,
-                            "error_message": message,
-                            "health_status": runtime.get("health") or "unknown",
-                            "container_status": runtime.get("status") or "unknown",
-                        },
-                        event_payload={
-                            "event_id": str(uuid.uuid4()),
-                            "trace_id": str(locked.pk),
-                            "deployment_id": str(locked.pk),
-                            "service_id": str(locked.service_id),
-                            "revision_id": str(getattr(locked, "revision_id", "") or ""),
-                            "task_id": "stale-recovery",
-                            "event_type": "deployment.worker_lost.error",
-                            "stage": "worker_lost",
-                            "level": "error",
-                            "message": message,
-                            "progress": 100,
-                            "details": {
-                                "controlled_by": "stale_recovery",
-                                "health_status": runtime.get("health") or "unknown",
-                                "container_status": runtime.get("status") or "unknown",
-                            },
-                        },
-                    )
-                    if service.status not in (SERVICE_STATUS_CHOICES.STOPPED, SERVICE_STATUS_CHOICES.FAILED):
-                        StateManager.transition_service(
-                            locked.service_id, SERVICE_STATUS_CHOICES.FAILED,
-                            update_fields={"deploy_started": None, "task_id": None},
-                        )
-                    logger.error("Marked stale deploy %s failed without inferring success from an unrelated container.", locked.pk)
-
-        except DeploymentLockError:
-            logger.debug(
-                "Skipping stale Docker recovery; service still has an active worker lock service=%s",
-                deploy.service_id,
-            )
-        except Exception:
-            logger.exception("Stale deployment recovery failed for deploy=%s", deploy.pk)
-
+    """Recover stale deployment workers against authoritative Swarm task state."""
+    return _recover_stale_running_deploys_swarm(policies)
 
 
 def _expected_swarm_process_replicas(
@@ -1655,156 +1363,7 @@ def _recover_stale_running_deploys_swarm(policies) -> None:
 def _reconcile_active_deploy(deploy: Deploy) -> None:
     if _monitor_lease_lost():
         return
-    if swarm_enabled():
-        return _reconcile_active_deploy_swarm(deploy)
-    """
-    Reconcile a single deployment in pipeline (pending/running/rolling_back).
-
-    Rules:
-      - pending + container running → running
-      - pending + timeout → failed (deploy + service)
-      - running + container missing → failed
-      - running + container not running → failed
-      - rolling_back + container running → rollback complete
-      - rolling_back + container missing → rollback failed
-    """
-    container_name = deploy.service.get_docker_service_name()
-    container = Container(container_name)
-
-    try:
-        runtime = container.inspect_runtime()
-        exists = runtime.get("exists", False)
-        is_running = runtime.get("running", False)
-        status_raw = runtime.get("status", "missing")
-        exit_code = runtime.get("exit_code")
-    except Exception as exc:
-        logger.warning("Failed to inspect container '%s': %s", container_name, exc)
-        exists = False
-        is_running = False
-        status_raw = "error"
-
-    if _monitor_lease_lost():
-        return
-
-    now = timezone.now()
-
-    with transaction.atomic():
-        locked = (
-            Deploy.objects
-            .select_related("service")
-            .select_for_update()
-            .filter(pk=deploy.pk)
-            .first()
-        )
-        if not locked:
-            return
-        if locked.status not in ACTIVE_DEPLOY_STATUSES:
-            return  # already terminal, skip
-        if locked.cancel_requested:
-            # Cancellation/timeout is owned by the deployment worker. Do not
-            # let the monitor race it by declaring a second terminal failure.
-            return
-
-        if _monitor_lease_lost():
-            return
-
-        service = locked.service
-
-        # 1. Timeout check. The phase deadline is authoritative:
-        # base-image wait has its own budget; application work gets a fresh
-        # deployment budget after base readiness.
-        if locked.status == "running":
-            from deploy.base_images import deployment_phase_remaining_seconds
-            remaining = deployment_phase_remaining_seconds(locked, now=now)
-            if remaining is not None and remaining <= 0:
-                if _monitor_lease_lost():
-                    return
-                mark_deploy_timeout(
-                    deploy=locked,
-                    container_exists=exists,
-                    container_running=is_running,
-                )
-                return
-
-        # 2. Pending deployment
-        if locked.status == DeploymentStatusChoices.PENDING:
-            if is_running:
-                if _monitor_lease_lost():
-                    return
-                StateManager.transition_deploy(
-                    locked.pk,
-                    DeploymentStatusChoices.RUNNING,
-                    update_fields={
-                        "stage": "running",
-                        "progress": max(locked.progress, 50),
-                        "status_message": "Container is running.",
-                    },
-                )
-                refreshed = Deploy.objects.get(pk=locked.pk)
-                create_deploy_log(
-                    refreshed,
-                    stage="running",
-                    message="Deployment container is running.",
-                    progress=refreshed.progress,
-                )
-            return
-
-        # 3. Running deployment
-        # IMPORTANT: Deploy.status is set to RUNNING as soon as the Celery task
-        # starts — long before a container exists (image build can take minutes).
-        # Only treat a missing/dead container as failure once we are past the
-        # build/prepare stages (or progress indicates container should exist).
-        if locked.status == DeploymentStatusChoices.RUNNING:
-            if not is_running:
-                stage_name = (locked.stage or "").strip().lower()
-                progress = int(locked.progress or 0)
-                still_building = (
-                    stage_name in PRE_CONTAINER_STAGES
-                    or progress < 85
-                )
-                if still_building:
-                    # Let the worker finish; timeout handler covers stuck builds.
-                    logger.debug(
-                        "Deploy %s still in pre-container stage=%s progress=%s; "
-                        "skipping missing-container fail",
-                        locked.pk,
-                        stage_name,
-                        progress,
-                    )
-                    return
-
-                stage = "container_missing" if not exists else "container_not_running"
-                message = (
-                    "Deployment container no longer exists."
-                    if not exists
-                    else f"Deployment container is not running (status: {status_raw})."
-                )
-                if _monitor_lease_lost():
-                    return
-                mark_deploy_failed(
-                    deploy=locked,
-                    message=message,
-                    stage=stage,
-                    details={
-                        "container_exists": exists,
-                        "container_status": status_raw,
-                        "exit_code": exit_code,
-                        "deploy_stage": stage_name,
-                        "deploy_progress": progress,
-                    },
-                )
-            return
-
-        # 4. Rollback
-        if locked.status == DeploymentStatusChoices.ROLLING_BACK:
-            if _monitor_lease_lost():
-                return
-            if is_running:
-                mark_rollback_complete(locked)
-            else:
-                mark_rollback_failed(locked)
-            return
-
+    return _reconcile_active_deploy_swarm(deploy)
 
 
 def _reconcile_active_deploy_swarm(deploy: Deploy) -> None:
@@ -1967,254 +1526,73 @@ def _queue_desired_state_deployment(service: Service, deploy: Deploy) -> None:
 
 
 def _reconcile_desired_state(service: Service) -> bool:
-    """Drive observed runtime toward Service.desired_state."""
+    """Drive the observed Swarm runtime toward Service.desired_state."""
     if _monitor_lease_lost():
         return False
-    if swarm_enabled() and _service_has_active_native_deployment(service):
-        # A native deployment owns runtime mutation until it commits a terminal
-        # state. Never queue a stop/start reconciliation from a stale Service
-        # projection while that deployment is applying its revision.
+    if _service_has_active_native_deployment(service):
+        # The native deployment owns runtime mutation until it commits.
         logger.debug(
             "Skipping desired-state reconciliation for service %s while deployment owns runtime.",
             service.pk,
         )
         return False
-    if swarm_enabled():
-        runtime = SwarmRuntime()
-        try:
-            state = runtime.inspect_service(service.get_docker_service_name())
-            running = bool(
-                state
-                and state.replicas_desired > 0
-                and state.replicas_running == state.replicas_desired
-            )
-        except Exception as exc:
-            logger.warning("Swarm desired-state inspection failed for service %s: %s", service.pk, exc)
-            return False
-        desired = str(getattr(service, "desired_state", "stopped") or "stopped").lower()
-        if desired == "stopped":
-            # A service with desired replicas but no running task is still an
-            # active Swarm resource and must be scaled to zero.
-            stop_needed = bool(
-                state
-                and (state.replicas_desired > 0 or state.replicas_running > 0)
-            )
-            if not stop_needed:
-                return False
-            if service.status != SERVICE_STATUS_CHOICES.STOPPING:
-                try:
-                    if _monitor_lease_lost():
-                        return False
-                    from deployments.celery.tasks import stop as stop_service
-                    stop_service.apply_async(
-                        args=[str(service.pk)],
-                        kwargs={
-                            "expected_lifecycle_generation": int(
-                                getattr(service, "lifecycle_generation", 0) or 0
-                            ),
-                        },
-                    )
-                    return True
-                except Exception:
-                    logger.exception("Could not queue Swarm stop reconciliation for service %s", service.pk)
-            return False
-        if desired == "running" and not running and service.status not in ACTIVE_SERVICE_STATUSES:
-            revision_deploy = get_authoritative_deploy(service)
-            if revision_deploy and revision_deploy.status in {
-                DeploymentStatusChoices.SUCCEEDED,
-                DeploymentStatusChoices.FAILED,
-                DeploymentStatusChoices.CANCELLED,
-            }:
-                try:
-                    _queue_desired_state_deployment(service, revision_deploy)
-                    return True
-                except Exception:
-                    logger.exception("Could not queue Swarm desired-state deployment for service %s", service.pk)
+
+    runtime = SwarmRuntime()
+    try:
+        state = runtime.inspect_service(service.get_docker_service_name())
+        running = bool(
+            state
+            and state.replicas_desired > 0
+            and state.replicas_running == state.replicas_desired
+        )
+    except Exception as exc:
+        logger.warning("Swarm desired-state inspection failed for service %s: %s", service.pk, exc)
         return False
 
     desired = str(getattr(service, "desired_state", "stopped") or "stopped").lower()
-    container_name = service.get_docker_service_name()
-    container = Container(container_name)
-    try:
-        runtime = container.inspect_runtime()
-        running = bool(runtime.get("running"))
-    except Exception as exc:
-        logger.warning("Desired-state inspection failed for service %s: %s", service.pk, exc)
-        return False
-
     if desired == "stopped":
-        if not running:
+        stop_needed = bool(
+            state
+            and (state.replicas_desired > 0 or state.replicas_running > 0)
+        )
+        if not stop_needed or service.status == SERVICE_STATUS_CHOICES.STOPPING:
             return False
-        if service.status != SERVICE_STATUS_CHOICES.STOPPING:
-            try:
-                if _monitor_lease_lost():
-                    return False
-                from deployments.celery.tasks import stop as stop_service
-                stop_service.delay(str(service.pk))
-                logger.info("Queued stop reconciliation for service %s.", service.pk)
-                return True
-            except Exception:
-                logger.exception("Could not queue stop reconciliation for service %s.", service.pk)
+        try:
+            if _monitor_lease_lost():
+                return False
+            from deployments.celery.tasks import stop as stop_service
+            stop_service.apply_async(
+                args=[str(service.pk)],
+                kwargs={
+                    "expected_lifecycle_generation": int(
+                        getattr(service, "lifecycle_generation", 0) or 0
+                    ),
+                },
+            )
+            return True
+        except Exception:
+            logger.exception("Could not queue Swarm stop reconciliation for service %s", service.pk)
         return False
 
-    if desired == "running":
-        if running or service.status in ACTIVE_SERVICE_STATUSES:
-            return False
-        revision_deploy = get_active_deploy(service)
-        if revision_deploy is None:
-            return False
-        if revision_deploy.status not in {
+    if desired == "running" and not running and service.status not in ACTIVE_SERVICE_STATUSES:
+        revision_deploy = get_authoritative_deploy(service)
+        if revision_deploy and revision_deploy.status in {
             DeploymentStatusChoices.SUCCEEDED,
             DeploymentStatusChoices.FAILED,
             DeploymentStatusChoices.CANCELLED,
         }:
-            return False
-        try:
-            _queue_desired_state_deployment(service, revision_deploy)
-            return True
-        except Exception:
-            logger.exception("Could not queue desired-state deployment for service %s", service.pk)
+            try:
+                _queue_desired_state_deployment(service, revision_deploy)
+                return True
+            except Exception:
+                logger.exception("Could not queue Swarm desired-state deployment for service %s", service.pk)
     return False
 
 
 def _reconcile_service_runtime(service: Service) -> None:
     if _monitor_lease_lost():
         return
-    if swarm_enabled():
-        _reconcile_service_runtime_swarm(service)
-        return
-    """
-    Reconcile a service's DB status against the real container state.
-
-    This scan catches container death after deploy succeeded, stuck
-    queued/deploying/stopping services, and unexpected container loss.
-
-    Rules:
-      - succeeded + container running → running
-      - succeeded + container dead → failed (or stopped if user initiated)
-      - queued/deploying + container running → running
-      - queued/deploying + timeout → failed
-      - running + container not running → failed
-      - stopping + container not running → stopped
-      - stopping + timeout → failed (force stop/remove)
-    """
-    container_name = service.get_docker_service_name()
-    container = Container(container_name)
-
-    try:
-        runtime = container.inspect_runtime()
-        exists = runtime.get("exists", False)
-        is_running = runtime.get("running", False)
-        status_raw = runtime.get("status", "missing")
-        exit_code = runtime.get("exit_code")
-    except Exception as exc:
-        logger.warning("Failed to inspect container '%s': %s", container_name, exc)
-        exists = False
-        is_running = False
-        status_raw = "error"
-
-    if _monitor_lease_lost():
-        return
-
-    now = timezone.now()
-    deploy = get_active_deploy(service)
-
-    with transaction.atomic():
-        # Do NOT select_related("selected_deploy") with select_for_update:
-        # selected_deploy is nullable → LEFT OUTER JOIN → Postgres rejects
-        # FOR UPDATE on the nullable side of an outer join.
-        locked = (
-            Service.objects
-            .select_for_update()
-            .filter(pk=service.pk)
-            .first()
-        )
-        if not locked:
-            return
-        if locked.status not in ACTIVE_SERVICE_STATUSES:
-            return  # terminal or not monitored
-
-        # Resolve the active revision separately; selected_deploy is only a
-        # legacy fallback inside get_active_deploy().
-        deploy = get_active_deploy(locked)
-
-        # ------------------------------------------------------------------
-        # RUNNING (or SUCCEEDED legacy) → verify container is still up
-        # ------------------------------------------------------------------
-        if locked.status in (SERVICE_STATUS_CHOICES.RUNNING, SERVICE_STATUS_CHOICES.SUCCEEDED):
-            if not is_running:
-                message = f"Service container is not running (status: {status_raw})."
-                if _monitor_lease_lost():
-                    return
-                mark_service_failed(
-                    service=locked,
-                    message=message,
-                    deploy=deploy,
-                    details={
-                        "container_exists": exists,
-                        "container_status": status_raw,
-                        "exit_code": exit_code,
-                    },
-                )
-            elif locked.status == SERVICE_STATUS_CHOICES.SUCCEEDED:
-                # Legacy succeeded row — upgrade to running
-                if _monitor_lease_lost():
-                    return
-                mark_service_running(locked, deploy=deploy)
-            return
-
-        # ------------------------------------------------------------------
-        # QUEUED / DEPLOYING
-        # ------------------------------------------------------------------
-        if locked.status in (SERVICE_STATUS_CHOICES.QUEUED, SERVICE_STATUS_CHOICES.DEPLOYING):
-            # Stuck timeout
-            if locked.deploy_started:
-                minutes_elapsed = (now - locked.deploy_started).total_seconds() / 60.0
-                if minutes_elapsed >= int(policies["queued_timeout_minutes"]):
-                    if _monitor_lease_lost():
-                        return
-                    mark_service_failed(
-                        service=locked,
-                        message="Service stuck in queue/deploying beyond timeout.",
-                        deploy=deploy,
-                        details={
-                            "container_exists": exists,
-                            "container_running": is_running,
-                            "elapsed_minutes": round(minutes_elapsed, 1),
-                        },
-                    )
-                    return
-
-            # Container already running → transition to running
-            if is_running:
-                if _monitor_lease_lost():
-                    return
-                mark_service_running(locked, deploy=deploy)
-            return
-
-        # ------------------------------------------------------------------
-        # STOPPING
-        # ------------------------------------------------------------------
-        if locked.status == SERVICE_STATUS_CHOICES.STOPPING:
-            if not is_running:
-                if _monitor_lease_lost():
-                    return
-                mark_service_stopped(locked, deploy=deploy)
-                return
-
-            # Stop timeout — container still running after grace period
-            if locked.deploy_started:
-                minutes_elapsed = (now - locked.deploy_started).total_seconds() / 60.0
-                if minutes_elapsed >= int(policies["stop_timeout_minutes"]):
-                    if _monitor_lease_lost():
-                        return
-                    try:
-                        container.stop(timeout=5)
-                        container.remove()
-                    except Exception as exc:
-                        logger.warning("Force stop failed for '%s': %s", container_name, exc)
-                    mark_service_stopped(locked, deploy=deploy)
-            return
+    return _reconcile_service_runtime_swarm(service)
 
 
 def _native_reconciliation_plan(
