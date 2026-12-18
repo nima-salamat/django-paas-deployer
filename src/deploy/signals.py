@@ -6,11 +6,6 @@ from django.dispatch import receiver
 
 from .models import Deploy
 from services.models import Service
-from deployments.core.manager.container_manager import Container
-from deployments.core.manager.image_manager import Image
-from deployments.core.deploy import Deploy as OrchestratorDeploy
-from deployments.core.db_deployer import DB_PLATFORMS, DBDeployer
-from deployments.core.swarm import SwarmRuntime, swarm_enabled
 
 logger = logging.getLogger(__name__)
 

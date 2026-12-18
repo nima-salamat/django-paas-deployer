@@ -30,7 +30,6 @@ from deployments.celery.tasks import run_db_deploy  # DB platforms
 from core.global_settings.config import SERVICE_STATUS_CHOICES
 from core.utils import make_uuid4
 from deployments.core.db_deployer import DB_PLATFORMS, DBDeployer
-from deployments.core.deploy import Deploy as OrchestratorDeploy
 from deployments.core.manager.container_manager import Container
 from deployments.core.manager.client_manager import Client
 from docker.errors import NotFound as DockerNotFound

@@ -28,12 +28,8 @@ from deployments.celery.tasks import stop as stop_service
 from deployments.celery.tasks import run_db_deploy  # DB platforms
 from core.global_settings.config import SERVICE_STATUS_CHOICES
 from core.utils import make_uuid4
-from deployments.core.db_deployer import DB_PLATFORMS, DBDeployer
-from deployments.core.deploy import Deploy as OrchestratorDeploy
-from deployments.core.manager.container_manager import Container
-from deployments.core.manager.client_manager import Client
 from docker.errors import NotFound as DockerNotFound
-from deployments.core.swarm import SwarmRuntime, swarm_enabled
+from deployments.core.swarm import SwarmRuntime
 from deployments.core.state.manager import StateManager
 
 
@@ -277,7 +273,7 @@ def _purge_service_runtime(service) -> dict:
                 service_id,
             )
             report = {
-                "runtime": "docker-swarm" if swarm_enabled() else "docker",
+                "runtime": "docker-swarm",
                 "services": [],
                 "container": None,
                 "images": [],
@@ -319,12 +315,11 @@ def _purge_service_runtime(service) -> dict:
 
 
 def _purge_service_runtime_resources(service) -> dict:
-    """Stop/remove the runtime, then release only application images owned by this service."""
+    """Remove the Swarm service group, clean owned pre-migration containers, then release images."""
     name = service.get_docker_service_name()
     service_id = str(service.pk)
-    using_swarm = swarm_enabled()
     report = {
-        "runtime": "docker-swarm" if using_swarm else "docker",
+        "runtime": "docker-swarm",
         "services": [],
         "container": None,
         "images": [],
@@ -332,118 +327,64 @@ def _purge_service_runtime_resources(service) -> dict:
         "runtime_converged": False,
     }
 
-    if using_swarm:
-        try:
-            runtime = SwarmRuntime()
-            names = runtime.service_names_for_service(service_id)
-            # Swarm deletion is asynchronous. This helper waits for tasks to
-            # drain and removes their stopped containers before image cleanup.
-            runtime.remove_service_group(service_id)
-            remaining_names = runtime.service_names_for_service(service_id)
-            if remaining_names:
-                raise RuntimeError(
-                    "Swarm still reports service resources after removal: "
-                    + ", ".join(sorted(remaining_names))
-                )
-            if names:
-                report["services"] = [
-                    {"name": service_name, "result": "removed"}
-                    for service_name in names
-                ]
-            else:
-                report["services"] = [{"name": name, "result": "absent"}]
-            report["runtime_converged"] = True
-        except Exception as exc:
-            report["errors"].append(f"swarm runtime: {exc}")
-    else:
-        try:
-            client = Client()()
-        except Exception as exc:
-            report["errors"].append(f"docker client: {exc}")
-            return report
+    try:
+        runtime = SwarmRuntime()
+        names = runtime.service_names_for_service(service_id)
+        runtime.remove_service_group(service_id)
+        remaining_names = runtime.service_names_for_service(service_id)
+        if remaining_names:
+            raise RuntimeError(
+                "Swarm still reports service resources after removal: "
+                + ", ".join(sorted(remaining_names))
+            )
+        report["services"] = (
+            [{"name": service_name, "result": "removed"} for service_name in names]
+            if names
+            else [{"name": name, "result": "absent"}]
+        )
 
-        is_database_service = str(
-            getattr(getattr(service, "plan", None), "platform", "") or ""
-        ).strip().lower() in DB_PLATFORMS
-
-        if is_database_service:
-            try:
-                # Database runtimes have an owner-checked removal contract.
-                # Do not fall back to Docker's raw name-based removal when
-                # DBDeployer refuses an unknown or mismatched service owner.
-                DBDeployer().remove(name, service_id=service_id)
-                try:
-                    client.containers.get(name)
-                except DockerNotFound:
-                    report["container"] = "removed"
-                    report["runtime_converged"] = True
-                else:
-                    raise RuntimeError(
-                        f"Database container {name!r} still exists after DBDeployer removal."
-                    )
-            except DockerNotFound:
-                report["container"] = "absent"
-                report["runtime_converged"] = True
-            except Exception as exc:
-                report["container"] = "failed"
-                report["errors"].append(f"remove database container: {exc}")
+        # Migration cleanup only. Never start or monitor this historical
+        # standalone resource; remove it only when ownership is unambiguous.
+        try:
+            legacy_container = runtime.client.containers.get(name)
+        except DockerNotFound:
+            report["container"] = "absent"
         else:
+            labels = dict(getattr(legacy_container, "labels", {}) or {})
+            managed = labels.get("managed-by") in {
+                "django-paas-deployer",
+                "passdeployer",
+            }
+            expected_deploy = str(getattr(service, "selected_deploy_id", "") or "")
+            owns_service = managed and str(labels.get("service.id") or "") == service_id
+            owns_selected_deploy = bool(
+                expected_deploy
+                and str(labels.get("deployment.id") or "") == expected_deploy
+            )
+            if not (owns_service or owns_selected_deploy):
+                raise RuntimeError(
+                    f"Refusing to remove historical container {name!r}: ownership labels do not match this Service."
+                )
+            legacy_container.reload()
+            if str(getattr(legacy_container, "status", "") or "").lower() == "running":
+                legacy_container.stop(timeout=15)
+            legacy_container.remove(force=True)
             try:
-                container = client.containers.get(name)
-                try:
-                    container.reload()
-                    if str(getattr(container, "status", "") or "").lower() == "running":
-                        try:
-                            container.stop(timeout=15)
-                        except Exception as stop_exc:
-                            # Force removal below is the authoritative operation.
-                            logger.warning(
-                                "Graceful stop failed for container %s; attempting force removal: %s",
-                                name,
-                                stop_exc,
-                            )
-                except Exception as inspect_exc:
-                    logger.warning(
-                        "Container inspection failed for %s; attempting force removal: %s",
-                        name,
-                        inspect_exc,
-                    )
-                try:
-                    container.remove(force=True)
-                    # Verify against the daemon rather than trusting an accepted
-                    # remove request; image cleanup must not race a live container.
-                    try:
-                        client.containers.get(name)
-                    except DockerNotFound:
-                        report["container"] = "removed"
-                        report["runtime_converged"] = True
-                    else:
-                        raise RuntimeError(
-                            f"Container {name!r} still exists after force removal."
-                        )
-                except DockerNotFound:
-                    report["container"] = "absent"
-                    report["runtime_converged"] = True
-                except Exception as exc:
-                    report["container"] = "failed"
-                    report["errors"].append(f"remove container: {exc}")
+                runtime.client.containers.get(name)
             except DockerNotFound:
-                report["container"] = "absent"
-                report["runtime_converged"] = True
-            except Exception as exc:
-                report["container"] = "error"
-                report["errors"].append(f"container: {exc}")
+                report["container"] = "legacy_owned_container_removed"
+            else:
+                raise RuntimeError(
+                    f"Historical container {name!r} still exists after removal."
+                )
 
-    # Image refs are removed only after the service runtime has converged.
-    # The previous implementation tried just <service>:latest and used
-    # force=True, while native Swarm images are tagged with immutable
-    # version/release suffixes (for example app-...:1.00-r<release>). Reuse
-    # the ownership-aware cleanup used by Service deletion to discover those
-    # tags, preserve shared/base images, and protect images referenced elsewhere.
+        report["runtime_converged"] = True
+    except Exception as exc:
+        report["errors"].append(f"swarm runtime: {exc}")
+
     if report["runtime_converged"]:
         try:
             from services.signals import _cleanup_service_cache_images
-
             cleanup_result = _cleanup_service_cache_images(
                 service,
                 image_repository=name,
@@ -470,8 +411,8 @@ def _purge_service_runtime_resources(service) -> dict:
             })
             report["errors"].append(f"application image cleanup: {exc}")
 
-
     return report
+
 
 
 

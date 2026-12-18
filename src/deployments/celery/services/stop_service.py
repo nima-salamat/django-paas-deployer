@@ -201,177 +201,176 @@ class StopService:
         backend_runtime = None
 
         try:
-            if swarm_enabled():
-                resolver = DjangoRuntimeSelectionResolver()
-                selection = resolver.resolve(
-                    service=service,
-                    revision=getattr(service, "active_revision", None),
-                    deployment=active_deploy,
-                    probe=True,
-                )
-                runtime = resolver.registry.resolve_adapter(selection)
-                backend_runtime = getattr(runtime, "runtime", None)
+            resolver = DjangoRuntimeSelectionResolver()
+            selection = resolver.resolve(
+                service=service,
+                revision=getattr(service, "active_revision", None),
+                deployment=active_deploy,
+                probe=True,
+            )
+            runtime = resolver.registry.resolve_adapter(selection)
+            backend_runtime = getattr(runtime, "runtime", None)
 
-                resource_name = container_name
-                resource_id = None
-                process_name = "web"
+            resource_name = container_name
+            resource_id = None
+            process_name = "web"
 
-                if (
-                    backend_runtime is not None
-                    and hasattr(backend_runtime, "service_names_for_service")
-                    and hasattr(backend_runtime, "inspect_service")
-                ):
-                    names = backend_runtime.service_names_for_service(str(service.pk))
-                    observed = []
-                    for name in names:
-                        row = backend_runtime.inspect_service(name)
-                        if row is not None and (
-                            int(row.replicas_desired or 0) > 0
-                            or int(row.replicas_running or 0) > 0
-                        ):
-                            observed.append((name, row))
-                    if not observed:
-                        logger.info(
-                            "Swarm service group for %s is already stopped or absent.",
-                            service_id,
-                        )
-                        stopped = True
-                    else:
-                        selected_name, selected_state = next(
-                            (item for item in observed if item[0] == container_name),
-                            observed[0],
-                        )
-                        resource_name = selected_name
-                        resource_id = str(selected_state.service_id or "")
-                        process_name = str(
-                            (selected_state.labels or {}).get("passdeployer.process")
-                            or "web"
-                        )
+            if (
+                backend_runtime is not None
+                and hasattr(backend_runtime, "service_names_for_service")
+                and hasattr(backend_runtime, "inspect_service")
+            ):
+                names = backend_runtime.service_names_for_service(str(service.pk))
+                observed = []
+                for name in names:
+                    row = backend_runtime.inspect_service(name)
+                    if row is not None and (
+                        int(row.replicas_desired or 0) > 0
+                        or int(row.replicas_running or 0) > 0
+                    ):
+                        observed.append((name, row))
+                if not observed:
+                    logger.info(
+                        "Swarm service group for %s is already stopped or absent.",
+                        service_id,
+                    )
+                    stopped = True
                 else:
-                    identity = RuntimeIdentity(
-                        service_id=str(service.pk),
-                        deployment_id=str(getattr(active_deploy, "pk", "") or "") or None,
-                        revision_id=str(getattr(getattr(service, "active_revision", None), "pk", "") or "") or None,
-                        process_name="web",
-                        runtime_name=container_name,
+                    selected_name, selected_state = next(
+                        (item for item in observed if item[0] == container_name),
+                        observed[0],
                     )
-                    observation = runtime.inspect(identity)
-                    if observation.status.value in {"missing", "stopped"}:
-                        stopped = True
-                    else:
-                        resource_id = str(observation.runtime_id or "")
+                    resource_name = selected_name
+                    resource_id = str(selected_state.service_id or "")
+                    process_name = str(
+                        (selected_state.labels or {}).get("passdeployer.process")
+                        or "web"
+                    )
+            else:
+                identity = RuntimeIdentity(
+                    service_id=str(service.pk),
+                    deployment_id=str(getattr(active_deploy, "pk", "") or "") or None,
+                    revision_id=str(getattr(getattr(service, "active_revision", None), "pk", "") or "") or None,
+                    process_name="web",
+                    runtime_name=container_name,
+                )
+                observation = runtime.inspect(identity)
+                if observation.status.value in {"missing", "stopped"}:
+                    stopped = True
+                else:
+                    resource_id = str(observation.runtime_id or "")
 
-                if not stopped:
-                    identity = RuntimeIdentity(
-                        service_id=str(service.pk),
-                        deployment_id=str(getattr(active_deploy, "pk", "") or "") or None,
-                        revision_id=str(getattr(getattr(service, "active_revision", None), "pk", "") or "") or None,
-                        process_name=process_name,
-                        runtime_name=resource_name,
-                    )
-                    handle = RuntimeHandle(
-                        backend=selection.backend,
-                        identity=identity,
-                        runtime_id=str(resource_id or ""),
-                        resource_name=resource_name,
-                    )
-                    desired = DesiredRuntimeState(
-                        service_id=str(service.pk),
-                        revision_id=str(getattr(getattr(service, "active_revision", None), "pk", "") or "") or None,
-                        desired_state="stopped",
-                        runtime_name=resource_name,
-                    )
-                    decision = ReconciliationDecision(
-                        action=ReconciliationAction.STOP,
-                        reason_code="stop_requested",
-                        message="Service desired state is stopped.",
-                        service_id=desired.service_id,
-                        runtime_name=desired.runtime_name,
-                    )
+            if not stopped:
+                identity = RuntimeIdentity(
+                    service_id=str(service.pk),
+                    deployment_id=str(getattr(active_deploy, "pk", "") or "") or None,
+                    revision_id=str(getattr(getattr(service, "active_revision", None), "pk", "") or "") or None,
+                    process_name=process_name,
+                    runtime_name=resource_name,
+                )
+                handle = RuntimeHandle(
+                    backend=selection.backend,
+                    identity=identity,
+                    runtime_id=str(resource_id or ""),
+                    resource_name=resource_name,
+                )
+                desired = DesiredRuntimeState(
+                    service_id=str(service.pk),
+                    revision_id=str(getattr(getattr(service, "active_revision", None), "pk", "") or "") or None,
+                    desired_state="stopped",
+                    runtime_name=resource_name,
+                )
+                decision = ReconciliationDecision(
+                    action=ReconciliationAction.STOP,
+                    reason_code="stop_requested",
+                    message="Service desired state is stopped.",
+                    service_id=desired.service_id,
+                    runtime_name=desired.runtime_name,
+                )
 
-                    def _journal_stop_resources(*, state, plan=None, handle=None, error=""):
-                        if active_deploy is None:
-                            return
-                        from deploy.models import DeploymentResource
-                        names = list(
-                            DeploymentResource.objects.filter(
+                def _journal_stop_resources(*, state, plan=None, handle=None, error=""):
+                    if active_deploy is None:
+                        return
+                    from deploy.models import DeploymentResource
+                    names = list(
+                        DeploymentResource.objects.filter(
+                            deployment_id=active_deploy.pk,
+                            kind="runtime_service",
+                        ).values_list("name", flat=True)
+                    )
+                    if not names and handle is not None and handle.resource_name:
+                        names = [str(handle.resource_name)]
+                    with transaction.atomic():
+                        current_service = Service.objects.select_for_update().filter(pk=service.pk).first()
+                        if (
+                            current_service is None
+                            or int(current_service.lifecycle_generation or 0) != int(generation)
+                            or str(current_service.active_revision_id or "") != str(desired.revision_id or "")
+                        ):
+                            raise StaleDeploymentWorkerError(
+                                "Cannot journal stop resources after service lifecycle ownership changed."
+                            )
+                        for name in names:
+                            DeploymentResource.objects.update_or_create(
                                 deployment_id=active_deploy.pk,
                                 kind="runtime_service",
-                            ).values_list("name", flat=True)
-                        )
-                        if not names and handle is not None and handle.resource_name:
-                            names = [str(handle.resource_name)]
-                        with transaction.atomic():
-                            current_service = Service.objects.select_for_update().filter(pk=service.pk).first()
-                            if (
-                                current_service is None
-                                or int(current_service.lifecycle_generation or 0) != int(generation)
-                                or str(current_service.active_revision_id or "") != str(desired.revision_id or "")
-                            ):
-                                raise StaleDeploymentWorkerError(
-                                    "Cannot journal stop resources after service lifecycle ownership changed."
-                                )
-                            for name in names:
-                                DeploymentResource.objects.update_or_create(
-                                    deployment_id=active_deploy.pk,
-                                    kind="runtime_service",
-                                    name=str(name)[:255],
-                                    defaults={
-                                        "runtime_id": str(
-                                            getattr(handle, "runtime_id", "") or ""
-                                        )[:255],
-                                        "state": str(state)[:32],
-                                        "owned": True,
-                                        "metadata": {
-                                            "source": "service_stop",
-                                            "service_id": str(service.pk),
-                                            "revision_id": str(desired.revision_id or ""),
-                                        },
-                                        "last_error": str(error or "")[:2000],
-                                        "retired_at": timezone.now() if state == "retired" else None,
+                                name=str(name)[:255],
+                                defaults={
+                                    "runtime_id": str(
+                                        getattr(handle, "runtime_id", "") or ""
+                                    )[:255],
+                                    "state": str(state)[:32],
+                                    "owned": True,
+                                    "metadata": {
+                                        "source": "service_stop",
+                                        "service_id": str(service.pk),
+                                        "revision_id": str(desired.revision_id or ""),
                                     },
-                                )
+                                    "last_error": str(error or "")[:2000],
+                                    "retired_at": timezone.now() if state == "retired" else None,
+                                },
+                            )
 
-                    context = ReconciliationExecutionContext(
-                        service_id=str(service.pk),
-                        lifecycle_generation=generation,
-                        active_revision_id=desired.revision_id,
-                        owns_execution=lambda sid=str(service.pk), gen=generation: bool(
-                            Service.objects.filter(pk=sid, lifecycle_generation=gen).exists()
-                        ),
-                        current_generation=lambda sid=str(service.pk): Service.objects.filter(
-                            pk=sid
-                        ).values_list("lifecycle_generation", flat=True).first(),
-                        current_active_revision=lambda sid=str(service.pk): Service.objects.filter(
-                            pk=sid
-                        ).values_list("active_revision_id", flat=True).first(),
-                        journal_runtime_resources=_journal_stop_resources,
+                context = ReconciliationExecutionContext(
+                    service_id=str(service.pk),
+                    lifecycle_generation=generation,
+                    active_revision_id=desired.revision_id,
+                    owns_execution=lambda sid=str(service.pk), gen=generation: bool(
+                        Service.objects.filter(pk=sid, lifecycle_generation=gen).exists()
+                    ),
+                    current_generation=lambda sid=str(service.pk): Service.objects.filter(
+                        pk=sid
+                    ).values_list("lifecycle_generation", flat=True).first(),
+                    current_active_revision=lambda sid=str(service.pk): Service.objects.filter(
+                        pk=sid
+                    ).values_list("active_revision_id", flat=True).first(),
+                    journal_runtime_resources=_journal_stop_resources,
+                )
+                stop_result = ReconciliationExecutor().execute(
+                    decision,
+                    desired=desired,
+                    selection=selection,
+                    runtime=runtime,
+                    context=context,
+                    handle=handle,
+                )
+                if stop_result is None or not stop_result.success:
+                    raise RuntimeError(
+                        "The runtime did not confirm the service stop operation."
                     )
-                    stop_result = ReconciliationExecutor().execute(
-                        decision,
-                        desired=desired,
-                        selection=selection,
-                        runtime=runtime,
-                        context=context,
-                        handle=handle,
+                stopped = (
+                    backend_runtime.wait_service_group_stopped(
+                        str(service_id), timeout=30.0
                     )
-                    if stop_result is None or not stop_result.success:
-                        raise RuntimeError(
-                            "The runtime did not confirm the service stop operation."
-                        )
-                    stopped = (
-                        backend_runtime.wait_service_group_stopped(
-                            str(service_id), timeout=30.0
-                        )
-                        if backend_runtime is not None
-                        and hasattr(backend_runtime, "wait_service_group_stopped")
-                        else True
+                    if backend_runtime is not None
+                    and hasattr(backend_runtime, "wait_service_group_stopped")
+                    else True
+                )
+                if not stopped:
+                    raise TimeoutError(
+                        f"Swarm service group {service_id} still has running tasks after the stop timeout."
                     )
-                    if not stopped:
-                        raise TimeoutError(
-                            f"Swarm service group {service_id} still has running tasks after the stop timeout."
-                        )
-                    context.journal_resources("retired", handle=handle)
+                context.journal_resources("retired", handle=handle)
             if stopped:
                 # Swarm retains task containers after a scale-to-zero. Prune
                 # only terminal, owner-verified tasks after the group is
