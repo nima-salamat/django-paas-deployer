@@ -50,8 +50,8 @@ class DjangoDeploymentState:
     """
     Tracks one Deploy row through start → live events → finish / exception.
 
-    ``event_sink`` is a bound method used as the EventSink callable by
-    DeploymentOrchestrator / DeployFacade / DeploymentLogger.
+    ``event_sink`` is a bound method used by the native DeployService lifecycle
+    and DeploymentLogger to persist ordered deployment events.
     """
 
     def __init__(self, deploy: Deploy):

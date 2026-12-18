@@ -1,7 +1,7 @@
 """
 deployments/core/db_deployer.py
 
-Database container deployer for:
+Swarm database service deployer for:
     - MySQL
     - MariaDB
     - PostgreSQL
@@ -28,8 +28,8 @@ Therefore this deployer does NOT rely only on environment variables.
 
 For MySQL/MariaDB it:
 
-    1. Starts the container.
-    2. Waits until mysqld is actually ready.
+    1. Starts the Swarm service task.
+    2. Waits until mysqld is actually ready in its Swarm task.
     3. Connects through the local Unix socket.
     4. Reconciles root credentials.
     5. Creates/updates the requested application user.

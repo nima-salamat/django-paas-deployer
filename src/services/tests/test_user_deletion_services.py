@@ -110,7 +110,7 @@ class ServiceUserDeletionTests(TestCase):
         self.target_user.refresh_from_db()
         self.assertTrue(User.objects.filter(pk=self.target_user.pk).exists())
 
-    def test_service_cleanup_uses_container_adapter_remove_contract(self):
+    def test_service_cleanup_removes_owned_historical_container_after_swarm_teardown(self):
         from services.signals import cleanup_service_resources
 
         container = Mock()
@@ -122,7 +122,7 @@ class ServiceUserDeletionTests(TestCase):
         }
 
         with patch("services.signals.Container", return_value=container), \
-             patch("services.signals.swarm_enabled", return_value=False), \
+             patch("services.signals.SwarmRuntime"), \
              patch("services.signals._cancel_active_deployments_for_service"), \
              patch("services.signals._cleanup_service_cache_images"), \
              patch("services.signals._cleanup_service_volumes"), \
@@ -165,7 +165,6 @@ class ServiceUserDeletionTests(TestCase):
         from services.signals import delete_deploy_before_delete_service
 
         with patch("services.signals._cancel_active_deployments_for_service"), \
-             patch("services.signals.swarm_enabled", return_value=True), \
              patch("services.signals.SwarmRuntime") as swarm_cls:
             swarm_cls.return_value.remove_service_group.side_effect = RuntimeError(
                 "runtime failure"

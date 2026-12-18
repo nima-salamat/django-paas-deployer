@@ -237,10 +237,8 @@ preflight_matrix_postgres_network() {
     export MATRIX_DOCKER_NETWORK
 }
 
-# Prepare the shared reverse-proxy network before Compose creates containers.
-# Swarm workloads require an attachable overlay; the standalone Docker runtime
-# uses a regular bridge. Keeping this network external preserves it across
-# Compose down/up cycles because deployed workloads also depend on it.
+# Prepare the shared reverse-proxy overlay before Compose starts the Swarm stack.
+# Keep it external across Compose down/up cycles because deployed services use it.
 prepare_proxy_network() {
     compose_command=
     for arg in "$@"; do
@@ -289,9 +287,8 @@ prepare_proxy_network() {
 
 
 
-# Prepare the external runtime-log network for Compose. Swarm uses an
-# attachable overlay; standalone Docker uses an internal bridge. The web
-# service always references this external network, even when collection is off.
+# Prepare the external runtime-log network as an internal Swarm overlay.
+# The web service references it even when collection is disabled.
 prepare_runtime_log_ingestion() {
     compose_command=
     for arg in "$@"; do

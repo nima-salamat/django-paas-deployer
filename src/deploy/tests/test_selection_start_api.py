@@ -143,7 +143,6 @@ class DeploymentSelectionAndStartAPITests(TestCase):
 
         with (
             patch("services.signals._cancel_active_deployments_for_service"),
-            patch("services.signals.swarm_enabled", return_value=False),
             patch("services.signals._cleanup_service_cache_images"),
             patch("services.signals._cleanup_service_volumes"),
             patch("services.signals.Container") as container_class,
