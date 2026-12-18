@@ -17,11 +17,8 @@ from deploy.models import Deploy  # type: ignore
 from django.db.utils import InterfaceError, OperationalError
 from deploy.deployment_state import DjangoDeploymentState  # type: ignore
 from core.global_settings.config import default_ports  # type: ignore
-from deployments.core.deploy import Deploy as DeployFacade
 from deployments.core.types import EndpointSpec, NetworkSpec, VolumeSpec
 from deployments.core.runtime_graph import ServiceRuntimeGraph
-from deployments.core.manager.container_manager import Container
-from deployments.core.swarm import swarm_enabled
 from deployments.core.state.locks import acquire_service_deployment_lock
 from deployments.core.state.manager import StateManager
 from services.models import Service, Volume  # type: ignore
@@ -62,7 +59,7 @@ from deployments.runtime.execution_contract import worker_provenance
 
 from ..service_status import ServiceStateManager
 from ..validators import DeploymentValidator
-from ..helpers import DeploymentHelper, MockOrchestratorResult
+from ..helpers import DeploymentHelper
 
 logger = logging.getLogger(__name__)
 
@@ -1148,31 +1145,12 @@ class DeployService:
             runtime_options.pop("entrypoint", None)
             cfg["runtime_options"] = runtime_options
 
-        if not swarm_enabled() and DeploymentHelper.is_restart_only(deploy_item, container_name):
-            logger.info(
-                "Fast-path conditions met. Restarting existing container: %s",
-                container_name,
-            )
-            self._assert_legacy_execution_owner(deploy_item, task_id, deployment_lock)
-            Container(container_name).start()
-            restart_result = MockOrchestratorResult(
-                success=True,
-                stage="deployment_completed",
-                message="Existing container instance restarted successfully.",
-            )
-            state_tracker.finish(restart_result)
-            result = restart_result
-        else:
-            logger.info(
-                "Full orchestration required (container/image missing or deploy changed). "
-                "Building image for: %s",
-                container_name,
-            )
-            result = self._execute_orchestrator(
-                deploy_item, container_name, platform, dockerfile_text, state_tracker,
-                cfg=cfg, activation_callback=activation_callback,
-                task_id=task_id, deployment_lock=deployment_lock,
-            )
+        # Native Swarm plans are the sole application runtime path.
+        result = self._execute_orchestrator(
+            deploy_item, container_name, platform, dockerfile_text, state_tracker,
+            cfg=cfg, activation_callback=activation_callback,
+            task_id=task_id, deployment_lock=deployment_lock,
+        )
 
         return result
 
@@ -1604,139 +1582,58 @@ class DeployService:
             _docker_tag_from_deploy(deploy_item.version), container_name,
         )
 
-        if swarm_enabled():
-            if execution_plan is None:
-                raise RuntimeUnavailableError(
-                    "Docker Swarm is enabled, but the native deployment plan could not be compiled.",
-                    code="native_plan_unavailable",
-                    details={
-                        "service_id": str(deploy_item.service_id),
-                        "deployment_id": str(deploy_item.pk),
-                        "runtime_backend": "swarm",
-                        "runtime_graph_present": runtime_graph is not None,
-                    },
-                )
-            return self._execute_native_swarm_lifecycle(
-                deploy_item,
-                container_name,
-                state_tracker,
-                cfg=cfg,
-                execution_plan=execution_plan,
-                dockerfile_text=dockerfile_text,
-                zip_path=zip_path,
-                platform=platform,
-                resource_limits=resource_limits,
-                build_resource_policy=build_resource_policy,
-                build_options=build_options,
-                runtime_options=runtime_options,
-                deployment_lock=deployment_lock,
-                networks=networks,
-                volume_specs=volume_specs,
-                endpoint_specs=endpoint_specs,
-                environment=environment,
-                port=port,
-                server_type=server_type,
-                celery=celery,
-                celery_beat=celery_beat,
-                entry_point=entry_point,
-                worker_count=worker_count,
-                runtime_version=(cfg.get("runtime_version") or cfg.get("node_version") or cfg.get("php_version")
-                    or cfg.get("python_version") or cfg.get("django_python_version") or cfg.get("go_version")
-                    or cfg.get("dotnet_version")),
-                package_manager=package_manager,
-                working_directory=(cfg.get("working_directory") or cfg.get("working_dir")
-                    or runtime_options.get("working_directory") or "/app"),
-                build_dir=build_dir,
-                install_command=install_command,
-                build_command=build_command,
-                start_command=cfg.get("start_command"),
-                frontend=dict(cfg.get("frontend") or {}),
-                document_root=cfg.get("document_root") or cfg.get("resolved_paths", {}).get("document_root"),
-                static_dir=cfg.get("static_dir") or cfg.get("resolved_paths", {}).get("static_dir"),
-                media_dir=cfg.get("media_dir") or cfg.get("resolved_paths", {}).get("media_dir"),
-                url_handling=url_handling,
-                healthcheck_path=healthcheck_path,
-                healthcheck_expected_status=expected_status,
-                healthcheck_timeout=healthcheck_timeout,
+        if execution_plan is None:
+            raise RuntimeUnavailableError(
+                "The native Swarm deployment plan could not be compiled.",
+                code="native_plan_unavailable",
+                details={
+                    "service_id": str(deploy_item.service_id),
+                    "deployment_id": str(deploy_item.pk),
+                    "runtime_backend": "swarm",
+                    "runtime_graph_present": runtime_graph is not None,
+                },
             )
-
-        deployer = DeployFacade(
-            name=container_name,
-            tag=_docker_tag_from_deploy(deploy_item.version),
-            zip_filename=zip_path,
+        if execution_plan is None:
+            raise RuntimeUnavailableError(
+                "Docker Swarm is enabled, but the native deployment plan could not be compiled.",
+                code="native_plan_unavailable",
+                details={
+                    "service_id": str(deploy_item.service_id),
+                    "deployment_id": str(deploy_item.pk),
+                    "runtime_backend": "swarm",
+                    "runtime_graph_present": runtime_graph is not None,
+                },
+            )
+        return self._execute_native_swarm_lifecycle(
+            deploy_item,
+            container_name,
+            state_tracker,
+            cfg=cfg,
+            execution_plan=execution_plan,
             dockerfile_text=dockerfile_text,
-            max_cpu=resource_limits["cpu"],
-            max_ram=resource_limits["memory_mb"],
-            networks=networks,
-            volumes=volume_specs,
-            port=port,
-            # The Service flag is the default compatibility value, but an
-            # explicit runtime.read_only setting is a deliberate per-deployment
-            # override and must not be silently ignored.
-            read_only=(
-                as_bool(runtime_options["read_only"])
-                if "read_only" in runtime_options
-                else bool(service.read_only)
-            ),
+            zip_path=zip_path,
             platform=platform,
-            platform_type=service.plan.plan_type,
-            event_sink=state_tracker.event_sink,
-            deployment_id=deploy_item.id,
-            deadline=DeploymentDeadline.from_deployment(deploy_item),
+            resource_limits=resource_limits,
+            build_resource_policy=build_resource_policy,
+            build_options=build_options,
+            runtime_options=runtime_options,
+            deployment_lock=deployment_lock,
+            networks=networks,
+            volume_specs=volume_specs,
+            endpoint_specs=endpoint_specs,
             environment=environment,
+            port=port,
             server_type=server_type,
             celery=celery,
             celery_beat=celery_beat,
             entry_point=entry_point,
             worker_count=worker_count,
-            resource_limits=resource_limits,
-            build_resource_policy=build_resource_policy,
-            build_options={
-                **build_options,
-                "build_command": build_command,
-                "install_command": install_command,
-                "build_dir": build_dir,
-                "package_manager": package_manager,
-                "build_args": {
-                    **build_environment,
-                    **dict(build_options.get("build_args") or {}),
-                },
-            },
-            runtime_options=runtime_options,
-            labels={
-                **dict(cfg.get("labels") or {}),
-                "deployment.id": str(deploy_item.pk),
-                "service.id": str(service.pk),
-                "release.id": str(getattr(deploy_item, "release_id", "") or ""),
-                "revision.id": str(getattr(deploy_item, "revision_id", "") or ""),
-            },
-            public_host=cfg.get("public_host") or cfg.get("domain"),
-            endpoints=endpoint_specs,
-            activation_callback=activation_callback,
-            execution_plan=execution_plan,
-            runtime_version=(
-                cfg.get("runtime_version")
-                or cfg.get("node_version")
-                or cfg.get("php_version")
-                or cfg.get("python_version")
-                or cfg.get("django_python_version")
-                or cfg.get("go_version")
-                or cfg.get("dotnet_version")
-            ),
+            runtime_version=(cfg.get("runtime_version") or cfg.get("node_version") or cfg.get("php_version")
+                or cfg.get("python_version") or cfg.get("django_python_version") or cfg.get("go_version")
+                or cfg.get("dotnet_version")),
             package_manager=package_manager,
-            working_directory=(
-                cfg.get("working_directory")
-                or cfg.get("working_dir")
-                or runtime_options.get("working_directory")
-                or (
-                    "/var/www/html"
-                    if (
-                        str(cfg.get("catalog_id") or "").strip().lower() == "wordpress"
-                        and str(cfg.get("catalog_service_key") or "").strip().lower() == "wordpress"
-                    )
-                    else "/app"
-                )
-            ),
+            working_directory=(cfg.get("working_directory") or cfg.get("working_dir")
+                or runtime_options.get("working_directory") or "/app"),
             build_dir=build_dir,
             install_command=install_command,
             build_command=build_command,
@@ -1749,168 +1646,7 @@ class DeployService:
             healthcheck_path=healthcheck_path,
             healthcheck_expected_status=expected_status,
             healthcheck_timeout=healthcheck_timeout,
-            # Base runtime images are resolved by DeploymentOrchestrator after
-            # project auto-detection. Do not reference a local ``config`` here;
-            # no such variable exists in this service layer.
         )
-        if celery_app:
-            try:
-                deployer.celery_app = str(celery_app).strip()
-            except Exception:
-                pass
-            if "CELERY_APP" not in environment:
-                environment["CELERY_APP"] = str(celery_app).strip()
-                deployer.environment = environment
-
-        # Wire up mid-deployment cancellation by reading cancel_requested
-        # from the DB on each check.  The orchestrator calls this between
-        # every stage.
-        def _cancel_check() -> bool:
-            try:
-                fresh = Deploy.objects.filter(pk=deploy_item.pk).values("cancel_requested", "stage").first()
-                if not fresh or not fresh.get("cancel_requested"):
-                    return False
-                if fresh.get("stage") == "timeout_requested":
-                    return "timeout"
-                return True
-            except Exception:
-                return False
-
-        # The orchestrator accepts a cancel_check callable.  We pass it
-        # via the facade's deploy_result path (which constructs the
-        # orchestrator internally).
-        try:
-            deployer._cancel_check = _cancel_check  # type: ignore[attr-defined]
-        except Exception:
-            pass
-
-        try:
-            deployer._ownership_check = lambda: self._assert_legacy_execution_owner(  # type: ignore[attr-defined]
-                deploy_item, task_id, deployment_lock
-            )
-        except Exception:
-            pass
-
-        result = deployer.deploy_result()
-        state_tracker.finish(result)
-
-        if not result.success and result.status != "cancelled":
-            # Cancellation may win inside the fenced StateManager terminal
-            # transition after the legacy orchestrator has already produced a
-            # failure-shaped result. The durable row is authoritative; do not
-            # turn an intentional cancellation into a failed Celery task.
-            durable_status = (
-                Deploy.objects.filter(pk=deploy_item.pk)
-                .values_list("status", flat=True)
-                .first()
-            )
-            if str(durable_status or "").lower() == "cancelled":
-                logger.info(
-                    "Legacy deployment %s was cancelled during terminalization; suppressing the stale failure result.",
-                    deploy_item.pk,
-                )
-                return result
-
-            # The orchestrator's DeploymentResult.message already contains
-            # the full diagnostic (including the underlying Docker error,
-            # error_type, status_code, etc.).  We surface it verbatim so
-            # the celery traceback and the deploy-log row show the actual
-            # reason rather than a generic "Orchestrator compilation
-            # failed" wrapper that hides the root cause.
-            error_details = getattr(result, "details", {}) or {}
-            diagnostic_keys = (
-                "registry_error",
-                "registry_error_code",
-                "registry_error_retryable",
-                "registry_error_retry_reason",
-                "build_error_message",
-                "docker_build_error",
-                "docker_build_output_tail",
-                "base_image_refs",
-                "base_image_registries",
-                "cache_sources",
-                "build_arg_names",
-                "build_scope",
-                "build_request_tag",
-                "docker_explanation",
-                "docker_response",
-                "docker_runtime",
-                "docker_api_reached",
-                "reason_code",
-                "http_status",
-                "stage",
-            )
-            diagnostics = {
-                key: error_details[key]
-                for key in diagnostic_keys
-                if key in error_details
-            }
-            raise OrchestratorDeploymentError(
-                result.message or "Orchestrator deployment failed.",
-                stage=getattr(result, "stage", None) or "orchestrator",
-                user_message=result.message or "Deployment failed during orchestration.",
-                technical_message=(
-                    error_details.get("technical_message")
-                    or getattr(result, "error", None)
-                    or result.message
-                ),
-                code=error_details.get("error_code") or "DEPLOYMENT_ORCHESTRATION_ERROR",
-                category=error_details.get("error_category") or "deployment_error",
-                recoverable=bool(error_details.get("recoverable", False)),
-                details={
-                    "stage": getattr(result, "stage", None),
-                    "container": getattr(result, "container_name", None),
-                    "image": getattr(result, "image_ref", None),
-                    "rollback_performed": getattr(result, "rollback_performed", False),
-                    "rollback_failed": getattr(result, "rollback_failed", False),
-                    "underlying_error": error_details.get("error"),
-                    "error_type": error_details.get("error_type"),
-                    "status_code": error_details.get("status_code"),
-                    "last_stage": error_details.get("last_stage"),
-                    "error_code": error_details.get("error_code"),
-                    "error_category": error_details.get("error_category"),
-                    "technical_message": error_details.get("technical_message"),
-                    **diagnostics,
-                },
-            )
-        return result
-
-    @staticmethod
-    def _assert_legacy_execution_owner(deploy_item, task_id, deployment_lock=None) -> None:
-        """Fence legacy Docker operations against session loss and newer intent."""
-        if deployment_lock is not None and not deployment_lock.assert_held():
-            raise StaleDeploymentWorkerError(
-                "Deployment worker lost its per-service advisory lock.",
-                details={"deployment_id": str(deploy_item.pk)},
-            )
-        expected_generation = getattr(deploy_item, "expected_lifecycle_generation", None)
-        expected_revision = str(getattr(deploy_item, "expected_active_revision_id", "") or "")
-        intent = Service.objects.filter(pk=deploy_item.service_id).values(
-            "lifecycle_generation", "active_revision_id", "task_id", "desired_state"
-        ).first()
-        current_deploy = Deploy.objects.filter(pk=deploy_item.pk).values(
-            "status", "execution_task_id"
-        ).first()
-        if (
-            intent is None
-            or current_deploy is None
-            or expected_generation is None
-            or int(intent["lifecycle_generation"] or 0) != int(expected_generation)
-            or str(intent["active_revision_id"] or "") != expected_revision
-            or str(intent["task_id"] or "") != str(task_id or "")
-            or str(current_deploy["execution_task_id"] or "") != str(task_id or "")
-            or str(current_deploy["status"] or "") != "running"
-        ):
-            raise StaleDeploymentWorkerError(
-                "Deployment worker no longer owns the current service intent.",
-                details={
-                    "deployment_id": str(deploy_item.pk),
-                    "expected_lifecycle_generation": expected_generation,
-                    "actual_lifecycle_generation": (
-                        intent.get("lifecycle_generation") if intent else None
-                    ),
-                },
-            )
 
     def _execute_native_swarm_lifecycle(
         self,

@@ -29,11 +29,10 @@ from deployments.celery.tasks import run_db_deploy  # DB platforms
 from core.global_settings.config import SERVICE_STATUS_CHOICES
 from core.utils import make_uuid4
 from deployments.core.db_deployer import DB_PLATFORMS, DBDeployer
-from deployments.core.deploy import Deploy as OrchestratorDeploy
 from deployments.core.manager.container_manager import Container
 from deployments.common.docker_identity import canonical_image_ref
 from deployments.core.manager.client_manager import Client
-from deployments.core.swarm import SwarmRuntime, swarm_enabled
+from deployments.core.swarm import SwarmRuntime
 from deployments.common.exceptions import DeploymentLockError
 from docker.errors import NotFound as DockerNotFound
 
@@ -719,40 +718,16 @@ def admin_stop_service_apiview(request):
 
 
 def _force_cancel_runtime_cleanup(service, *, container_name: str) -> dict:
-    """Best-effort cleanup after forced deployment cancellation."""
-    report = {"runtime": "docker-swarm" if swarm_enabled() else "docker", "services": [], "container": None, "images": [], "errors": []}
-    if swarm_enabled():
-        try:
-            runtime = SwarmRuntime()
-            for name in runtime.service_names_for_service(str(service.pk)):
-                runtime.remove(name)
-                report["services"].append({"name": name, "result": "removed"})
-        except Exception as exc:
-            report["errors"].append(f"swarm runtime: {exc}")
-        return report
-
+    """Best-effort cleanup of the service's Swarm runtime group."""
+    report = {"runtime": "docker-swarm", "services": [], "container": None, "images": [], "errors": []}
     try:
-        client = Client()()
-        try:
-            c = client.containers.get(container_name)
-            c.remove(force=True)
-            report["container"] = "removed"
-        except Exception as exc:
-            report["container"] = "absent" if isinstance(exc, DockerNotFound) else "error"
-            if report["container"] == "error":
-                report["errors"].append(f"container: {exc}")
-        for ref in (container_name, canonical_image_ref(container_name, "latest")):
-            try:
-                client.images.remove(ref, force=True)
-                report["images"].append({"ref": ref, "result": "removed"})
-            except Exception as exc:
-                msg = str(exc).lower()
-                result = "absent" if "not found" in msg or "no such image" in msg else f"error: {exc}"
-                report["images"].append({"ref": ref, "result": result})
-        return report
+        runtime = SwarmRuntime()
+        for name in runtime.service_names_for_service(str(service.pk)):
+            runtime.remove(name, service_id=str(service.pk))
+            report["services"].append({"name": name, "result": "removed"})
     except Exception as exc:
-        report["errors"].append(f"docker client: {exc}")
-        return report
+        report["errors"].append(f"swarm runtime: {exc}")
+    return report
 
 
 def admin_purge_service_runtime_apiview(request):

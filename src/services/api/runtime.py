@@ -31,10 +31,9 @@ from deployments.celery.tasks import run_db_deploy  # DB platforms
 from core.global_settings.config import SERVICE_STATUS_CHOICES
 from core.utils import make_uuid4
 from deployments.core.db_deployer import DB_PLATFORMS, DBDeployer
-from deployments.core.deploy import Deploy as OrchestratorDeploy
 from services.revisioning import get_active_deploy
 from deployments.core.manager.container_manager import Container
-from deployments.core.swarm import SwarmRuntime, swarm_enabled
+from deployments.core.swarm import SwarmRuntime
 from deployments.core.manager.client_manager import Client
 from deployments.common.exceptions import StaleDeploymentWorkerError
 from docker.errors import NotFound as DockerNotFound
@@ -245,7 +244,6 @@ def start_service_apiview(request):
             # before deciding to create another deployment.
             if (
                 not force_rebuild
-                and swarm_enabled()
                 and service_item.status in (
                     SERVICE_STATUS_CHOICES.RUNNING,
                     SERVICE_STATUS_CHOICES.SUCCEEDED,
@@ -328,42 +326,6 @@ def start_service_apiview(request):
                         },
                         status=status.HTTP_200_OK,
                     )
-
-            # A start on an already-running legacy Docker service is idempotent.
-            # Swarm services are only considered running after runtime inspection.
-            # reset the successful Deploy row or enqueue another deployment.
-            if (
-                not force_rebuild
-                and not swarm_enabled()
-                and service_item.status in (
-                    SERVICE_STATUS_CHOICES.RUNNING,
-                    SERVICE_STATUS_CHOICES.SUCCEEDED,
-                )
-            ):
-                if str(service_item.desired_state or "").lower() != "running":
-                    from services.lifecycle import bump_lifecycle
-
-                    lifecycle_generation = bump_lifecycle(
-                        service_item.pk, desired_state="running"
-                    )
-                    service_item.desired_state = "running"
-                    service_item.lifecycle_generation = lifecycle_generation
-                    service_item.save(
-                        update_fields=["desired_state", "lifecycle_generation"]
-                    )
-                    transaction.on_commit(
-                        lambda: _invalidate_service_cache_soft(request.user.pk)
-                    )
-                return Response(
-                    {
-                        "result": "success",
-                        "detail": _("Service is already running."),
-                        "status": "running",
-                        "running": True,
-                        "task_id": None,
-                    },
-                    status=status.HTTP_200_OK,
-                )
 
             deploy_item = get_active_deploy(service_item)
             if deploy_item is None:
@@ -749,9 +711,9 @@ def _force_cancel_runtime_cleanup(
     deploy=None,
     ownership_check=None,
 ) -> dict:
-    """Remove only journaled runtime resources exclusively owned by a deploy."""
+    """Remove only journaled Swarm services exclusively owned by a deployment."""
     report = {
-        "runtime": "docker-swarm" if swarm_enabled() else "docker",
+        "runtime": "docker-swarm",
         "target_deploy": getattr(deploy, "pk", None),
         "container": None,
         "services": [],
@@ -769,96 +731,58 @@ def _force_cancel_runtime_cleanup(
             )
 
     assert_owner()
-
-    # A stable Swarm service may have been updated in place. When a previous
-    # revision remains authoritative, the service is shared runtime state and
-    # must be restored by desired-state reconciliation instead of deleted.
     if getattr(service, "active_revision_id", None):
         report["preserved_for_active_revision"] = str(service.active_revision_id)
         return report
 
-    if swarm_enabled():
-        try:
-            runtime = SwarmRuntime()
-            from deploy.models import DeploymentResource
-            resources = DeploymentResource.objects.filter(
-                deployment_id=getattr(deploy, "pk", None),
-                kind="runtime_service",
-                owned=True,
-            ).exclude(state="retired")
-            for resource in resources:
-                assert_owner()
-                name = str(resource.name or "").strip()
-                if not name:
-                    continue
+    try:
+        runtime = SwarmRuntime()
+        from deploy.models import DeploymentResource
+
+        resources = DeploymentResource.objects.filter(
+            deployment_id=getattr(deploy, "pk", None),
+            kind="runtime_service",
+            owned=True,
+        ).exclude(state="retired")
+        for resource in resources:
+            assert_owner()
+            name = str(resource.name or "").strip()
+            if not name:
+                continue
+            try:
                 try:
-                    try:
-                        docker_service = runtime.client.services.get(name)
-                    except DockerNotFound:
-                        report["services"].append({"name": name, "result": "absent"})
-                        resource.state = "retired"
-                        resource.retired_at = timezone.now()
-                        resource.last_error = ""
-                        resource.save(update_fields=["state", "retired_at", "last_error", "updated_at"])
-                        continue
-                    labels = ((docker_service.attrs or {}).get("Spec") or {}).get("Labels") or {}
-                    owner = str(labels.get("passdeployer.deployment") or "")
-                    service_owner = str(labels.get("passdeployer.service") or "")
-                    if owner != deploy_id or service_owner != str(service.pk):
-                        report["services"].append({"name": name, "result": "not_owned"})
-                        report["errors"].append(
-                            f"swarm service {name}: ownership labels do not match the cancelled deployment."
-                        )
-                        continue
-                    assert_owner()
-                    runtime.remove(name)
-                    report["services"].append({"name": name, "result": "removed"})
+                    docker_service = runtime.client.services.get(name)
+                except DockerNotFound:
+                    report["services"].append({"name": name, "result": "absent"})
                     resource.state = "retired"
                     resource.retired_at = timezone.now()
                     resource.last_error = ""
                     resource.save(update_fields=["state", "retired_at", "last_error", "updated_at"])
-                except Exception as exc:
-                    if isinstance(exc, StaleDeploymentWorkerError):
-                        raise
-                    report["errors"].append(f"swarm service {name}: {exc}")
-        except Exception as exc:
-            if isinstance(exc, StaleDeploymentWorkerError):
-                raise
-            report["errors"].append(f"swarm runtime: {exc}")
-        return report
-
-    assert_owner()
-    try:
-        client = Client()()
-    except Exception as exc:
-        report["errors"].append(f"docker client: {exc}")
-        return report
-
-    try:
-        candidates = client.containers.list(all=True)
-        for c in candidates:
-            assert_owner()
-            labels = dict(getattr(c, "labels", {}) or {})
-            cid = str(labels.get("deployment.id") or labels.get("io.passdeployer.deployment") or "")
-            if not deploy_id or cid != deploy_id:
-                continue
-            cname = (getattr(c, "name", "") or "").lstrip("/")
-            try:
+                    continue
+                labels = ((docker_service.attrs or {}).get("Spec") or {}).get("Labels") or {}
+                owner = str(labels.get("passdeployer.deployment") or "")
+                service_owner = str(labels.get("passdeployer.service") or "")
+                if owner != deploy_id or service_owner != str(service.pk):
+                    report["services"].append({"name": name, "result": "not_owned"})
+                    report["errors"].append(
+                        f"swarm service {name}: ownership labels do not match the cancelled deployment."
+                    )
+                    continue
                 assert_owner()
-                if getattr(c, "status", "") == "running":
-                    c.stop(timeout=5)
-                assert_owner()
-                c.remove(force=True)
-                report["intermediate_containers"].append({"name": cname, "result": "removed"})
+                runtime.remove(name)
+                report["services"].append({"name": name, "result": "removed"})
+                resource.state = "retired"
+                resource.retired_at = timezone.now()
+                resource.last_error = ""
+                resource.save(update_fields=["state", "retired_at", "last_error", "updated_at"])
             except Exception as exc:
                 if isinstance(exc, StaleDeploymentWorkerError):
                     raise
-                report["errors"].append(f"container {cname}: {exc}")
+                report["errors"].append(f"swarm service {name}: {exc}")
     except Exception as exc:
         if isinstance(exc, StaleDeploymentWorkerError):
             raise
-        report["errors"].append(f"list containers: {exc}")
-
+        report["errors"].append(f"swarm runtime: {exc}")
     return report
 
 
@@ -1065,10 +989,7 @@ def service_status_apiview(request):
     name = service_item.get_docker_service_name()
     stats = {}
     try:
-        if swarm_enabled():
-            stats = SwarmRuntime().service_stats(name)
-        else:
-            stats = Container(name=name).get_container_stats() or {}
+        stats = SwarmRuntime().service_stats(name)
 
         running = bool(stats.get("running"))
         raw_cpu = stats.get("cpu", stats.get("cpu_percent"))

@@ -578,51 +578,41 @@ def restart_service(self, service_id, expected_lifecycle_generation=None) -> Non
                 deployment=get_active_deploy(service),
                 probe=True,
             )
-            if selection.backend == "swarm":
-                runtime = resolver.registry.resolve_adapter(selection)
-                result = runtime.restart_service_group(str(service.pk))
-                if not getattr(result, "success", False):
-                    raise DeploymentError(
-                        "The Swarm runtime did not confirm the service-group restart.",
-                        stage="restart",
-                        code="SWARM_RESTART_NOT_CONFIRMED",
-                        recoverable=True,
-                    )
-
-                backend = getattr(runtime, "runtime", None)
-                if backend is not None and hasattr(backend, "service_names_for_service"):
-                    names = backend.service_names_for_service(str(service.pk))
-                    observations = [backend.inspect_service(name) for name in names]
-                    incomplete = [
-                        {
-                            "name": name,
-                            "replicas_desired": int(state.replicas_desired or 0) if state else 0,
-                            "replicas_running": int(state.replicas_running or 0) if state else 0,
-                        }
-                        for name, state in zip(names, observations)
-                        if (
-                            state is None
-                            or int(state.replicas_desired or 0) <= 0
-                            or int(state.replicas_running or 0) != int(state.replicas_desired or 0)
-                        )
-                    ]
-                    if incomplete:
-                        raise DeploymentError(
-                            "Not every Swarm process replica returned to the running state after restart.",
-                            stage="restart_readiness",
-                            code="SWARM_RESTART_READINESS_FAILED",
-                            recoverable=True,
-                            details={"incomplete_processes": incomplete},
-                        )
-            elif selection.backend == "legacy_docker":
-                Container(service.get_docker_service_name()).restart()
-            else:
+            runtime = resolver.registry.resolve_adapter(selection)
+            result = runtime.restart_service_group(str(service.pk))
+            if not getattr(result, "success", False):
                 raise DeploymentError(
-                    f"Restart is not supported by runtime backend '{selection.backend}'.",
+                    "The Swarm runtime did not confirm the service-group restart.",
                     stage="restart",
-                    code="RESTART_RUNTIME_UNSUPPORTED",
-                    user_message="The selected runtime backend does not support restart.",
+                    code="SWARM_RESTART_NOT_CONFIRMED",
+                    recoverable=True,
                 )
+
+            backend = getattr(runtime, "runtime", None)
+            if backend is not None and hasattr(backend, "service_names_for_service"):
+                names = backend.service_names_for_service(str(service.pk))
+                observations = [backend.inspect_service(name) for name in names]
+                incomplete = [
+                    {
+                        "name": name,
+                        "replicas_desired": int(state.replicas_desired or 0) if state else 0,
+                        "replicas_running": int(state.replicas_running or 0) if state else 0,
+                    }
+                    for name, state in zip(names, observations)
+                    if (
+                        state is None
+                        or int(state.replicas_desired or 0) <= 0
+                        or int(state.replicas_running or 0) != int(state.replicas_desired or 0)
+                    )
+                ]
+                if incomplete:
+                    raise DeploymentError(
+                        "Not every Swarm process replica returned to the running state after restart.",
+                        stage="restart_readiness",
+                        code="SWARM_RESTART_READINESS_FAILED",
+                        recoverable=True,
+                        details={"incomplete_processes": incomplete},
+                    )
 
             with transaction.atomic():
                 locked = Service.objects.select_for_update().filter(pk=service_id).first()

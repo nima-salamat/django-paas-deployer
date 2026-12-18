@@ -21,9 +21,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from core.global_settings.config import SERVICE_STATUS_CHOICES
-from deployments.core.deploy import Deploy as DeployFacade
-from deployments.core.manager.container_manager import Container
-from deployments.core.swarm import SwarmRuntime, swarm_enabled
+from deployments.core.swarm import SwarmRuntime
 from deployments.core.state.locks import acquire_service_deployment_lock
 from deployments.core.state.manager import StateManager
 from deployments.common.exceptions import InvalidServiceStateError, StaleDeploymentWorkerError
@@ -41,7 +39,6 @@ from deployments.runtime.contract import RuntimeHandle
 from deployments.runtime.contract import RuntimeIdentity
 
 from ..service_status import ServiceStateManager
-from ..waiters import ContainerWaiter
 
 logger = logging.getLogger(__name__)
 
@@ -92,38 +89,31 @@ class StopService:
         *,
         expected_lifecycle_generation: int | str,
     ) -> None:
-        """Align the Service projection with observed runtime; unknown stays STOPPING."""
+        """Align the Service projection with observed Swarm state; unknown stays STOPPING."""
         try:
-            if swarm_enabled():
-                backend = SwarmRuntime()
-                names = backend.service_names_for_service(str(service_id))
-                states = [backend.inspect_service(name) for name in names]
-                if any(
-                    state is not None and int(state.replicas_running or 0) > 0
-                    for state in states
-                ):
-                    target = SERVICE_STATUS_CHOICES.RUNNING
-                elif all(
-                    state is None
-                    or (
-                        int(state.replicas_desired or 0) == 0
-                        and int(state.replicas_running or 0) == 0
-                    )
-                    for state in states
-                ):
-                    target = SERVICE_STATUS_CHOICES.STOPPED
-                else:
-                    logger.warning(
-                        "Swarm still desires replicas for service %s but none are running; keeping STOPPING.",
-                        service_id,
-                    )
-                    return
-            else:
-                target = (
-                    SERVICE_STATUS_CHOICES.RUNNING
-                    if Container.container_is_running(container_name)
-                    else SERVICE_STATUS_CHOICES.STOPPED
+            backend = SwarmRuntime()
+            names = backend.service_names_for_service(str(service_id))
+            states = [backend.inspect_service(name) for name in names]
+            if any(
+                state is not None and int(state.replicas_running or 0) > 0
+                for state in states
+            ):
+                target = SERVICE_STATUS_CHOICES.RUNNING
+            elif all(
+                state is None
+                or (
+                    int(state.replicas_desired or 0) == 0
+                    and int(state.replicas_running or 0) == 0
                 )
+                for state in states
+            ):
+                target = SERVICE_STATUS_CHOICES.STOPPED
+            else:
+                logger.warning(
+                    "Swarm still desires replicas for service %s but none are running; keeping STOPPING.",
+                    service_id,
+                )
+                return
         except Exception:
             logger.warning(
                 "Could not inspect service %s after stop failure; keeping STOPPING instead of guessing.",
@@ -382,30 +372,6 @@ class StopService:
                             f"Swarm service group {service_id} still has running tasks after the stop timeout."
                         )
                     context.journal_resources("retired", handle=handle)
-            else:
-                if Container.container_is_running(container_name):
-                    logger.info("Dispatching stop request for container: %s", container_name)
-                    DeployFacade.stop_container(container_name)
-                    ContainerWaiter.wait_until_stopped(container_name, timeout=10)
-                else:
-                    logger.info(
-                        "Container %s already matches terminal state: STOPPED.",
-                        container_name,
-                    )
-
-                if _should_remove_stopped_containers():
-                    try:
-                        stopped_container = Container(container_name)
-                        if stopped_container.exists():
-                            stopped_container.remove()
-                            logger.info("Removed stopped container '%s' to free disk.", container_name)
-                    except Exception as cleanup_exc:
-                        logger.warning(
-                            "Failed to remove stopped container '%s': %s. Container remains stopped but on disk.",
-                            container_name, cleanup_exc,
-                        )
-                stopped = True
-
             if stopped:
                 # Swarm retains task containers after a scale-to-zero. Prune
                 # only terminal, owner-verified tasks after the group is
