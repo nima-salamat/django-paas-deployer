@@ -635,15 +635,15 @@ def validate_db_config(
 
 def _mysql_is_running(
     client,
-    container_name: str,
+    service_name: str,
 ) -> bool:
-
+    """Observe the running task behind a managed Swarm database service."""
     try:
-        container = client.containers.get(container_name)
-        container.reload()
-
-        return container.status == "running"
-
+        runtime = SwarmRuntime(client)
+        state = runtime.inspect_service(service_name)
+        if state is None or state.replicas_desired <= 0:
+            return False
+        return runtime.primary_task_container(service_name) is not None
     except Exception:
         return False
 
@@ -787,13 +787,52 @@ def _mysql_wait_until_ready(
         )
 
         try:
-            container = client.containers.get(
-                container_name
-            )
+            runtime = SwarmRuntime(client)
+            service_state = runtime.inspect_service(container_name)
+            if service_state is None:
+                notfound_streak += 1
+                last_status = "service_not_found"
+                if notfound_streak >= 8:
+                    return (
+                        False,
+                        f"MySQL Swarm service '{container_name}' was removed while waiting for readiness.",
+                    )
+                time.sleep(1)
+                continue
 
-            container.reload()
+            container = runtime.primary_task_container(container_name)
+            if container is None:
+                notfound_streak += 1
+                task_states = [
+                    f"{task.state}: {task.error or task.message}".strip(": ")
+                    for task in service_state.tasks
+                    if task.desired_state.lower() == "running"
+                ]
+                last_status = (
+                    service_state.update_state
+                    or (task_states[-1] if task_states else "waiting_for_running_task")
+                )
+                last_logs = service_state.update_message or last_logs
+                if (
+                    service_state.update_state in {"paused", "rollback_completed"}
+                    or (
+                        service_state.replicas_desired > 0
+                        and service_state.restart_condition == "none"
+                        and any(
+                            task.state.lower() in {"failed", "rejected", "shutdown"}
+                            for task in service_state.tasks
+                        )
+                    )
+                ):
+                    return (
+                        False,
+                        f"MySQL Swarm service '{container_name}' has no running task. "
+                        f"State: {last_status}. Details: {last_logs}",
+                    )
+                time.sleep(1)
+                continue
 
-            status = container.status
+            status = str(container.status or "").lower()
             last_status = status
             notfound_streak = 0
 
@@ -951,37 +990,19 @@ def _mysql_wait_until_ready(
                 "exited",
                 "dead",
             }:
-
-                restart_policy = {}
-
-                try:
-
-                    restart_policy = (
-                        container.attrs
-                        .get("HostConfig", {})
-                        .get("RestartPolicy", {})
-                    )
-
-                except Exception:
-                    pass
-
-                restart_name = str(
-                    restart_policy.get("Name") or ""
-                ).lower()
-
-                if restart_name in {
-                    "always",
-                    "unless-stopped",
-                    "on-failure",
-                }:
-
+                current_state = runtime.inspect_service(container_name)
+                if (
+                    current_state is not None
+                    and current_state.replicas_desired > 0
+                    and current_state.restart_condition in {"any", "on-failure"}
+                ):
                     time.sleep(1)
                     continue
 
                 return (
                     False,
                     (
-                        f"MySQL container '{container_name}' "
+                        f"MySQL Swarm task for service '{container_name}' "
                         f"stopped with status '{status}'.\n\n"
                         f"Last logs:\n"
                         f"{last_logs[-5000:]}"
