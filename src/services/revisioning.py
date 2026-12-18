@@ -227,9 +227,7 @@ def scale_service_process(service: Service, process_name: str, replicas: int, *,
         )
     )
     try:
-        from deployments.core.swarm import SwarmRuntime, swarm_enabled
-        if not swarm_enabled():
-            raise ValueError("Runtime scaling requires the Docker Swarm backend.")
+        from deployments.core.swarm import SwarmRuntime
         SwarmRuntime().scale_service(docker_name, replicas, service_id=str(locked.pk))
     except Exception:
         ServiceRevision.objects.filter(pk=revision.pk, state=ServiceRevision.State.CREATED).update(

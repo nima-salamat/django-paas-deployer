@@ -36,14 +36,13 @@ from core.global_settings.config import SERVICE_STATUS_CHOICES
 from deployments.celery.tasks import deploy as deploy_task
 from deployments.celery.tasks import stop as stop_service
 from deployments.celery.tasks import run_db_deploy  # DB platforms — NOT deploy.tasks
-from deployments.core.swarm import SwarmRuntime, swarm_enabled
+from deployments.core.swarm import SwarmRuntime
 from deployments.core.db_deployer import (
     DB_PLATFORMS,
     DBDeployer,
     MUTABLE_DB_CONFIG_KEYS,
     validate_db_config,
 )
-from deployments.core.deploy import Deploy as OrchestratorDeploy
 from deployments.core.manager.client_manager import Client
 from deployments.core.manager.container_manager import Container
 from deployments.core.manager.image_manager import Image
@@ -1010,10 +1009,8 @@ class DeployViewSet(ModelViewSet):
             try:
                 if is_db:
                     DBDeployer().remove(container_name, service_id=str(service.pk))
-                elif swarm_enabled():
-                    SwarmRuntime().remove_service_group(str(service.pk))
                 else:
-                    OrchestratorDeploy.remove_all(container_name)
+                    SwarmRuntime().remove_service_group(str(service.pk))
                 teardown_error = None
                 break
             except Exception as exc:
@@ -1030,13 +1027,7 @@ class DeployViewSet(ModelViewSet):
             # generic Container(name) here would bypass that ownership fence
             # precisely when it rejected a suspicious same-name runtime.
             try:
-                if swarm_enabled():
-                    SwarmRuntime().remove_service_group(str(service.pk))
-                else:
-                    container = Container(name=container_name)
-                    if container.exists():
-                        container.stop(timeout=10)
-                        container.remove()
+                SwarmRuntime().remove_service_group(str(service.pk))
                 Image.remove_by_name(container_name)
                 Image.remove_by_name(canonical_image_ref(container_name, "latest"))
                 teardown_error = None

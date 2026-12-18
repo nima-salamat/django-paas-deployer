@@ -5,9 +5,8 @@ from __future__ import annotations
 import logging
 
 from deployments.core.db_deployer import DB_PLATFORMS, DBDeployer
-from deployments.core.deploy import Deploy as OrchestratorDeploy
 from deployments.core.state.locks import acquire_service_deployment_transaction_lock
-from deployments.core.swarm import SwarmRuntime, swarm_enabled
+from deployments.core.swarm import SwarmRuntime
 from services.lifecycle.fencing import bump_lifecycle
 
 logger = logging.getLogger(__name__)
@@ -32,10 +31,8 @@ def fence_and_teardown_service_runtime(service, *, platform: str) -> tuple[int, 
         try:
             if normalized_platform in DB_PLATFORMS:
                 DBDeployer().remove(service_name, service_id=service_id)
-            elif swarm_enabled():
-                SwarmRuntime().remove_service_group(service_id)
             else:
-                OrchestratorDeploy.remove_all(service_name)
+                SwarmRuntime().remove_service_group(service_id)
 
             # Runtime deletion alone does not release immutable/versioned image
             # tags created by native Swarm builds. Reuse the same ownership-aware

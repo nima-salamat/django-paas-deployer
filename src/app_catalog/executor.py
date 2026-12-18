@@ -12,7 +12,6 @@ from django.utils import timezone
 
 from deploy.models import DeploymentStatusChoices
 from deployments.core.state.manager import StateManager
-from deployments.core.swarm import swarm_enabled
 
 from .models import ApplicationInstance, ApplicationInstanceService, ApplicationStatus
 from services.models import Service, ServiceEndpoint, ServiceNetworkAttachment
@@ -135,28 +134,27 @@ class ApplicationStackExecutor:
 
                 if normalized_legacy_web:
                     repaired += 1
-                    if swarm_enabled():
-                        try:
-                            from deployments.core.swarm import SwarmRuntime
-                            SwarmRuntime().reconcile_public_routing(
-                                service_name=service.get_docker_service_name(),
-                                service_id=str(service.pk),
-                                endpoints=service.endpoints.filter(
-                                    enabled=True,
-                                    exposure="public",
-                                ).order_by("name"),
-                                networks=(
-                                    [service.network.get_docker_network_name()]
-                                    if getattr(service, "network", None) is not None
-                                    else []
-                                ),
-                            )
-                        except Exception:
-                            logger.exception(
-                                "Ready App %s failed to repair legacy public routing for service %s.",
-                                self.instance_id,
-                                service.pk,
-                            )
+                    try:
+                        from deployments.core.swarm import SwarmRuntime
+                        SwarmRuntime().reconcile_public_routing(
+                            service_name=service.get_docker_service_name(),
+                            service_id=str(service.pk),
+                            endpoints=service.endpoints.filter(
+                                enabled=True,
+                                exposure="public",
+                            ).order_by("name"),
+                            networks=(
+                                [service.network.get_docker_network_name()]
+                                if getattr(service, "network", None) is not None
+                                else []
+                            ),
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Ready App %s failed to repair legacy public routing for service %s.",
+                            self.instance_id,
+                            service.pk,
+                        )
                 continue
 
             public = False
@@ -242,28 +240,27 @@ class ApplicationStackExecutor:
             # support may already have a live Swarm service without proxy_net
             # membership or Traefik labels. Repair the live service once at the
             # same moment we reconstruct its missing endpoint.
-            if swarm_enabled():
-                try:
-                    from deployments.core.swarm import SwarmRuntime
-                    SwarmRuntime().reconcile_public_routing(
-                        service_name=service.get_docker_service_name(),
-                        service_id=str(service.pk),
-                        endpoints=service.endpoints.filter(
-                            enabled=True,
-                            exposure="public",
-                        ).order_by("name"),
-                        networks=(
-                            [service.network.get_docker_network_name()]
-                            if getattr(service, "network", None) is not None
-                            else []
-                        ),
-                    )
-                except Exception:
-                    logger.exception(
-                        "Ready App %s failed to repair live public routing for service %s.",
-                        self.instance_id,
-                        service.pk,
-                    )
+            try:
+                from deployments.core.swarm import SwarmRuntime
+                SwarmRuntime().reconcile_public_routing(
+                    service_name=service.get_docker_service_name(),
+                    service_id=str(service.pk),
+                    endpoints=service.endpoints.filter(
+                        enabled=True,
+                        exposure="public",
+                    ).order_by("name"),
+                    networks=(
+                        [service.network.get_docker_network_name()]
+                        if getattr(service, "network", None) is not None
+                        else []
+                    ),
+                )
+            except Exception:
+                logger.exception(
+                    "Ready App %s failed to repair live public routing for service %s.",
+                    self.instance_id,
+                    service.pk,
+                )
             repaired += 1
 
         return repaired

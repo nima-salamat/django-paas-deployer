@@ -7,7 +7,7 @@ from django.dispatch import receiver
 
 from .models import Service, ServiceRevision, ServiceNetworkAttachment, Volume, PrivateNetwork
 from deployments.core.manager.container_manager import Container
-from deployments.core.swarm import SwarmRuntime, swarm_enabled
+from deployments.core.swarm import SwarmRuntime
 from deployments.core.manager.volume_manager import Volume as DockerVolume
 from deployments.core.manager.image_manager import Image
 from deployments.core.manager.network_manager import Network
@@ -157,33 +157,18 @@ def cleanup_service_resources(service: Service) -> None:
     plan_platform = str(getattr(getattr(service, "plan", None), "platform", "") or "").strip().lower()
     from deployments.core.db_deployer import DB_PLATFORMS, DBDeployer
 
-    if plan_platform in DB_PLATFORMS:
-        if swarm_enabled():
-            # Database Swarm removal is asynchronous. Wait for the task
-            # containers to drain before touching their persistent volumes.
-            try:
-                SwarmRuntime().remove_service_group(str(service.pk))
-            except Exception as exc:
-                logger.exception(
-                    "Failed cleaning DB Swarm services for service '%s'.",
-                    service.name,
-                )
-                raise RuntimeError(
-                    f"Failed to remove DB Swarm runtime for service '{service.name}'."
-                ) from exc
-        else:
-            DBDeployer().remove(service_name, service_id=str(service.pk))
-    elif swarm_enabled():
-        try:
-            SwarmRuntime().remove_service_group(str(service.pk))
-        except Exception as exc:
-            logger.exception(
-                "Failed cleaning Docker Swarm services for service '%s'.",
-                service.name,
-            )
-            raise RuntimeError(
-                f"Failed to remove Swarm runtime for service '{service.name}'."
-            ) from exc
+    try:
+        # Swarm removal is asynchronous. Wait for task containers to drain
+        # before touching persistent volumes or service-owned images.
+        SwarmRuntime().remove_service_group(str(service.pk))
+    except Exception as exc:
+        logger.exception(
+            "Failed cleaning Swarm runtime for service '%s'.",
+            service.name,
+        )
+        raise RuntimeError(
+            f"Failed to remove Swarm runtime for service '{service.name}'."
+        ) from exc
 
     container = Container(name=service_name)
     if container.exists():
@@ -463,7 +448,7 @@ def _cleanup_service_cache_images(service: Service, *, image_repository: str | N
     other_swarm_service_ids = set()
     services_collection = getattr(client, "services", None)
     list_services = getattr(services_collection, "list", None)
-    if callable(list_services) and swarm_enabled():
+    if callable(list_services):
         try:
             runtime_services = list_services()
         except Exception as exc:
