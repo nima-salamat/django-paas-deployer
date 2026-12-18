@@ -161,7 +161,8 @@ If revision creation fails, no runtime execution should continue.
 
 ## _process_deployment()
 
-This is the Django application composition layer. It performs source normalization and then enters the native lifecycle for the production Swarm runtime.
+This is the Django application composition layer. It materializes the
+revision-derived configuration and enters the single native Swarm lifecycle.
 
 It:
 
@@ -170,64 +171,35 @@ It:
 3. uses Service Plan platform as the execution-family authority;
 4. refines supported framework aliases;
 5. validates scoped customizations;
-6. gets Dockerfile text;
+6. resolves the Dockerfile/build inputs;
 7. runs `DeploymentValidator.validate_for_deploy()`;
-8. uses a legacy restart-only fast path only when Swarm is disabled;
-9. on Swarm, calls `_execute_native_swarm_lifecycle()` and the shared `DeploymentLifecycleExecutor`; on legacy Docker mode, uses the compatibility orchestrator path.
+8. compiles the immutable `DeploymentPlan`;
+9. invokes `_execute_native_swarm_lifecycle()` and
+   `DeploymentLifecycleExecutor`.
 
-### Why this layer exists
+There is no standalone-container restart shortcut or non-Swarm fallback. If
+the native plan cannot be compiled, the deployment fails before runtime
+mutation rather than falling back to a second executor.
 
-The native branch is the production lifecycle entry. The compatibility orchestrator remains isolated to legacy/non-Swarm execution.
+### Runtime apply and recovery
 
-## _execute_orchestrator() — legacy/non-Swarm
+The lifecycle executor applies the native plan through
+`RuntimeContract` / `SwarmRuntimeAdapter`. Desired-state changes,
+readiness, activation, cancellation and rollback are all expressed against
+Swarm services and their owned task generations.
 
-This layer composes the final resolved revision/runtime graph into the native DeploymentPlan; a transient DeploymentConfig is confined to Dockerfile/build rendering.
-
-Important inputs:
-
-- Service Plan CPU/RAM;
-- operator build resource policy;
-- revision runtime graph;
-- health/readiness settings;
-- endpoints/networks/volumes;
-- application image tag;
-- activation callback.
+The lower-level `DeploymentOrchestrator` is retained as a Swarm-only build and
+runtime helper for focused integration/recovery coverage. It no longer accepts
+a runtime backend selector or creates, renames, starts or reconciles
+standalone containers. Production DeployService execution uses the native
+lifecycle executor described above.
 
 ### Important ownership rule
 
-The deployment constructs the configuration passed to the orchestrator once and passes it explicitly. Downstream code must not secretly reparse mutable `Deploy.config` to discover a different policy.
-
-## DeploymentOrchestrator.deploy() — legacy/non-Swarm
-
-**Module:** `core/orchestrator.py`
-
-### Called by
-
-`core/deploy.py::Deploy.deploy_result()` only on the legacy/non-Swarm compatibility branch.
-
-### Preconditions
-
-The native lifecycle context has a complete immutable revision-derived plan and current worker ownership/cancellation fence.
-
-### Stages
-
-1. validation and initial cancellation;
-2. ZIP/build-context conversion;
-3. project extraction/detection;
-4. base-image resolution;
-5. application phase start;
-6. Dockerfile generation;
-7. legacy snapshot if Swarm is disabled;
-8. application image build;
-9. network/volume preparation;
-10. runtime apply;
-11. readiness;
-12. activation callback;
-13. cleanup.
-
-### Postcondition
-
-Returns a `DeploymentResult` describing success, failure, cancellation and rollback state. It does not by itself define which revision is authoritative; activation callback does.
+The deployment constructs the immutable plan once and passes it explicitly.
+The transient `DeploymentConfig` is confined to Dockerfile/build rendering;
+downstream runtime code must not reparse mutable `Deploy.config` to discover a
+different policy.
 
 ## Base-image phase
 

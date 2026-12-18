@@ -59,6 +59,18 @@ With `probe=True`, the adapter checks whether the runtime is active, reachable a
 
 Do not interpret UNKNOWN as ACTIVE.
 
+## Mandatory runtime
+
+Docker Swarm is the only supported managed-workload backend. The registry
+returns the Swarm runtime and rejects stale operator policy that explicitly
+requests a different backend. There is no `LEGACY_DOCKER` enum value and no
+`SWARM_ENABLED` opt-out. If the manager is inactive or unavailable, runtime
+operations fail closed; they do not fall back to standalone Docker containers.
+
+Docker Engine remains part of the build pipeline (image creation and build
+cache handling) and may be used for ownership-verified migration cleanup. Those
+operations do not constitute a second workload runtime.
+
 ## RuntimeCapabilities
 
 **Path:** `runtime/capabilities.py`

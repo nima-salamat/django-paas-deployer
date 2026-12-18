@@ -39,9 +39,12 @@ Celery deploy task
   -> canonical activation + terminal transition
 ~~~
 
-The old Deploy facade / DeploymentOrchestrator remains only for the explicit
-non-Swarm compatibility path (SWARM_ENABLED=0). It is not constructed on the
-normal Swarm execution path.
+All managed application/database deployments use the native
+`DeploymentPlan -> DeploymentLifecycleExecutor -> RuntimeContract ->
+SwarmRuntimeAdapter` path. The legacy `Deploy` facade, compatibility bridge,
+and standalone non-Swarm execution path have been removed. The lower-level
+`DeploymentOrchestrator` remains only as a Swarm-only build/runtime helper;
+it has no backend selector or standalone container lifecycle.
 
 ## Plan/runtime boundary
 
@@ -145,13 +148,14 @@ boundary and deployment event outbox.
 The Release/BuildArtifact schema migration is additive and DB-only. It does not
 require Docker, Celery, Redis, a registry or network access.
 
-The non-Swarm legacy facade remains intentionally isolated until its remaining
-production callers are removed.
+The Swarm lifecycle is the sole managed workload runtime. Existing standalone
+containers and bridge networks are not auto-converted; upgrade and cleanup
+procedures require explicit ownership verification.
 
 ## Known remaining compatibility areas
 
-The native Swarm lifecycle is the primary execution path, but the repository
-still contains the legacy non-Swarm facade and concrete scheduler compatibility
-code. They are not alternate sources of Service authority.
+Historical data projections and ownership-checked resource cleanup may still
+recognize resources created by older releases. They are migration/cleanup
+boundaries only: they never start, reconcile or monitor standalone workloads.
 
 Generic release-command execution outside the supported runtime-entrypoint path, canary/blue-green traffic splitting, and remote-only artifact-registry pulls remain explicitly unsupported. The native Laravel migration is represented as a `ReleaseSpec` and runs in the candidate runtime entrypoint; unsupported generic backends are blocked rather than simulated.

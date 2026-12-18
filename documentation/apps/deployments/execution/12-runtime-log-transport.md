@@ -37,14 +37,14 @@ The agent never receives the Docker socket and application containers never rece
 
 ## New single-node Swarm installation or update
 
-1. Keep `SWARM_ENABLED=1` and `LOG_INGEST_ENABLED=1` in `.env`. Do not set `LOG_INGEST_SHARED_TOKEN` manually; the Compose wrapper generates a 256-bit token the first time it starts the log agent.
+1. Keep `LOG_INGEST_ENABLED=1` in `.env`. Do not set `LOG_INGEST_SHARED_TOKEN` manually; the Compose wrapper generates a 256-bit token the first time it starts the log agent.
 2. Prepare/recreate the control plane with the repository wrapper:
 
    ```bash
    ./scripts/compose.sh up -d --build
    ```
 
-   The wrapper creates the internal log network and host socket directory. The `runtime-logs` Compose profile starts Fluent Bit only when Swarm is active and runtime logging is enabled.
+   The wrapper creates the internal Swarm overlay and host socket directory. The `runtime-logs` Compose profile starts Fluent Bit when runtime logging is enabled.
 3. Review currently managed Swarm services before changing their logging driver:
 
    ```bash
@@ -85,9 +85,12 @@ The Unix socket is node-local. There must be one Fluent Bit agent on every node 
 
 The agent's filesystem queue is local to each node. It survives agent restarts on that node but is not a distributed queue; node loss can destroy buffered-but-not-yet-forwarded records on that node.
 
-## Standalone Docker compatibility
+## Runtime requirement
 
-When Docker Swarm is not active (or `SWARM_ENABLED=0`), the wrapper activates the `docker-logs` profile and retains the existing Python Docker log collector. Standalone Docker continues to use its local logging driver so internal helper containers that call `container.logs()` remain compatible.
+Runtime log collection is Swarm-only. The old Docker Engine container-event
+consumer and `docker-logs` profile have been removed. If the Swarm manager is
+not active, the Compose wrapper fails instead of starting a standalone
+container collector.
 
 ## Rollback
 
@@ -116,12 +119,6 @@ For Swarm services, keep Fluent Bit running while changing the Docker logging dr
 
    ```bash
    docker stack rm passdeployer-logs
-   ```
-
-5. When runtime logs are still required after rollback, start the compatible collector explicitly:
-
-   ```bash
-   docker compose --profile docker-logs -f compose.yaml up -d legacy-log-collector
    ```
 
 The migration command is dry-run by default. It changes only Swarm services carrying PassDeployer's `managed-by` and `passdeployer.service` ownership labels.
