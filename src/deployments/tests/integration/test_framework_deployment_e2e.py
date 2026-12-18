@@ -1,4 +1,4 @@
-"""Opt-in Docker integration matrix through DeploymentOrchestrator.
+"""Opt-in Docker Swarm integration matrix through the Swarm-only deployment executor.
 
 Run with PASSDEPLOYER_FRAMEWORK_E2E=1 and a disposable local Docker daemon.
 The app, database, network, database volume, and registry-backed application
@@ -19,7 +19,7 @@ from dataclasses import replace
 import docker
 import pytest
 
-from deployments.core.types import DeploymentConfig, NetworkSpec, VolumeSpec
+from deployments.core.types import DeploymentConfig, EndpointSpec, NetworkSpec, VolumeSpec
 
 pytestmark = [
     pytest.mark.deployment_integration,
@@ -204,6 +204,14 @@ def _labels(resource):
     return dict(getattr(resource, "labels", None) or resource.attrs.get("Config", {}).get("Labels") or {})
 
 
+def _unused_tcp_port():
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 def _http(url):
     with urllib.request.urlopen(url, timeout=10) as response:
         assert response.status == 200
@@ -222,11 +230,19 @@ def _wait_http(url, *, timeout=45):
     raise AssertionError(f"HTTP readiness timeout for {url}: {last_error}")
 
 
-def _published_url(container, port):
-    container.reload()
-    bindings = container.attrs["NetworkSettings"]["Ports"][f"{port}/tcp"]
-    assert bindings, f"container has no published binding for {port}/tcp"
-    return f"http://127.0.0.1:{bindings[0]['HostPort']}"
+def _published_url(client, service_name, target_port):
+    service = client.services.get(service_name)
+    service.reload()
+    published = [
+        int(item.get("PublishedPort") or 0)
+        for item in ((service.attrs.get("Endpoint") or {}).get("Ports") or [])
+        if int(item.get("TargetPort") or 0) == int(target_port)
+        and str(item.get("Protocol") or "tcp").lower() == "tcp"
+    ]
+    assert published and published[0] > 0, (
+        f"Swarm service {service_name!r} has no published TCP port for {target_port}"
+    )
+    return f"http://127.0.0.1:{published[0]}"
 
 
 def _assert_app_volume_file(container, path, value, *, create=False):
@@ -283,8 +299,7 @@ def _wait_database(container, engine, *, timeout=90):
 @pytest.mark.django_db(transaction=True, databases=["default", "deployment_logs"])
 def test_framework_deploys_through_real_orchestrator(framework, server_type, engine):
     from deployments.core.orchestrator import DeploymentOrchestrator
-    from deployments.core.manager.container_manager import Container
-    from deployments.core.manager.network_manager import Network
+    from deployments.core.swarm import SwarmRuntime
     from deploy.models import Deploy, DeployLog
     from plans.models import Plan
     from services.models import PrivateNetwork, Service, Volume as RegistryVolume
@@ -296,6 +311,8 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         client.close()
         pytest.fail(f"test Docker daemon must be local; found {endpoint}")
     client.ping()
+    runtime = SwarmRuntime(client)
+    runtime.assert_active()
     case = f"{RUN_ID}-{uuid.uuid4().hex[:10]}-{framework}-{server_type or 'default'}-{engine}"
     ownership = {"passdeployer.test_run": case, "passdeployer.test_case": framework + ("-" + server_type if server_type else "")}
     slug = f"{framework}-{server_type or 'default'}-{engine}-{uuid.uuid4().hex[:8]}"
@@ -319,7 +336,8 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
             network=private_network, desired_state="running",
         )
         name = service.get_docker_service_name()
-        network = Network(network_name, "bridge", internal=False, attachable=True, labels=ownership).ensure()
+        runtime.ensure_network(network_name, attachable=True, internal=False)
+        network = client.networks.get(network_name)
         # This is a real PaaS registry allocation, not an untracked Docker volume.
         registry_volume_record = RegistryVolume.objects.create(
             name=f"e2e-{uuid.uuid4().hex[:20]}",
@@ -367,10 +385,11 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
             if framework in {"php", "laravel"}
             else "FROM python:3.11-slim\nWORKDIR /app\nCOPY . /app\nRUN pip install --no-cache-dir -r requirements.txt\n"
         )
+        host_port = _unused_tcp_port()
         config = DeploymentConfig(
             name=name, tag="test", zip_path=source_zip,
             dockerfile_template=dockerfile,
-            max_cpu=1, max_ram=768, networks=[NetworkSpec(network_name, "bridge", internal=False)],
+            max_cpu=1, max_ram=768, networks=[NetworkSpec(network_name, "overlay", internal=False, attachable=True)],
             volumes=[
                 VolumeSpec(
                     source=registry_volume_source,
@@ -383,7 +402,16 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
             ],
             port=port, read_only=False, platform=framework, platform_type="app",
             runtime_version="8.3" if framework in {"php", "laravel"} else "3.11", server_type=server_type or None,
-            environment=env, runtime_options={"exposed_ports":{f"{port}/tcp":{}}, "port_bindings":{f"{port}/tcp":[{"HostIp":"127.0.0.1","HostPort":"0"}]}},
+            environment=env,
+            endpoints=[
+                EndpointSpec(
+                    name="http",
+                    target_port=port,
+                    published_port=host_port,
+                    protocol="tcp",
+                    exposure="public",
+                )
+            ],
             labels={**ownership, "deployment.id":str(deployment.pk), "service.id":str(service.pk)},
             healthcheck_path="/health",
         health_timeout=180, start_timeout=120,
@@ -396,14 +424,14 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
                 .values_list("details", flat=True)
             )
             pytest.fail(f"{result}\nCaptured container logs: {json.dumps(captured, default=str)}")
-        app = client.containers.get(name)
+        app = runtime.primary_task_container(name)
+        assert app is not None, runtime.inspect_service(name)
         assert _labels(app).get("passdeployer.test_run") == case
-        app.reload()
         assert app.status == "running", app.logs(tail=150).decode(errors="replace")
-        assert (app.attrs.get("HostConfig") or {}).get("RestartPolicy", {}).get("Name") == "unless-stopped"
-        ports = app.attrs["NetworkSettings"]["Ports"][f"{port}/tcp"]
-        assert ports and ports[0]["HostIp"] in {"127.0.0.1", "0.0.0.0"}, ports
-        base = _published_url(app, port)
+        service_state = runtime.inspect_service(name)
+        assert service_state is not None
+        assert service_state.restart_condition == "on-failure"
+        base = _published_url(client, name, port)
         initial_health = _wait_http(base+"/health", timeout=60)
         assert initial_health["status"] == "ok" and initial_health["marker"] == marker
         app_volume = client.volumes.get(registry_volume_source)
@@ -433,11 +461,12 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         deployment.save(update_fields=["status"])
         from deployments.celery.services.stop_service import StopService
         from django.test import override_settings
-        with override_settings(DEPLOYMENT_REMOVE_STOPPED_CONTAINERS=False):
-            StopService().execute(service.pk)
+        StopService().execute(service.pk)
         service.refresh_from_db()
         assert service.status == "stopped" and service.desired_state == "stopped"
-        assert app.reload() is None and app.status == "exited"
+        stopped_state = runtime.inspect_service(name)
+        assert stopped_state is not None
+        assert stopped_state.replicas_desired == 0 and stopped_state.replicas_running == 0
         # Queue and execute the real restart worker with a lifecycle generation fence.
         from core.global_settings.config import SERVICE_STATUS_CHOICES
         from deployments.core.state.manager import StateManager
@@ -460,9 +489,10 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         service.refresh_from_db()
         assert service.status == SERVICE_STATUS_CHOICES.RUNNING
         assert service.desired_state == "running" and service.task_id is None
-        app.reload()
+        app = runtime.primary_task_container(name)
+        assert app is not None
         assert app.status == "running"
-        base = _published_url(app, port)
+        base = _published_url(client, name, port)
         restarted_health = _wait_http(base+"/health")
         assert restarted_health["marker"] == marker
         if framework == "fastapi":
@@ -476,49 +506,12 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         _wait_database(database, engine)
         assert _wait_http(base+"/db")["database"] == marker
 
-        # Exercise the Docker engine restart policy with a tiny, deliberately
-        # failing probe process. Killing Uvicorn itself is not deterministic:
-        # its signal/shutdown path can race Docker's restart manager. The probe
-        # uses the exact image built for this deployment, but overrides its
-        # entrypoint so the assertion measures Docker policy, not ASGI behavior.
-        if framework == "fastapi":
-            restart_probe = client.containers.create(
-                image=config.image_ref,
-                name=f"{name}-restart-probe",
-                entrypoint=["python"],
-                command=[
-                    "-c",
-                    "import time; time.sleep(0.5); raise SystemExit(23)",
-                ],
-                restart_policy={"Name": "on-failure", "MaximumRetryCount": 2},
-                labels={
-                    **ownership,
-                    "passdeployer.test_kind": "restart-policy-probe",
-                },
-            )
-            restart_probe.start()
-            deadline = time.monotonic() + 45
-            while time.monotonic() < deadline:
-                restart_probe.reload()
-                state = dict(restart_probe.attrs.get("State") or {})
-                restart_count = int(restart_probe.attrs.get("RestartCount", 0))
-                if restart_probe.status == "exited" and restart_count >= 2:
-                    break
-                time.sleep(0.5)
-            restart_probe.reload()
-            probe_state = dict(restart_probe.attrs.get("State") or {})
-            assert int(restart_probe.attrs.get("RestartCount", 0)) == 2, (
-                "Docker did not apply the configured on-failure restart policy "
-                f"twice: restart_count={restart_probe.attrs.get('RestartCount')} "
-                f"state={probe_state} "
-                f"policy={(restart_probe.attrs.get('HostConfig') or {}).get('RestartPolicy')} "
-                f"logs={restart_probe.logs(tail=30).decode('utf-8', 'replace')}"
-            )
-            assert probe_state.get("ExitCode") == 23, probe_state
-            # The actual app keeps the normal platform default.
-            assert (
-                (app.attrs.get("HostConfig") or {}).get("RestartPolicy") or {}
-            ).get("Name") == "unless-stopped"
+        # Restart behavior is expressed by Swarm's service-level restart policy,
+        # not a Docker Engine standalone-container policy.
+        service_state = runtime.inspect_service(name)
+        assert service_state is not None
+        assert service_state.restart_condition == "on-failure"
+        assert service_state.restart_max_attempts == 5
 
         # Redeploy every framework/runtime through the real orchestrator.
         redeployed_sources = _redeployed_sources(framework, server_type)
@@ -540,9 +533,10 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
             deployment_id=str(second_deploy.pk)
         ).deploy(second_config)
         assert second_result.success, second_result
-        app = client.containers.get(name)
+        app = runtime.primary_task_container(name)
+        assert app is not None
         assert _labels(app).get("passdeployer.test_run") == case
-        base = _published_url(app, port)
+        base = _published_url(client, name, port)
         health = _wait_http(base+"/health")
         assert health["status"] == "redeployed" and health["marker"] == marker + "-v2", health
         assert _http(base+"/db")["database"] == marker
@@ -567,13 +561,12 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         ).deploy(failed_config)
         assert not failed_result.success, failed_result
         assert failed_result.rollback_performed and not failed_result.rollback_failed, failed_result
-        app = client.containers.get(name)
-        base = _published_url(app, port)
+        app = runtime.primary_task_container(name)
+        assert app is not None
+        base = _published_url(client, name, port)
         restored_health = _wait_http(base+"/health")
-        # Rollback restores the previous release/image, but the old container
-        # may need its process restarted while it is renamed back into service.
-        # The boot UUID is process identity, not release identity; assert the
-        # stable application version marker and status instead.
+        # Swarm rollback restores the previously healthy service spec/image.
+        # The boot UUID is process identity, not release identity.
         assert restored_health["status"] == health["status"], restored_health
         assert restored_health["marker"] == health["marker"], restored_health
         _assert_app_volume_file(app, app_volume_marker, marker)
@@ -583,8 +576,8 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         assert "Fatal error" not in logs, logs
         app_image = client.images.get(second_config.image_ref)
         assert app_image.attrs["Config"]["Labels"].get("passdeployer.test_run") == case
-        # Delete the stopped service through its lifecycle cleanup path, then
-        # confirm that the app container is gone in Docker.
+        # Delete the service through its lifecycle cleanup path, then confirm
+        # that the Swarm service group is gone.
         service.refresh_from_db()
         if service.status != "stopped":
             with override_settings(DEPLOYMENT_REMOVE_STOPPED_CONTAINERS=False):
@@ -592,10 +585,16 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         from services.signals import delete_service_with_runtime_cleanup
         delete_service_with_runtime_cleanup(service.pk)
         assert not Service.objects.filter(pk=service.pk).exists()
-        assert not Container(name).exists()
+        assert runtime.inspect_service(name) is None
     finally:
         failures = []
-        # Discover partial-failure app containers by exact ownership label.
+        # Remove any partially-created application service group first. The
+        # remaining direct containers are external DB fixtures for this test.
+        try:
+            if service is not None:
+                runtime.remove_service_group(str(service.pk))
+        except Exception as exc:
+            failures.append(f"owned Swarm service group: {exc}")
         try:
             for candidate in client.containers.list(all=True, filters={"label":f"passdeployer.test_run={case}"}):
                 if _labels(candidate).get("passdeployer.test_run") == case:
