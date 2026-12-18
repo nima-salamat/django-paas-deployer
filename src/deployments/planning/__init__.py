@@ -9,7 +9,6 @@ from .configuration import (
 from .plan import DeploymentPlan, DeploymentPlanCompiler
 from .runtime_spec import RuntimeSpec
 from .provenance import ConfigurationProvenance, ProvenanceRecord
-from .bridge import DeploymentPlanCompatibilityCompiler
 from .policies import HealthPolicy, ReleaseSpec, RolloutStrategy
 
 __all__ = [
@@ -20,7 +19,6 @@ __all__ = [
     "DeploymentPlan",
     "DeploymentPlanCompiler",
     "RuntimeSpec",
-    "DeploymentPlanCompatibilityCompiler",
     "ProvenanceRecord",
     "ResolvedConfiguration",
     "HealthPolicy",
