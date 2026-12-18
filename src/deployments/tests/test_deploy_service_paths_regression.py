@@ -10,19 +10,19 @@ def _source(path):
     return (ROOT / path).read_text(encoding="utf-8")
 
 
-def test_process_deployment_passes_resolved_config_to_orchestrator():
-    """The production path must hand the same resolved config to orchestration.
+def test_process_deployment_passes_resolved_config_to_swarm_boundary():
+    """The production path must hand the same resolved config to the Swarm executor.
 
     This is deliberately source-level because the repository's Django/Celery
     runtime dependencies are not available in the lightweight test environment.
-    The assertion targets the concrete regression: orchestration must not reach
+    The assertion targets the concrete regression: the Swarm boundary must not reach
     into a local variable named _paths_cfg created by another method.
     """
     source = _source("deployments/celery/services/deploy_service.py")
 
     assert "_paths_cfg" not in source
     assert 'cfg["resolved_paths"] = dict(paths_cfg)' in source
-    assert "def _execute_orchestrator(" in source
+    assert "def _execute_swarm_deployment(" in source
     assert "*, cfg: dict," in source
     assert "state_tracker,\n                cfg=cfg," in source
     assert 'cfg.get("resolved_paths", {})' in source
@@ -66,10 +66,10 @@ def test_revision_snapshot_is_local_and_catalog_warning_uses_service_from_deploy
     assert 'using immutable revision Dockerfile for build. deployment=%s service=%s' in source
     assert '                    deploy_item.pk,\n                    deploy_item.service.pk,\n' in source
 
-def test_execute_orchestrator_does_not_reference_process_local_revision_snapshot():
+def test_execute_swarm_deployment_does_not_reference_process_local_revision_snapshot():
     """The orchestration boundary must consume cfg, not _process_deployment locals."""
     source = _source("deployments/celery/services/deploy_service.py")
-    start = source.index("    def _execute_orchestrator(")
+    start = source.index("    def _execute_swarm_deployment(")
     end = source.index("    def _execute_native_swarm_lifecycle(", start)
     method_source = source[start:end]
 
@@ -80,7 +80,7 @@ def test_process_deployment_uses_deploy_service_scope_for_catalog_source():
     """The process boundary must not reference an undefined local ``service``."""
     source = _source("deployments/celery/services/deploy_service.py")
     start = source.index("    def _process_deployment(")
-    end = source.index("    def _execute_orchestrator(", start)
+    end = source.index("    def _execute_swarm_deployment(", start)
     process_source = source[start:end]
 
     assert 'getattr(service, "source_kind", "")' not in process_source

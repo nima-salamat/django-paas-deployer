@@ -27,10 +27,10 @@ def test_native_deploy_service_uses_lifecycle_executor_for_swarm():
     assert "return self._execute_native_swarm_lifecycle(" in source
     assert "DeploymentLifecycleExecutor(store).execute(" in source
     assert "CallbackDeploymentStrategy(build_plan=build_plan)" in source
-    # The native lifecycle dispatch precedes the legacy compatibility path.
-    branch = source.index("return self._execute_native_swarm_lifecycle(")
-    legacy = source.index("deployer = DeployFacade(")
-    assert branch < legacy
+    assert "DeployFacade" not in source
+    assert "swarm_enabled" not in source
+    assert "def _execute_swarm_deployment(" in source
+    assert "return self._execute_native_swarm_lifecycle(" in source
 
 
 def test_native_build_resolves_base_images_without_shadowing_outer_config():

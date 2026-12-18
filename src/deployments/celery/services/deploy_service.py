@@ -1124,7 +1124,7 @@ class DeployService:
         # A catalog Dockerfile owns its image-level ENTRYPOINT. Legacy Deploy
         # rows may still carry that path in the compatibility entry_point field;
         # never let that stale value replace/duplicate the image bootstrap command.
-        # _execute_orchestrator receives the already-normalized cfg from
+        # _execute_swarm_deployment receives the already-normalized cfg from
         # _process_deployment; do not reach back into that method's local
         # revision snapshot. cfg/source_kind is the same immutable value here.
         catalog_source_kind = str(
@@ -1146,7 +1146,7 @@ class DeployService:
             cfg["runtime_options"] = runtime_options
 
         # Native Swarm plans are the sole application runtime path.
-        result = self._execute_orchestrator(
+        result = self._execute_swarm_deployment(
             deploy_item, container_name, platform, dockerfile_text, state_tracker,
             cfg=cfg, activation_callback=activation_callback,
             task_id=task_id, deployment_lock=deployment_lock,
@@ -1154,7 +1154,7 @@ class DeployService:
 
         return result
 
-    def _execute_orchestrator(
+    def _execute_swarm_deployment(
         self, deploy_item: Deploy, container_name: str, platform: str,
         dockerfile_text: str, state_tracker: DjangoDeploymentState,
         *, cfg: dict, activation_callback=None, task_id: str | None = None,

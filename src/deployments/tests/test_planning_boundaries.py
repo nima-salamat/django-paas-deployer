@@ -1,4 +1,4 @@
-"""Tests for configuration precedence, provenance, plans, and the bridge."""
+"""Tests for configuration precedence, provenance, and native plans."""
 
 from pathlib import Path
 import pytest
@@ -9,7 +9,6 @@ from deployments.runtime.fake import FakeRuntime
 from deployments.planning import (
     ConfigurationResolutionError,
     ConfigurationResolver,
-    DeploymentPlanCompatibilityCompiler,
     DeploymentPlanCompiler,
 )
 from deployments.tests.test_runtime_characterization import _deployment_config
@@ -84,16 +83,20 @@ def _graph():
     )
 
 
-def test_plan_compiler_derives_capabilities_and_bridge_preserves_legacy_config():
+def test_plan_compiler_emits_native_runtime_contract_without_legacy_bridge():
     runtime = FakeRuntime()
     selection = RuntimeRegistry({"swarm": runtime}).resolve(policy={"backend": "swarm"})
     resolved = ConfigurationResolver().resolve(
         revision_snapshot={
             "runtime_options": {
                 "placement_constraints": ["node.role == worker"],
+                "healthcheck": {"test": "true", "retries": 2},
             },
             "health_policy": {"timeout": 60},
         }
+    )
+    base = _deployment_config(
+        runtime_options={"healthcheck": {"test": "true", "retries": 2}}
     )
     identity = RuntimeIdentity(
         service_id="service-1",
@@ -101,10 +104,6 @@ def test_plan_compiler_derives_capabilities_and_bridge_preserves_legacy_config()
         revision_id="revision-1",
         runtime_name="app-service-1",
     )
-    base = _deployment_config(
-        runtime_options={"healthcheck": {"test": "true", "retries": 2}}
-    )
-
     plan = DeploymentPlanCompiler().compile(
         identity=identity,
         graph=_graph(),
@@ -113,25 +112,18 @@ def test_plan_compiler_derives_capabilities_and_bridge_preserves_legacy_config()
         image_ref="demo:r1",
         deployment_config=base,
     )
-    bridged = DeploymentPlanCompatibilityCompiler().compile(plan)
 
     assert RuntimeCapability.SERVICE_SCHEDULING in plan.required_capabilities
     assert RuntimeCapability.PERSISTENT_VOLUMES in plan.required_capabilities
     assert RuntimeCapability.OVERLAY_NETWORKS in plan.required_capabilities
     assert RuntimeCapability.HEALTH_CHECKS in plan.required_capabilities
     assert plan.identity == identity
-    assert bridged.image_ref == base.image_ref
-    assert [network.name for network in bridged.networks] == ["demo-net"]
-    assert [volume.target for volume in bridged.volumes] == ["/data"]
-    assert bridged.labels["revision.id"] == "revision-1"
-    assert bridged.labels["passdeployer.strategy"] == "application"
-    assert bridged.runtime_options["placement_constraints"] == [
-        "node.role == worker"
-    ]
-    assert bridged.runtime_options["healthcheck"] == {
-        "test": "true",
-        "retries": 2,
-    }
+    assert plan.image_ref == "demo:r1"
+    assert [network.name for network in plan.networks] == ["demo-net"]
+    assert [volume.target for volume in plan.volumes] == ["/data"]
+    assert plan.runtime_options["placement_constraints"] == ["node.role == worker"]
+    assert plan.runtime_options["healthcheck"] == {"test": "true", "retries": 2}
+
 
 
 def test_plan_rejects_unknown_strategy_kind():
@@ -150,7 +142,7 @@ def test_plan_rejects_unknown_strategy_kind():
         )
 
 
-def test_current_swarm_service_path_compiles_a_plan_before_the_legacy_facade():
+def test_native_swarm_service_path_compiles_a_plan_without_legacy_facade():
     root = Path(__file__).resolve().parents[2]
     source = (root / "deployments" / "celery" / "services" / "deploy_service.py").read_text()
 
@@ -159,3 +151,5 @@ def test_current_swarm_service_path_compiles_a_plan_before_the_legacy_facade():
     assert "execution_plan=execution_plan" in source
     assert "DjangoRuntimeSelectionResolver().resolve(" in source
     assert "DeploymentPlanCompiler().compile(" in source
+    assert "DeployFacade" not in source
+    assert "swarm_enabled" not in source

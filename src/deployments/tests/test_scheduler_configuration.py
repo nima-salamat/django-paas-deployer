@@ -325,7 +325,8 @@ def test_desired_state_reconciliation_skips_while_active_deploy_owns_runtime():
         "def _reconcile_service_runtime", 1
     )[0]
     assert "active_native_deployment" in section
-    assert "if swarm_enabled() and _service_has_active_native_deployment(service):" in section
+    assert "if _service_has_active_native_deployment(service):" in section
+    assert "swarm_enabled" not in section
 
 
 def test_service_runtime_reconciliation_fences_against_active_deployments():

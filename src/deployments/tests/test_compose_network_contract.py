@@ -30,13 +30,13 @@ def test_compose_wrapper_prepares_proxy_network_for_the_selected_runtime():
     script = (ROOT / "scripts" / "compose.sh").read_text(encoding="utf-8")
 
     assert 'prepare_proxy_network "$@" || exit $?' in script
-    assert "SWARM_ENABLED is enabled but this Docker node is not an active Swarm node" in script
-    assert "expected_driver=overlay" in script
-    assert "expected_scope=swarm" in script
+    assert "requires an active Docker Swarm node" in script
+    assert "must be started from an active Docker Swarm manager" in script
     assert "docker network create --driver overlay --attachable proxy_net" in script
-    assert "expected_driver=bridge" in script
-    assert "expected_scope=local" in script
-    assert "docker network create --driver bridge proxy_net" in script
+    assert "actual_scope" in script
+    assert "expected_driver=bridge" not in script
+    assert "docker network create --driver bridge" not in script
+    assert "SWARM_ENABLED" not in script
     assert "actual_scope" in script
     assert "docker network inspect --format '{{.Attachable}}' proxy_net" in script
 
@@ -47,10 +47,10 @@ def test_runtime_log_network_driver_matches_selected_runtime():
         "# Read-only/lifecycle commands", 1
     )[0]
 
-    assert "runtime_mode=swarm" in selection
-    assert "expected_driver=overlay" in selection
-    assert "runtime_mode=docker" in selection
-    assert "expected_driver=bridge" in selection
+    assert "active Docker Swarm manager" in selection
+    assert "docker network create --driver overlay --attachable --internal" in selection
+    assert "runtime_mode=" not in selection
+    assert "bridge" not in selection
 
 
 def test_dotenv_reader_strips_quotes_before_exporting_secret_values():
