@@ -31,7 +31,7 @@ def test_php84_missing_base_auto_build_reaches_final_container():
     from deployments.common.resource_policy import build_limits
     from deployments.core.orchestrator import DeploymentOrchestrator
     from deployments.core.types import DeploymentConfig
-    from deployments.core.manager import image_manager
+    from deployments.core.swarm import SwarmRuntime
 
     source = _php("8.4").source_image
     # The test exercises the real base-image path but avoids leaving a
@@ -60,16 +60,14 @@ def test_php84_missing_base_auto_build_reaches_final_container():
         result = DeploymentOrchestrator().deploy(cfg)
         assert result.success, getattr(result, "details", None)
         assert result.image_ref.startswith("base-image-e2e:")
-        container = None
+        runtime = SwarmRuntime(client)
         try:
-            container = client.containers.get(result.container_name)
-            assert container.status in {"running", "created"}
+            container = runtime.primary_task_container(result.container_name)
+            assert container is not None
+            container.reload()
+            assert container.status == "running"
         finally:
-            if container is not None:
-                try:
-                    container.remove(force=True)
-                except Exception:
-                    pass
+            runtime.remove(result.container_name)
         row = BaseRuntimeImage.objects.filter(
             image_ref="paas-base/php-apache:8.4-r1"
         ).first()

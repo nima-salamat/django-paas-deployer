@@ -41,148 +41,6 @@ def fake_swarm_state(name="demo-app-web"):
 
 
 class OrchestratorBoundaryContracts(unittest.TestCase):
-    def test_rolling_replacement_allows_daemon_assigned_ephemeral_host_ports(self):
-        existing = SimpleNamespace(
-            inspect=lambda: {
-                "HostConfig": {
-                    "PortBindings": {
-                        "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "0"}],
-                    }
-                }
-            }
-        )
-        config = make_config(
-            runtime_options={
-                "port_bindings": {
-                    "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "0"}],
-                }
-            }
-        )
-
-        # Docker allocates a new host port for each container. The "0" value
-        # is a request, not a port number reserved by the old container.
-        DeploymentOrchestrator._assert_rolling_port_compatible(existing, config)
-
-    def test_rolling_replacement_detects_same_host_socket_across_container_ports(self):
-        existing = SimpleNamespace(
-            inspect=lambda: {
-                "HostConfig": {
-                    "PortBindings": {
-                        "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18765"}],
-                    }
-                }
-            }
-        )
-        config = make_config(
-            runtime_options={
-                "port_bindings": {
-                    "9000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18765"}],
-                }
-            }
-        )
-
-        with self.assertRaises(DeploymentError) as ctx:
-            DeploymentOrchestrator._assert_rolling_port_compatible(existing, config)
-
-        self.assertEqual(ctx.exception.code, "LEGACY_START_FIRST_PORT_CONFLICT")
-        self.assertEqual(
-            ctx.exception.details["collisions"][0]["existing_container_port"],
-            "8000/tcp",
-        )
-
-    def test_rolling_replacement_allows_same_host_port_on_distinct_loopback_addresses(self):
-        existing = SimpleNamespace(
-            inspect=lambda: {
-                "HostConfig": {
-                    "PortBindings": {
-                        "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18765"}],
-                    }
-                }
-            }
-        )
-        config = make_config(
-            runtime_options={
-                "port_bindings": {
-                    "9000/tcp": [{"HostIp": "127.0.0.2", "HostPort": "18765"}],
-                }
-            }
-        )
-        DeploymentOrchestrator._assert_rolling_port_compatible(existing, config)
-
-    def test_rolling_replacement_treats_wildcard_host_ip_as_conflicting(self):
-        existing = SimpleNamespace(
-            inspect=lambda: {
-                "HostConfig": {
-                    "PortBindings": {
-                        "8000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "18765"}],
-                    }
-                }
-            }
-        )
-        config = make_config(
-            runtime_options={
-                "port_bindings": {
-                    "9000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18765"}],
-                }
-            }
-        )
-        with self.assertRaises(DeploymentError) as ctx:
-            DeploymentOrchestrator._assert_rolling_port_compatible(existing, config)
-        self.assertEqual(ctx.exception.code, "LEGACY_START_FIRST_PORT_CONFLICT")
-
-    def test_rolling_replacement_still_rejects_the_same_fixed_host_port(self):
-        existing = SimpleNamespace(
-            inspect=lambda: {
-                "HostConfig": {
-                    "PortBindings": {
-                        "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18765"}],
-                    }
-                }
-            }
-        )
-        config = make_config(
-            runtime_options={
-                "port_bindings": {
-                    "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18765"}],
-                }
-            }
-        )
-
-        with self.assertRaises(DeploymentError) as ctx:
-            DeploymentOrchestrator._assert_rolling_port_compatible(existing, config)
-
-        self.assertEqual(ctx.exception.code, "LEGACY_START_FIRST_PORT_CONFLICT")
-        self.assertEqual(
-            ctx.exception.details["collisions"],
-            [{
-                "container_port": "8000/tcp",
-                "existing_container_port": "8000/tcp",
-                "host_port": "18765",
-                "protocol": "tcp",
-                "host_ip": "127.0.0.1",
-                "existing_host_ip": "127.0.0.1",
-            }],
-        )
-
-    def test_rolling_replacement_allows_fixed_port_when_old_container_used_ephemeral(self):
-        existing = SimpleNamespace(
-            inspect=lambda: {
-                "HostConfig": {
-                    "PortBindings": {
-                        "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "0"}],
-                    }
-                }
-            }
-        )
-        config = make_config(
-            runtime_options={
-                "port_bindings": {
-                    "8000/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18765"}],
-                }
-            }
-        )
-        DeploymentOrchestrator._assert_rolling_port_compatible(existing, config)
-
     def test_expired_lifecycle_deadline_is_rejected_before_any_pipeline_work(self):
         deadline = SimpleNamespace(expired=lambda: True)
         orchestrator = DeploymentOrchestrator(deadline=deadline)
@@ -216,7 +74,6 @@ class OrchestratorBoundaryContracts(unittest.TestCase):
         runtime.cleanup_stale_process_services.side_effect = lambda **kwargs: events.append("stale_cleanup") or ([], [])
 
         orchestrator = DeploymentOrchestrator(
-            runtime_backend="swarm",
             swarm_runtime=runtime,
             activation_callback=lambda: events.append("activate"),
         )
@@ -243,7 +100,6 @@ class OrchestratorBoundaryContracts(unittest.TestCase):
 
         activated = []
         orchestrator = DeploymentOrchestrator(
-            runtime_backend="swarm",
             swarm_runtime=runtime,
             activation_callback=lambda: activated.append(True),
         )
@@ -272,7 +128,6 @@ class OrchestratorBoundaryContracts(unittest.TestCase):
         )
 
         orchestrator = DeploymentOrchestrator(
-            runtime_backend="swarm",
             swarm_runtime=runtime,
         )
 
@@ -294,7 +149,7 @@ class OrchestratorBoundaryContracts(unittest.TestCase):
         runtime.apply_processes.return_value = {"web": state}
         runtime.cleanup_legacy_containers.return_value = []
 
-        orchestrator = DeploymentOrchestrator(runtime_backend="swarm", swarm_runtime=runtime)
+        orchestrator = DeploymentOrchestrator(swarm_runtime=runtime)
         orchestrator._journal_resource = MagicMock()
         orchestrator._check_cancelled = MagicMock()
         orchestrator.logger.info = MagicMock()
