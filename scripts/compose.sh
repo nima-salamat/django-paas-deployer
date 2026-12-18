@@ -253,74 +253,41 @@ prepare_proxy_network() {
     done
     [ -n "$compose_command" ] || return 0
 
-    SWARM_ENABLED=$(setting SWARM_ENABLED)
-    : "${SWARM_ENABLED:=1}"
     swarm_state=$(docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null || true)
-    case "$(printf '%s' "$SWARM_ENABLED" | tr '[:upper:]' '[:lower:]')" in
-        1|true|yes|on)
-            if [ "$swarm_state" != active ]; then
-                echo "ERROR: SWARM_ENABLED is enabled but this Docker node is not an active Swarm node (state=$swarm_state)." >&2
-                echo "Restore Swarm manager availability or set SWARM_ENABLED=0 to use the standalone Docker runtime." >&2
-                return 2
-            fi
-            swarm_manager=$(docker info --format '{{.Swarm.ControlAvailable}}' 2>/dev/null || true)
-            if [ "$swarm_manager" != true ]; then
-                echo "ERROR: SWARM_ENABLED is enabled but this Docker node is not a Swarm manager." >&2
-                echo "Run ./scripts/compose.sh on an active Swarm manager." >&2
-                return 2
-            fi
-            expected_driver=overlay
-            expected_scope=swarm
-            ;;
-        0|false|no|off)
-            expected_driver=bridge
-            expected_scope=local
-            ;;
-        *)
-            echo "ERROR: SWARM_ENABLED must be 0/1, true/false, yes/no, or on/off." >&2
-            return 2
-            ;;
-    esac
+    if [ "$swarm_state" != active ]; then
+        echo "ERROR: PassDeployer requires an active Docker Swarm node (state=$swarm_state)." >&2
+        echo "Initialize or rejoin Docker Swarm before starting the Compose stack." >&2
+        return 2
+    fi
+    swarm_manager=$(docker info --format '{{.Swarm.ControlAvailable}}' 2>/dev/null || true)
+    if [ "$swarm_manager" != true ]; then
+        echo "ERROR: PassDeployer must be started from an active Docker Swarm manager." >&2
+        return 2
+    fi
 
     if ! docker network inspect proxy_net >/dev/null 2>&1; then
-        if [ "$expected_driver" = overlay ]; then
-            create_error=$(docker network create --driver overlay --attachable proxy_net 2>&1) || {
-                if ! docker network inspect proxy_net >/dev/null 2>&1; then
-                    echo "ERROR: Could not create the shared proxy_net overlay network." >&2
-                    printf '%s\n' "$create_error" >&2
-                    echo "Check Docker Swarm manager health and overlay/VXLAN connectivity before retrying." >&2
-                    return 2
-                fi
-            }
-        else
-            create_error=$(docker network create --driver bridge proxy_net 2>&1) || {
-                if ! docker network inspect proxy_net >/dev/null 2>&1; then
-                    echo "ERROR: Could not create the shared proxy_net bridge network." >&2
-                    printf '%s\n' "$create_error" >&2
-                    return 2
-                fi
-            }
-        fi
+        create_error=$(docker network create --driver overlay --attachable proxy_net 2>&1) || {
+            if ! docker network inspect proxy_net >/dev/null 2>&1; then
+                echo "ERROR: Could not create the shared proxy_net overlay network." >&2
+                printf '%s\n' "$create_error" >&2
+                echo "Check Docker Swarm manager health and overlay/VXLAN connectivity before retrying." >&2
+                return 2
+            fi
+        }
     fi
 
     actual_driver=$(docker network inspect --format '{{.Driver}}' proxy_net 2>/dev/null || true)
     actual_scope=$(docker network inspect --format '{{.Scope}}' proxy_net 2>/dev/null || true)
     is_internal=$(docker network inspect --format '{{.Internal}}' proxy_net 2>/dev/null || true)
-    if [ "$actual_driver" != "$expected_driver" ] || [ "$actual_scope" != "$expected_scope" ] || [ "$is_internal" != false ]; then
-        echo "ERROR: proxy_net is incompatible with the selected runtime (driver=$actual_driver scope=$actual_scope internal=$is_internal; expected driver=$expected_driver scope=$expected_scope internal=false)." >&2
-        echo "The network is shared with deployed applications and will not be removed automatically. Inspect it with: docker network inspect proxy_net" >&2
+    attachable=$(docker network inspect --format '{{.Attachable}}' proxy_net 2>/dev/null || true)
+    if [ "$actual_driver" != overlay ] || [ "$actual_scope" != swarm ] || [ "$is_internal" != false ] || [ "$attachable" != true ]; then
+        echo "ERROR: proxy_net must be a non-internal, attachable Swarm overlay (driver=$actual_driver scope=$actual_scope internal=$is_internal attachable=$attachable)." >&2
+        echo "It may still be attached to standalone workloads. Migrate those workloads, then remove/recreate the network manually; PassDeployer will not delete a shared network." >&2
         return 2
     fi
-
-    if [ "$expected_driver" = overlay ]; then
-        attachable=$(docker network inspect --format '{{.Attachable}}' proxy_net 2>/dev/null || true)
-        [ "$attachable" = true ] || {
-            echo "ERROR: proxy_net is an overlay network but is not attachable." >&2
-            echo "Because deployed applications may use this network, recreate it only after safely moving/removing its attached workloads." >&2
-            return 2
-        }
-    fi
 }
+
+
 
 # Prepare the external runtime-log network for Compose. Swarm uses an
 # attachable overlay; standalone Docker uses an internal bridge. The web
@@ -342,40 +309,28 @@ prepare_runtime_log_ingestion() {
         return 2
     }
 
-    LOG_INGEST_ENABLED=$(setting LOG_INGEST_ENABLED)
-    : "${LOG_INGEST_ENABLED:=1}"
-    SWARM_ENABLED=$(setting SWARM_ENABLED)
-    : "${SWARM_ENABLED:=1}"
-    swarm_state=$(docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null || true)
-
-    case "$(printf '%s' "$SWARM_ENABLED" | tr '[:upper:]' '[:lower:]'):$swarm_state" in
-        1:active|true:active|yes:active|on)
-            runtime_mode=swarm
-            expected_driver=overlay
-            profile=runtime-logs
-            ;;
-        *)
-            runtime_mode=docker
-            expected_driver=bridge
-            profile=docker-logs
-            ;;
+    case "$compose_command" in
+        logs|ps|stop|down) return 0 ;;
     esac
 
+    swarm_state=$(docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null || true)
+    swarm_manager=$(docker info --format '{{.Swarm.ControlAvailable}}' 2>/dev/null || true)
+    if [ "$swarm_state" != active ] || [ "$swarm_manager" != true ]; then
+        echo "ERROR: Runtime log ingestion requires an active Docker Swarm manager (state=$swarm_state manager=$swarm_manager)." >&2
+        return 2
+    fi
+
+    LOG_INGEST_ENABLED=$(setting LOG_INGEST_ENABLED)
+    : "${LOG_INGEST_ENABLED:=1}"
     case "$(printf '%s' "$LOG_INGEST_ENABLED" | tr '[:upper:]' '[:lower:]')" in
         1|true|yes|on)
             case ",${COMPOSE_PROFILES:-}," in
-                *,${profile},*) ;;
-                ,,) COMPOSE_PROFILES=$profile ;;
-                *) COMPOSE_PROFILES="${COMPOSE_PROFILES},${profile}" ;;
+                *,runtime-logs,*) ;;
+                ,,) COMPOSE_PROFILES=runtime-logs ;;
+                *) COMPOSE_PROFILES="${COMPOSE_PROFILES},runtime-logs" ;;
             esac
             export COMPOSE_PROFILES
             ;;
-    esac
-
-    # Read-only/lifecycle commands must not create networks, credentials, or
-    # host socket directories as a side effect.
-    case "$compose_command" in
-        logs|ps|stop|down) return 0 ;;
     esac
 
     LOG_INGEST_NETWORK=$(setting LOG_INGEST_NETWORK)
@@ -386,33 +341,22 @@ prepare_runtime_log_ingestion() {
     }
     export LOG_INGEST_NETWORK
 
-    # The network is required by the web service even when log collection is
-    # disabled, so it is intentionally prepared before checking the feature flag.
     if ! docker network inspect "$LOG_INGEST_NETWORK" >/dev/null 2>&1; then
-        if [ "$expected_driver" = "overlay" ]; then
-            docker network create --driver overlay --attachable --internal "$LOG_INGEST_NETWORK" >/dev/null
-        else
-            docker network create --driver bridge --internal "$LOG_INGEST_NETWORK" >/dev/null
-        fi
-    fi
-
-    actual_driver=$(docker network inspect --format '{{.Driver}}' "$LOG_INGEST_NETWORK" 2>/dev/null || true)
-    is_internal=$(docker network inspect --format '{{.Internal}}' "$LOG_INGEST_NETWORK" 2>/dev/null || true)
-    if [ "$actual_driver" != "$expected_driver" ] || [ "$is_internal" != "true" ]; then
-        echo "ERROR: $LOG_INGEST_NETWORK must be an internal $expected_driver network (driver=$actual_driver internal=$is_internal)." >&2
-        return 2
-    fi
-    if [ "$expected_driver" = "overlay" ]; then
-        attachable=$(docker network inspect --format '{{.Attachable}}' "$LOG_INGEST_NETWORK" 2>/dev/null || true)
-        [ "$attachable" = "true" ] || {
-            echo "ERROR: $LOG_INGEST_NETWORK must be attachable." >&2
+        docker network create --driver overlay --attachable --internal "$LOG_INGEST_NETWORK" >/dev/null || {
+            echo "ERROR: Could not create the runtime log-ingest overlay network '$LOG_INGEST_NETWORK'." >&2
             return 2
         }
     fi
 
-    # Standalone Docker keeps the legacy Engine API collector and does not
-    # need the Fluentd Unix socket or an ingestion credential.
-    [ "$runtime_mode" = "swarm" ] || return 0
+    actual_driver=$(docker network inspect --format '{{.Driver}}' "$LOG_INGEST_NETWORK" 2>/dev/null || true)
+    actual_scope=$(docker network inspect --format '{{.Scope}}' "$LOG_INGEST_NETWORK" 2>/dev/null || true)
+    is_internal=$(docker network inspect --format '{{.Internal}}' "$LOG_INGEST_NETWORK" 2>/dev/null || true)
+    attachable=$(docker network inspect --format '{{.Attachable}}' "$LOG_INGEST_NETWORK" 2>/dev/null || true)
+    if [ "$actual_driver" != overlay ] || [ "$actual_scope" != swarm ] || [ "$is_internal" != true ] || [ "$attachable" != true ]; then
+        echo "ERROR: $LOG_INGEST_NETWORK must be an internal, attachable Swarm overlay (driver=$actual_driver scope=$actual_scope internal=$is_internal attachable=$attachable)." >&2
+        return 2
+    fi
+
     case "$(printf '%s' "$LOG_INGEST_ENABLED" | tr '[:upper:]' '[:lower:]')" in
         1|true|yes|on) ;;
         *) return 0 ;;
@@ -442,7 +386,6 @@ prepare_runtime_log_ingestion() {
             return 2
         }
 
-        # Use a temporary file beside .env so replacement remains atomic.
         token_file=$(mktemp .env.XXXXXX)
         if ! awk -v token="$LOG_INGEST_SHARED_TOKEN" '
             /^LOG_INGEST_SHARED_TOKEN=/ {
@@ -463,11 +406,9 @@ prepare_runtime_log_ingestion() {
         echo "Generated LOG_INGEST_SHARED_TOKEN in .env."
     fi
     export LOG_INGEST_SHARED_TOKEN
-
-    # This helper handles privilege elevation itself when invoked by a
-    # non-root operator.
     sh "$SCRIPT_DIR/prepare-log-node.sh" "$LOG_FORWARD_SOCKET_DIR"
 }
+
 
 prepare_proxy_network "$@" || exit $?
 prepare_runtime_log_ingestion "$@" || exit $?

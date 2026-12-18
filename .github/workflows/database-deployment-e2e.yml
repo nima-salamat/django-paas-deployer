@@ -48,7 +48,6 @@ jobs:
       DJANGO_SETTINGS_MODULE: config.settings_e2e
       SECRET_KEY: database-e2e-ci-only-secret
       DEBUG: "1"
-      SWARM_ENABLED: "0"
       DB_NAME: paas_ci
       DB_USER: paas_ci
       DB_PASSWORD: paas_ci
@@ -75,6 +74,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pytest pytest-django
+      - name: Initialize Docker Swarm manager
+        run: |
+          set -eux
+          docker swarm init --advertise-addr 127.0.0.1
+          docker info --format '{{.Swarm.LocalNodeState}}' | grep -qx active
+          docker info --format '{{.Swarm.ControlAvailable}}' | grep -qx true
       - name: Preload the pinned Docker-host storage probe image
         run: |
           set -euxo pipefail

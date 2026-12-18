@@ -61,7 +61,6 @@ jobs:
       DJANGO_SETTINGS_MODULE: config.settings
       SECRET_KEY: test-secret-key-for-ci
       DEBUG: "1"
-      SWARM_ENABLED: "0"
       DB_NAME: paas_ci
       DB_USER: paas_ci
       DB_PASSWORD: paas_ci
@@ -83,6 +82,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pytest pytest-django
+      - name: Initialize single-node Docker Swarm for runtime unit tests
+        run: docker swarm init --advertise-addr 127.0.0.1
+
       - name: Validate documentation source coverage
         run: |
           python scripts/validate_documentation.py
