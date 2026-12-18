@@ -88,7 +88,7 @@ class ServiceStatusView(AgentSecuredAPIView):
     def get(self,request,service_id):
         get_service(service_id,request.user,action="can_view")
         from services.api.runtime import service_status_apiview
-                from ..application import call_runtime_api
+        from ..application import call_runtime_api
         return call_runtime_api(service_status_apiview, request, service_id, data={"service_id":str(service_id)})
 
 class ServiceLogsView(AgentSecuredAPIView):
