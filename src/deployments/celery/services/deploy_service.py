@@ -1,9 +1,8 @@
-"""Django application boundary for deployment execution.
+"""Django application boundary for Swarm-only deployment execution.
 
-The normal Swarm path composes immutable revision state into a native
+The application boundary composes immutable revision state into a native
 DeploymentPlan and delegates sequencing to DeploymentLifecycleExecutor and
-RuntimeContract. The legacy Deploy facade remains only for explicit
-non-Swarm compatibility execution.
+RuntimeContract. There is no standalone Docker deployment fallback.
 """
 
 from __future__ import annotations
