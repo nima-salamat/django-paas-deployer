@@ -118,22 +118,20 @@ class RuntimeRegistry:
 
     @staticmethod
     def _resolve_backend(service: Any, revision: Any, deployment: Any, policy: Any, cluster: Any) -> str:
-        # Backend choice is infrastructure policy, not executable tenant
-        # configuration.  ``deployment``, ``revision`` and ``service`` are
-        # intentionally not consulted here: allowing their ``backend`` field
-        # to win would let a deployment request select host infrastructure.
-        for source in (policy, cluster):
+        # Swarm is the only supported execution backend. Tenant-facing
+        # service/revision/deployment data cannot select host infrastructure.
+        # Reject stale operator policy instead of silently entering a second
+        # runtime implementation.
+        for source_name, source in (("policy", policy), ("cluster", cluster)):
             value = _value(source, "runtime_backend") or _value(source, "backend")
             if value:
-                return str(getattr(value, "value", value)).strip().lower()
-        configured = os.environ.get("DEPLOYMENT_RUNTIME_BACKEND")
-        if configured:
-            return configured.strip().lower()
-        # Compatibility input is read once by the registry.  Callers should
-        # not continue branching on SWARM_ENABLED after adopting this class.
-        raw = os.environ.get("SWARM_ENABLED")
-        if raw is not None and raw.strip().lower() in {"0", "false", "no", "off"}:
-            return RuntimeBackend.LEGACY_DOCKER.value
+                requested = str(getattr(value, "value", value)).strip().lower()
+                if requested != RuntimeBackend.SWARM.value:
+                    raise RuntimeUnsupportedError(
+                        "Only the Docker Swarm runtime is supported.",
+                        code="runtime_backend_unsupported",
+                        details={"source": source_name, "requested_backend": requested},
+                    )
         return RuntimeBackend.SWARM.value
 
     @staticmethod
@@ -157,11 +155,7 @@ class RuntimeRegistry:
     @staticmethod
     def _selection_reason(policy: Any, cluster: Any, backend: str) -> str:
         if _value(policy, "backend") or _value(policy, "runtime_backend"):
-            return "deployment policy"
+            return "Swarm runtime selected by deployment policy"
         if _value(cluster, "backend") or _value(cluster, "runtime_backend"):
-            return "cluster policy"
-        if os.environ.get("DEPLOYMENT_RUNTIME_BACKEND"):
-            return "bootstrap runtime backend"
-        if os.environ.get("SWARM_ENABLED") is not None:
-            return "legacy SWARM_ENABLED compatibility input"
-        return f"default backend: {backend}"
+            return "Swarm runtime selected by cluster policy"
+        return "mandatory Swarm runtime"

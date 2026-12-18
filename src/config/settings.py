@@ -56,7 +56,6 @@ MATRIX_IDENTITY_ENCRYPTION_KEY = os.environ.get("MATRIX_IDENTITY_ENCRYPTION_KEY"
 
 
 # Docker Swarm runtime. Application workloads are deployed as Swarm services.
-SWARM_ENABLED = env_bool("SWARM_ENABLED", True)
 SWARM_CLUSTER_NAME = os.environ.get("SWARM_CLUSTER_NAME", "default").strip() or "default"
 SWARM_IMAGE_REGISTRY = os.environ.get("SWARM_IMAGE_REGISTRY", "").strip().rstrip("/")
 SWARM_IMAGE_NAMESPACE = os.environ.get("SWARM_IMAGE_NAMESPACE", "passdeployer").strip().strip("/") or "passdeployer"

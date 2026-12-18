@@ -20,7 +20,6 @@ if TYPE_CHECKING:  # pragma: no cover
 
 class RuntimeBackend(str, Enum):
     SWARM = "swarm"
-    LEGACY_DOCKER = "legacy_docker"
 
 
 @dataclass(frozen=True)

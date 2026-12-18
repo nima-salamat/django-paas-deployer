@@ -124,17 +124,6 @@ def _external_service_matches(
     return bool(image_matches and labels_match and env_matches)
 
 
-def _env_bool(name: str, default: bool = False) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
-
-
-def swarm_enabled() -> bool:
-    return _env_bool("SWARM_ENABLED", True)
-
-
 def _registry() -> str:
     return str(
         getattr(settings, "SWARM_IMAGE_REGISTRY", "")
@@ -591,13 +580,6 @@ class SwarmRuntime:
         self._last_apply_recovery: dict[str, Any] = {}
 
     def assert_active(self) -> dict[str, Any]:
-        if not swarm_enabled():
-            raise DeploymentError(
-                "Docker Swarm runtime is disabled.",
-                stage="swarm_validation",
-                code="SWARM_DISABLED",
-                user_message="Docker Swarm runtime is disabled on this installation.",
-            )
         try:
             info = self.client.info()
         except docker.errors.DockerException as exc:

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping
 
 from deployments.common.exceptions import DeploymentError
-from deployments.core.swarm import SwarmRuntime, SwarmServiceState, swarm_enabled
+from deployments.core.swarm import SwarmRuntime, SwarmServiceState
 
 from ..artifacts import ArtifactReference, SwarmArtifactRegistry
 from ..capabilities import (
@@ -115,7 +115,7 @@ class SwarmRuntimeAdapter:
             else operator_enabled
         )
         if enabled is None:
-            enabled = swarm_enabled()
+            enabled = True
         if not enabled:
             return RuntimeAvailability(
                 backend=self.backend,
@@ -128,11 +128,7 @@ class SwarmRuntimeAdapter:
             swarm = self.runtime.assert_active()
         except DeploymentError as exc:
             code = str(getattr(exc, "code", "") or "runtime_unavailable")
-            if code == "SWARM_DISABLED":
-                state = RuntimeAvailabilityState.DISABLED
-                reachable = False
-                manager = False
-            elif code == "DOCKER_UNAVAILABLE":
+            if code == "DOCKER_UNAVAILABLE":
                 state = RuntimeAvailabilityState.UNAVAILABLE
                 reachable = False
                 manager = False
