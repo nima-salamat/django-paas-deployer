@@ -6,7 +6,7 @@ This report describes the tenant database Service lifecycle test in `src/deploym
 
 The test requires a local Docker daemon and an active Swarm manager. It enters the real `run_db_deploy` Celery task via `run_db_deploy.apply(...)`; the task performs the lifecycle claim/fencing and delegates provisioning to `DBDeployer`. Database workloads are applied as Swarm services/tasks. This is not a classic standalone-container deployment test and does not use `SWARM_ENABLED=0` as a backend selector.
 
-Most recent completed database matrix: [workflow run 50455280999](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455280999), created 2026-12-19, all five jobs completed with conclusion **failure**, on source commit `5cd05486a7111dca69dddd4797ed3748f7667d0f`. The earlier `_env_bool` failure from run 50281803090 was fixed by that source commit; the subsequent run reached service lifecycle cleanup and exposed a separate network-endpoint drain issue.
+Most recent completed database matrix: [workflow run 50455894724](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455894724), created 2026-12-19, all five jobs completed with conclusion **failure**, on source commit `5940aa0b1442b790520c124566f4e71844feb738`. The `_env_bool`, network-label preservation and bounded endpoint-drain changes were present; this run exposed an outdated test assumption that a Swarm service name was also a Docker container name.
 
 ## Engine matrix
 
@@ -44,20 +44,20 @@ Test cleanup is scoped to the unique test Service, registry volume identity and 
 
 ## Latest completed failure diagnosis
 
-The five database jobs in run [50455280999](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455280999) all progressed through the real `run_db_deploy` / `DBDeployer` Swarm lifecycle, including the bridge-to-overlay migration. The run did not report the earlier `_env_bool` error or the prior network-label ownership mismatch.
-
-Each engine instead failed in the test's final network cleanup because the Swarm overlay still reported endpoint attachments immediately after service/resource removal:
+All five engine jobs in run [50455894724](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455894724) reached the real `run_db_deploy` / `DBDeployer` Swarm path and then failed when the test tried to inspect the task as a standalone container named after the service:
 
 ```text
-Database E2E ownership-scoped cleanup incomplete:
-test-owned network still has attachments; resource preserved
+docker.errors.NotFound:
+No such container: app-...-db-...
 ```
 
-The network migration log confirms that the updated run labels survived the bridge-to-overlay replacement. The remaining failure is therefore endpoint-drain convergence, not a missing or mismatched test-run label. Cleanup correctly preserved the network rather than deleting it while endpoints were still attached.
+That name is the deterministic Swarm service name, not a Docker task container name. The database workload is a Swarm service, so tests must locate its currently running task through `SwarmRuntime.primary_task_container()` and validate the service restart policy from `SwarmServiceState`; container-level `HostConfig.RestartPolicy=unless-stopped` is not the Swarm contract.
 
-The bounded remediation is in commit [5940aa0](https://github.com/nima-salamat/django-paas-deployer/commit/5940aa0b1442b790520c124566f4e71844feb738): both real-Docker test matrices now wait up to 20 seconds for Docker's live network inspection to show zero attachments before deleting the test-owned network. If endpoints remain, the test reports their Docker IDs and endpoint metadata and preserves the network; it does not forcibly disconnect unknown resources.
+The DB test was updated in commit [5e70350](https://github.com/nima-salamat/django-paas-deployer/commit/5e703505e47c4b2995d2e2333f2e6aa1ab545d12) to resolve the current local task container, assert the service's `on-failure` restart condition, and scope cleanup by the actual Swarm service/task labels (`passdeployer.service` and `passdeployer.deployment`). The resolver definition was added in [3289e47](https://github.com/nima-salamat/django-paas-deployer/commit/3289e4770f1d15f0475b022c2770598c2053958c); it fails with the inspected service/task state when no local task container is available rather than silently treating service-name lookup as success.
 
-The rerun for this cleanup change is [workflow run 50455894724](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455894724). It has started, but its final result has not yet been observed. Therefore, none of the five database engines is marked verified.
+The earlier cleanup change in [5940aa0](https://github.com/nima-salamat/django-paas-deployer/commit/5940aa0b1442b790520c124566f4e71844feb738) waits for exact test-owned network endpoints to drain before removing the network, and preserves/report endpoints on timeout.
+
+The new retry for these database-test changes is [workflow run 50456930964](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50456930964). Its jobs are queued and no final result has been observed. Therefore, none of the five database engines is verified yet.
 
 ## Boundaries
 

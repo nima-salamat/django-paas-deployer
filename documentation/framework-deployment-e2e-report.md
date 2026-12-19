@@ -10,7 +10,7 @@ The application workload is deployed as a Swarm service. The test enters the ret
 
 ## Scenario matrix and latest result
 
-Most recent completed framework matrix: [workflow run 50455280949](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455280949), created 2026-12-19, all six jobs completed with conclusion **failure**, on source commit `5cd05486a7111dca69dddd4797ed3748f7667d0f`. The earlier `_env_bool` failure from run 50281803038 was fixed by that source commit; the subsequent run exposed the port-configuration defect recorded below.
+Most recent completed framework matrix: [workflow run 50455894742](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455894742), created 2026-12-19, all six jobs completed with conclusion **failure**, on source commit `5940aa0b1442b790520c124566f4e71844feb738`. The earlier `_env_bool` and Docker SDK port errors had been fixed by the time of this run; it reached Swarm service creation and exposed a task-container lookup inconsistency recorded below.
 
 | Scenario | Application workload | Test database | Run result |
 |---|---|---|---|
@@ -55,18 +55,20 @@ The test is intentionally fail-closed: when ownership cannot be proven, cleanup 
 
 ## Latest completed failure diagnosis
 
-All six framework jobs in run [50455280949](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455280949) failed with the same error after entering the Swarm apply/build-runtime boundary:
+All six jobs in run [50455894742](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455894742) failed at the same next boundary:
 
 ```text
-AttributeError: module 'docker.types' has no attribute 'Port'
-SwarmRuntime._create_kwargs()
+AssertionError: SwarmServiceState(... replicas_desired=1, replicas_running=1, ...)
+assert primary_task_container is not None
 ```
 
-The implementation attempted to instantiate `docker.types.Port`, which is not part of the pinned Docker SDK 7.2.0 API. The supported SDK contract is `EndpointSpec(ports=...)`, with Engine `PortConfig` dictionaries. This is a concrete compatibility defect in the current production dependency, not a legacy runtime issue.
+The Docker/Swarm service was created and reported one running replica, but `SwarmRuntime.primary_task_container()` made a second `Service.tasks(filters={"desired-state": "running"})` request and did not find the locally accessible task container. This was inconsistent with the unfiltered task observation already used by `inspect_service()`; it was not an application readiness or build failure.
 
-The defect was fixed in commit [501c575](https://github.com/nima-salamat/django-paas-deployer/commit/501c5752a2113af9823a5a2570dd33a787c1e966): published ports are now passed as `TargetPort`, `PublishedPort`, `Protocol` and `PublishMode` dictionaries. A focused regression test covers the generated endpoint spec.
+The production helper was corrected in commit [6b47a7d](https://github.com/nima-salamat/django-paas-deployer/commit/6b47a7d13062e023a21881950fb85729588179ac) to reuse the `inspect_service()` task snapshot, select a running desired task on the connected node, and inspect its exact ContainerID. Unit regressions cover snapshot reuse and remote-node filtering.
 
-The prior `_env_bool` error was fixed in [5cd0548](https://github.com/nima-salamat/django-paas-deployer/commit/5cd05486a7111dca69dddd4797ed3748f7667d0f). The current retry for the port fix is running against commit [5940aa0](https://github.com/nima-salamat/django-paas-deployer/commit/5940aa0b1442b790520c124566f4e71844feb738); its final result has not yet been observed. Until that run completes successfully, none of the six frameworks is verified.
+The previous blockers were separately fixed: `_env_bool` in [5cd0548](https://github.com/nima-salamat/django-paas-deployer/commit/5cd05486a7111dca69dddd4797ed3748f7667d0f), and Docker SDK port construction in [501c575](https://github.com/nima-salamat/django-paas-deployer/commit/501c5752a2113af9823a5a2570dd33a787c1e966).
+
+The retry on the latest source commit [3289e47](https://github.com/nima-salamat/django-paas-deployer/commit/3289e4770f1d15f0475b022c2770598c2053958c) is queued/in progress and has no final result yet. None of the six frameworks is verified until every matrix job completes successfully.
 
 ## Boundaries
 
