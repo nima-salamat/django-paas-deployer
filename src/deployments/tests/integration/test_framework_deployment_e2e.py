@@ -830,3 +830,347 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         client.close()
         if failures:
             raise AssertionError("ownership-scoped cleanup incomplete: " + "; ".join(failures))
+
+
+
+@pytest.mark.django_db(transaction=True, databases=["default", "deployment_logs"])
+@pytest.mark.deployment_integration
+def test_fastapi_production_deploy_service_executes_native_swarm_lifecycle():
+    """Exercise the production Celery -> DeployService -> lifecycle executor path."""
+    from django.core.files import File
+    from django.core.files.storage import default_storage
+    from core.global_settings.config import NameChoices, PlanTypeChoices, SERVICE_STATUS_CHOICES
+    from deploy.models import Deploy, DeploymentStatusChoices, DeploymentResource
+    from deployments.celery.tasks import deploy as deploy_task, restart_service
+    from deployments.celery.services.stop_service import StopService
+    from deployments.core.state.manager import StateManager
+    from deployments.core.swarm import SwarmRuntime
+    from deployments.core.manager.volume_manager import Volume as DockerVolume
+    from services.lifecycle import bump_lifecycle
+    from services.models import PrivateNetwork, Service, Volume as RegistryVolume
+    from services.signals import delete_service_with_runtime_cleanup
+    from plans.models import Plan
+    from users.models import User
+
+    client = docker.from_env(timeout=30)
+    endpoint = str(client.api.base_url).lower()
+    if endpoint.startswith(("tcp://", "ssh://", "https://")) or not endpoint.startswith(
+        ("unix://", "npipe://", "http+docker://local")
+    ):
+        client.close()
+        pytest.fail(f"Production framework E2E requires a local Docker daemon; found {endpoint}")
+    client.ping()
+    runtime = SwarmRuntime(client)
+    runtime.assert_active()
+
+    run_id = f"{RUN_ID}-{uuid.uuid4().hex[:12]}-fastapi-production"
+    slug = f"fastapi-prod-{uuid.uuid4().hex[:10]}"
+    marker = f"production-{uuid.uuid4().hex}"
+    tenant = plan = private_network = service = registry_volume = deployment = None
+    network = None
+    source_zip = ""
+    deployment_zip_name = ""
+    revision_zip_name = ""
+    volume_source = ""
+    cleanup_failures = []
+
+    try:
+        tenant = User.objects.create_user(
+            username=f"e2e_{slug}"[:32],
+            email=f"{slug}@example.invalid",
+        )
+        plan = Plan.objects.create(
+            name=NameChoices.BRONZE,
+            platform="fastapi",
+            plan_type=PlanTypeChoices.APP,
+            max_cpu=1,
+            max_ram=768,
+            max_storage=1,
+        )
+        private_network = PrivateNetwork.objects.create(
+            name=slug[:50],
+            user=tenant,
+        )
+        network_name = private_network.get_docker_network_name()
+        ownership = {
+            "passdeployer.test_run": run_id,
+            "passdeployer.test_case": "fastapi-production-lifecycle",
+        }
+        runtime.ensure_network(
+            network_name,
+            attachable=True,
+            internal=False,
+            labels=ownership,
+        )
+        network = client.networks.get(network_name)
+        network.reload()
+        network_labels = dict(network.attrs.get("Labels") or {})
+        assert network_labels.get("managed-by") == "django-paas-deployer"
+        assert network_labels.get("passdeployer.test_run") == run_id
+
+        service = Service.objects.create(
+            name=slug[:30],
+            user=tenant,
+            plan=plan,
+            network=private_network,
+            desired_state="stopped",
+            read_only=False,
+        )
+        registry_volume = RegistryVolume.objects.create(
+            name=f"e2e-{uuid.uuid4().hex[:20]}",
+            user=tenant,
+            service=service,
+            default_bind="/data",
+            default_mode="rw",
+            service_attachments={
+                str(service.pk): {"bind": "/data", "mode": "rw"}
+            },
+            size_mb=64,
+        )
+        volume_source = registry_volume.get_docker_volume_name()
+
+        source_zip = tempfile.NamedTemporaryFile(suffix=".zip", delete=False).name
+        with zipfile.ZipFile(source_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(
+                "requirements.txt",
+                "fastapi\nuvicorn[standard]\n",
+            )
+            archive.writestr(
+                "app.py",
+                """import os
+from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "marker": os.environ.get("APP_MARKER", "")}
+""",
+            )
+
+        container_name = service.get_docker_service_name()
+        published_port = _unused_tcp_port()
+        config = {
+            "platform": "fastapi",
+            "source_kind": "zip",
+            "python_version": "3.11",
+            "server_type": "uvicorn",
+            "start_command": "uvicorn app:app --host 0.0.0.0 --port 8000",
+            "port": 8000,
+            "env": {"APP_MARKER": marker},
+            "runtime_options": {"read_only": False},
+            "read_only": False,
+            "healthcheck_path": "/health",
+            "healthcheck_expected_status": [200],
+            "healthcheck_timeout": 5,
+            "health_timeout": 180,
+            "start_timeout": 180,
+            "endpoints": [
+                {
+                    "name": "http",
+                    "target": 8000,
+                    "published": published_port,
+                    "protocol": "tcp",
+                    "exposure": "public",
+                }
+            ],
+            "labels": ownership,
+        }
+
+        # Queue through the same fenced PaaS lifecycle boundary used by the API.
+        generation = bump_lifecycle(service.pk, desired_state="running")
+        service.refresh_from_db()
+        StateManager.transition_service(
+            service.pk,
+            SERVICE_STATUS_CHOICES.QUEUED,
+            update_fields={"task_id": None},
+            expected_lifecycle_generation=generation,
+            expected_desired_state="running",
+        )
+        service.refresh_from_db()
+        deployment = Deploy.objects.create(
+            name=f"{slug}-v1"[:50],
+            service=service,
+            version="1.00",
+            config=config,
+            previous_deploy=service.selected_deploy,
+        )
+        with open(source_zip, "rb") as package:
+            deployment.zip_file.save(
+                f"{slug}-v1.zip",
+                File(package),
+                save=True,
+            )
+        deployment_zip_name = deployment.zip_file.name
+
+        task_id = str(uuid.uuid4())
+        task_result = deploy_task.apply(
+            args=[str(deployment.pk)],
+            task_id=task_id,
+            throw=True,
+        )
+        assert task_result.successful(), task_result.result
+
+        deployment.refresh_from_db()
+        service.refresh_from_db()
+        assert deployment.status == DeploymentStatusChoices.SUCCEEDED, deployment.error_message
+        assert deployment.revision_id, "Production DeployService did not create an immutable revision."
+        assert deployment.artifact_id and deployment.image_digest
+        assert deployment.release_reference_id, "Native lifecycle did not create a Release."
+        assert deployment.runtime_spec and deployment.runtime_spec_sha256
+        assert service.status == SERVICE_STATUS_CHOICES.RUNNING
+        assert service.desired_state == "running"
+        assert str(service.active_revision_id) == str(deployment.revision_id)
+        assert DeploymentResource.objects.filter(deployment=deployment).exists()
+
+        if deployment.revision and deployment.revision.artifact_file:
+            revision_zip_name = deployment.revision.artifact_file.name
+
+        state = runtime.inspect_service(container_name)
+        assert state is not None, "Production DeployService succeeded without a Swarm service."
+        assert state.replicas_desired == 1 and state.replicas_running == 1, state
+        assert state.restart_condition == "on-failure", state
+        app = _wait_local_swarm_task_container(runtime, client, container_name)
+        labels = _labels(app)
+        assert labels.get("passdeployer.service") == str(service.pk), labels
+        assert labels.get("passdeployer.deployment") == str(deployment.pk), labels
+
+        base = _published_url(client, container_name, 8000)
+        health = _wait_http_with_swarm_diagnostics(
+            runtime,
+            client,
+            container_name,
+            base + "/health",
+            timeout=60,
+        )
+        assert health == {"status": "ok", "marker": marker}, health
+
+        managed_volume = client.volumes.get(volume_source)
+        managed_volume.reload()
+        volume_labels = dict(managed_volume.attrs.get("Labels") or {})
+        assert volume_labels.get("managed-by") == "django-paas-deployer"
+        assert volume_labels.get("passdeployer.volume") == str(registry_volume.pk)
+        assert volume_labels.get("passdeployer.user") == str(tenant.pk)
+        assert volume_labels.get("passdeployer.service") == str(service.pk)
+        mounts = app.attrs.get("Mounts") or []
+        assert any(
+            mount.get("Destination") == "/data"
+            and mount.get("Name") == volume_source
+            for mount in mounts
+        ), mounts
+        marker_path = f"/data/{marker}.txt"
+        _assert_app_volume_file(app, marker_path, marker, create=True)
+
+        # Stop and restart the service through the production lifecycle workers.
+        StopService().execute(service.pk)
+        service.refresh_from_db()
+        assert service.status == SERVICE_STATUS_CHOICES.STOPPED
+        assert service.desired_state == "stopped"
+        assert client.volumes.get(volume_source) is not None
+
+        restart_generation = bump_lifecycle(service.pk, desired_state="running")
+        service.refresh_from_db()
+        restart_task_id = str(uuid.uuid4())
+        StateManager.transition_service(
+            service.pk,
+            SERVICE_STATUS_CHOICES.QUEUED,
+            update_fields={"task_id": restart_task_id},
+            expected_lifecycle_generation=restart_generation,
+            expected_desired_state="running",
+        )
+        from deployments.celery.tasks import restart_service
+        restart_result = restart_service.apply(
+            args=[str(service.pk)],
+            kwargs={"expected_lifecycle_generation": restart_generation},
+            task_id=restart_task_id,
+            throw=True,
+        )
+        assert restart_result.successful(), restart_result.result
+        service.refresh_from_db()
+        assert service.status == SERVICE_STATUS_CHOICES.RUNNING
+        app = _wait_local_swarm_task_container(runtime, client, container_name)
+        base = _published_url(client, container_name, 8000)
+        restarted_health = _wait_http_with_swarm_diagnostics(
+            runtime, client, container_name, base + "/health"
+        )
+        assert restarted_health == {"status": "ok", "marker": marker}, restarted_health
+        _assert_app_volume_file(app, marker_path, marker)
+
+        # Delete through the PaaS cleanup path and prove both registry and Docker
+        # storage are gone; do not infer cleanup from a successful HTTP response.
+        StopService().execute(service.pk)
+        service.refresh_from_db()
+        assert service.status == SERVICE_STATUS_CHOICES.STOPPED
+        delete_service_with_runtime_cleanup(service.pk)
+        assert not Service.objects.filter(pk=service.pk).exists()
+        assert runtime.inspect_service(container_name) is None
+        assert runtime.service_names_for_service(str(service.pk)) == []
+        assert not RegistryVolume.objects.filter(pk=registry_volume.pk).exists()
+        with pytest.raises(docker.errors.NotFound):
+            client.volumes.get(volume_source)
+
+    finally:
+        if service is not None:
+            try:
+                if Service.objects.filter(pk=service.pk).exists():
+                    service.refresh_from_db()
+                    if str(service.status).lower() not in {
+                        str(SERVICE_STATUS_CHOICES.STOPPED).lower(),
+                        str(SERVICE_STATUS_CHOICES.FAILED).lower(),
+                    }:
+                        StopService().execute(service.pk)
+                    if Service.objects.filter(pk=service.pk).exists():
+                        delete_service_with_runtime_cleanup(service.pk)
+            except Exception as exc:
+                cleanup_failures.append(f"service cleanup: {type(exc).__name__}: {exc}")
+
+        if registry_volume is not None and volume_source:
+            try:
+                if RegistryVolume.objects.filter(pk=registry_volume.pk).exists():
+                    DockerVolume(
+                        name=volume_source,
+                        require_managed=True,
+                        service_id=str(service.pk),
+                        volume_id=str(registry_volume.pk),
+                        user_id=str(tenant.pk),
+                    ).remove()
+                    RegistryVolume.objects.filter(pk=registry_volume.pk).delete()
+            except docker.errors.NotFound:
+                pass
+            except Exception as exc:
+                cleanup_failures.append(f"volume cleanup: {type(exc).__name__}: {exc}")
+
+        try:
+            if service is not None:
+                runtime.remove_service_group(str(service.pk))
+        except Exception as exc:
+            cleanup_failures.append(f"Swarm service group cleanup: {type(exc).__name__}: {exc}")
+
+        try:
+            if network is not None:
+                _remove_test_network_after_drain(
+                    client,
+                    network.name,
+                    test_run_id=run_id,
+                    timeout=20.0,
+                )
+        except docker.errors.NotFound:
+            pass
+        except Exception as exc:
+            cleanup_failures.append(f"network cleanup: {type(exc).__name__}: {exc}")
+
+        if deployment_zip_name:
+            try:
+                default_storage.delete(deployment_zip_name)
+            except Exception as exc:
+                cleanup_failures.append(f"deployment archive cleanup: {exc}")
+        if revision_zip_name:
+            try:
+                default_storage.delete(revision_zip_name)
+            except Exception as exc:
+                cleanup_failures.append(f"revision archive cleanup: {exc}")
+        if source_zip and os.path.exists(source_zip):
+            os.unlink(source_zip)
+        client.close()
+        if cleanup_failures:
+            raise AssertionError("production PaaS cleanup incomplete: " + "; ".join(cleanup_failures))
