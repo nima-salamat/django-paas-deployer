@@ -23,9 +23,11 @@ Latest inspected workflow run: [50281803038](https://github.com/nima-salamat/dja
 
 All six matrix jobs completed and failed. None of the frameworks is verified by this run. A scenario must not be described as passing until a later run completes successfully and its retained job log confirms the full scenario.
 
-## What the real Docker/Swarm test covers
+## Assertions implemented by the Docker/Swarm test
 
-For each scenario, the test creates an isolated tenant, Plan, PrivateNetwork and Service, confirms that the local Docker daemon is an active Swarm manager, and applies the application through the Swarm-only lower-level helper.
+The following describes the assertions encoded in the test source, not a successful result from the latest workflow. In run 50281803038 every matrix job failed in the local-volume placement path before the full application scenario could complete.
+
+For each scenario, the test is designed to create an isolated tenant, Plan, PrivateNetwork and Service, confirm that the local Docker daemon is an active Swarm manager, and apply the application through the Swarm-only lower-level helper.
 
 The application is a Swarm service and is inspected through `SwarmRuntime`; the test obtains its primary task container to inspect task-level state and labels. It verifies:
 

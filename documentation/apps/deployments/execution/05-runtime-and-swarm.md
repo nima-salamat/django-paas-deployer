@@ -378,11 +378,14 @@ This is backend readiness, not necessarily application HTTP readiness.
 
 ## Health and application readiness
 
-In legacy container mode, `DockerHealthChecker` provides application-level checks.
+The production readiness check is implemented by `SwarmRuntimeAdapter.wait_ready()` against the Swarm service/task observation:
 
-In Swarm mode, the concrete runtime applies Docker HEALTHCHECK semantics and service/task state; public application readiness may additionally be represented by runtime health policy depending on the generated configuration.
+- The desired replica count must be non-zero and match the number of running tasks.
+- If the compiled Swarm `ContainerSpec` contains a Docker HEALTHCHECK, each desired replica must report `healthy`; a merely running task is not sufficient.
+- A process-level healthcheck is normalized and compiled into the Swarm service task specification by `core/swarm.py`.
+- An endpoint's `healthcheck_path`, when present, is also translated into Traefik load-balancer healthcheck labels. This routing check is distinct from the lifecycle's Swarm task-readiness observation.
 
-Do not use “resource exists” as the readiness criterion.
+Without a configured Docker HEALTHCHECK, readiness is based on the desired/running task invariant. The standalone `DockerHealthChecker` helper is not the active DeployService/RuntimeContract readiness implementation.
 
 ## Labels and identity
 
