@@ -1339,7 +1339,7 @@ class SwarmRuntimeCleanupTests(unittest.TestCase):
         from docker.errors import NotFound
         client = MagicMock()
         client.services = _FakeServices(service)
-        client.containers.list.return_value = []
+        client.api.containers.return_value = []
         client.containers.get.side_effect = [container, NotFound("container removed")]
 
         runtime.client = client
@@ -1350,6 +1350,41 @@ class SwarmRuntimeCleanupTests(unittest.TestCase):
 
         runtime.remove.assert_called_once_with("demo", service_id="svc-1")
         container.remove.assert_called_once_with(force=True)
+
+    def test_remove_service_group_handles_container_removed_after_engine_summary(self):
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        service = _FakeService(image="app:image", tasks=[])
+        service.attrs["Spec"]["Labels"] = {
+            "managed-by": "django-paas-deployer",
+            "passdeployer.service": "svc-1",
+        }
+        service.tasks = lambda filters=None: []
+
+        from docker.errors import NotFound
+        client = MagicMock()
+        client.services = _FakeServices(service)
+        client.api.containers.side_effect = [
+            [
+                {
+                    "Id": "raced-container",
+                    "Labels": {
+                        "managed-by": "django-paas-deployer",
+                        "passdeployer.service": "svc-1",
+                    },
+                }
+            ],
+            [],
+            [],
+        ]
+        client.containers.get.side_effect = NotFound("container removed after summary")
+        runtime.client = client
+        runtime.service_names_for_service = MagicMock(side_effect=[["demo"], []])
+        runtime.remove = MagicMock()
+
+        runtime.remove_service_group("svc-1")
+
+        runtime.remove.assert_called_once_with("demo", service_id="svc-1")
+        client.containers.get.assert_called_once_with("raced-container")
 
     def test_remove_service_group_discovers_owned_local_container_when_swarm_omits_task_id(self):
         runtime = SwarmRuntime.__new__(SwarmRuntime)
@@ -1371,7 +1406,19 @@ class SwarmRuntimeCleanupTests(unittest.TestCase):
         from docker.errors import NotFound
         client = MagicMock()
         client.services = _FakeServices(service)
-        client.containers.list.side_effect = [[container], [], []]
+        client.api.containers.side_effect = [
+            [
+                {
+                    "Id": "orphaned-container",
+                    "Labels": {
+                        "managed-by": "django-paas-deployer",
+                        "passdeployer.service": "svc-1",
+                    },
+                }
+            ],
+            [],
+            [],
+        ]
         client.containers.get.side_effect = [container, NotFound("container removed")]
         runtime.client = client
         runtime.service_names_for_service = MagicMock(side_effect=[["demo"], []])

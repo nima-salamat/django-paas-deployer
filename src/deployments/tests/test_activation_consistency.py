@@ -25,7 +25,10 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
         self.assertNotIn('"selected_deploy": deploy', queue_section)
 
     def test_activation_is_after_readiness(self):
-        readiness = self.orchestrator.index("health = self.health_checker.wait_until_healthy")
+        # The Swarm-only orchestrator now owns the process readiness barrier.
+        # Healthchecks are evaluated by SwarmRuntime.wait_ready before the
+        # active-revision callback can commit the new deployment.
+        readiness = self.orchestrator.index("runtime.wait_ready(")
         activation = self.orchestrator.index("self._activation_callback()")
         self.assertLess(readiness, activation)
 

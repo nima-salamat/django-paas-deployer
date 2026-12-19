@@ -4214,10 +4214,20 @@ class SwarmRuntime:
         def _local_owned_task_container_ids() -> set[str]:
             """Find node-local task containers even if Swarm omitted task IDs."""
             try:
-                try:
-                    containers = self.client.containers.list(all=True)
-                except TypeError:
-                    containers = self.client.containers.list()
+                api_client = getattr(self.client, "api", None)
+                raw_list = getattr(api_client, "containers", None)
+                if callable(raw_list):
+                    # APIClient.containers returns summary records (Id/Labels)
+                    # without the per-container inspect requests made by the
+                    # high-level Collection.list() helper. A task may disappear
+                    # between a list and inspect during normal Swarm teardown.
+                    records = raw_list(all=True)
+                    raw_records = True
+                else:
+                    # Compatibility for lightweight test clients and older
+                    # adapters that expose only the high-level collection.
+                    records = self.client.containers.list(all=True)
+                    raw_records = False
             except Exception as exc:
                 raise DeploymentError(
                     "Unable to enumerate local Docker containers during Swarm cleanup.",
@@ -4232,23 +4242,28 @@ class SwarmRuntime:
                 ) from exc
 
             found: set[str] = set()
-            for container in containers or ():
-                attrs = getattr(container, "attrs", None) or {}
-                config = attrs.get("Config") or {}
-                labels = dict(config.get("Labels") or attrs.get("Labels") or {})
-                if not labels:
-                    try:
-                        labels = dict(getattr(container, "labels", None) or {})
-                    except Exception:
-                        labels = {}
+            for record in records or ():
+                if raw_records:
+                    attrs = record if isinstance(record, dict) else {}
+                    labels = dict(attrs.get("Labels") or {})
+                    container_id = str(attrs.get("Id") or attrs.get("ID") or "").strip()
+                else:
+                    attrs = getattr(record, "attrs", None) or {}
+                    config = attrs.get("Config") or {}
+                    labels = dict(config.get("Labels") or attrs.get("Labels") or {})
+                    if not labels:
+                        try:
+                            labels = dict(getattr(record, "labels", None) or {})
+                        except Exception:
+                            labels = {}
+                    container_id = str(
+                        getattr(record, "id", "")
+                        or attrs.get("Id")
+                        or attrs.get("ID")
+                        or ""
+                    ).strip()
                 if not self.is_owned_service_labels(labels, expected_service_id):
                     continue
-                container_id = str(
-                    getattr(container, "id", "")
-                    or attrs.get("Id")
-                    or attrs.get("ID")
-                    or ""
-                ).strip()
                 if container_id:
                     found.add(container_id)
             return found

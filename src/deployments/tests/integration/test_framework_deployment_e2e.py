@@ -531,7 +531,7 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         with zipfile.ZipFile(source_zip, "w", zipfile.ZIP_DEFLATED) as archive:
             for path, content in _sources(framework, server_type).items():
                 archive.writestr(path, content)
-        port = 80 if framework == "php" else 8000
+        port = 80 if framework in {"php", "laravel"} else 8000
         marker = case
         env.update({
             "APP_MARKER": marker,
