@@ -57,7 +57,7 @@ Protects the production lifecycle executor:
 - cancellation wins completion race;
 - runtime unavailable/disabled/unsupported are blocked before activation.
 
-The native Swarm execution path is production-facing; the remaining legacy facade is limited to the explicit non-Swarm compatibility boundary.
+The native Swarm execution path is the only supported managed-workload runtime. The legacy Deploy facade and non-Swarm compatibility boundary have been removed; the lower-level DeploymentOrchestrator remains only as a Swarm-only build/runtime helper used by focused integration and recovery coverage.
 
 **`test_integrated_lifecycle_contracts.py`**
 
@@ -83,7 +83,7 @@ Protects profile normalization and backward-compatible aliases.
 
 **`test_planning_boundaries.py`**
 
-Protects configuration precedence, provenance, policy boundaries, plan compilation and the transitional bridge.
+Protects configuration precedence, provenance, policy boundaries and native plan compilation, including the absence of the removed DeployFacade, backend selector and plan-to-DTO compatibility bridge.
 
 **`test_customization_contract.py`**
 

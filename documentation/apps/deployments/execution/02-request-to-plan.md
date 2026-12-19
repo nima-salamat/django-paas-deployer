@@ -37,7 +37,7 @@ It:
 7. obtains Dockerfile text;
 8. validates the deployment;
 9. compiles the native DeploymentPlan;
-10. enters the shared DeploymentLifecycleExecutor when Swarm is enabled.
+10. enters the shared native DeploymentLifecycleExecutor and the sole supported Swarm runtime.
 
 ## How revisioning is used
 
@@ -249,28 +249,21 @@ This is intentionally narrower than “tenant may choose any runtime”.
 
 ### Inputs
 
-Policy/cluster context and optional capability requirements.
+Operator deployment policy, cluster metadata and optional capability requirements.
 
-### It deliberately ignores
+### Tenant-controlled fields
 
-Service/Revision/Deploy backend fields.
+Backend fields on Service, ServiceRevision and Deploy are deliberately ignored. Tenant data describes the workload; it cannot select the host runtime.
 
-### Why
+### Selection rule
 
-Host infrastructure must remain operator-controlled.
+The registry always selects `RuntimeBackend.SWARM`. It may read an explicit `runtime_backend` or `backend` value from operator deployment policy or cluster metadata. Any explicit value other than `swarm` is rejected with `runtime_backend_unsupported`; it is not routed to a compatibility backend.
 
-### Selection sources
-
-1. deployment/cluster policy;
-2. `DEPLOYMENT_RUNTIME_BACKEND`;
-3. `SWARM_ENABLED` as compatibility input;
-4. Swarm default.
+`DEPLOYMENT_RUNTIME_BACKEND` and `SWARM_ENABLED` are not runtime-selection inputs in the current implementation.
 
 ### Output
 
-`RuntimeSelection`.
-
-If `probe=True`, availability is checked by the adapter; otherwise availability may remain UNKNOWN.
+A `RuntimeSelection` for Docker Swarm. Availability is checked by the selected adapter when probing is requested; without a probe it may remain UNKNOWN and must not be interpreted as ACTIVE.
 
 ## ServiceRuntimeGraph
 
@@ -294,7 +287,7 @@ This is the compact runtime-semantic model that prevents Docker SDK objects from
 
 ### Consumer
 
-DeploymentPlanCompiler and current compatibility DTO composition.
+DeploymentPlanCompiler and native runtime planning.
 
 ## DeploymentPlanCompiler
 
@@ -327,29 +320,21 @@ The compiler always requires service scheduling and process graph support. It ad
 
 A plan should fail before runtime work if the selected backend cannot represent the requested topology.
 
-## Compatibility bridge
+## Native runtime boundary
 
-**Module:** `planning/bridge.py`.
+The current production path passes the immutable `DeploymentPlan` directly to:
 
-### Called by
+```text
+DeploymentPlan
+  -> DeploymentLifecycleExecutor
+  -> RuntimeContract
+  -> SwarmRuntimeAdapter
+  -> SwarmRuntime
+```
 
-Current `core/deploy.py::Deploy._config()`.
+The old `DeployFacade`, `DeploymentPlanCompatibilityCompiler`, and plan-to-`DeploymentConfig` compatibility bridge have been removed from the deployment path. The lower-level `DeploymentOrchestrator` remains as a Swarm-only build/runtime helper for focused integration and recovery coverage; it is not a non-Swarm fallback and does not own the production DeployService lifecycle.
 
-### Input
-
-DeploymentPlan + existing legacy `DeploymentConfig` when a legacy/non-Swarm caller explicitly needs the compatibility facade.
-
-### Output
-
-Legacy `DeploymentConfig` with plan-derived values for the compatibility facade. This path is not used by the native Swarm runtime adapter.
-
-### Why
-
-It lets the new plan boundary feed the old orchestrator without pretending the old orchestrator has already disappeared.
-
-### Anti-pattern
-
-Do not use the bridge as a reason to bypass plan compilation.
+A transient `DeploymentConfig` is still used by parts of the Dockerfile/image-build subsystem. It is a build DTO, not a selectable runtime contract.
 
 ## Decision ownership
 

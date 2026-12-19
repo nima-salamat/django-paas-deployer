@@ -392,19 +392,13 @@ Reconciliation and stale-worker recovery use these labels as positive evidence o
 
 A same-name resource without the expected identity is ambiguous.
 
-## Legacy runtime
+## Historical standalone-resource cleanup
 
-`RuntimeBackend.LEGACY_DOCKER` remains for `SWARM_ENABLED=false`.
+There is no `LEGACY_DOCKER` backend, `SWARM_ENABLED=false` execution mode, or standalone-container fallback. Managed tenant workloads use Docker Swarm only.
 
-It uses Docker container operations and snapshot/rename/restore patterns.
+Older standalone containers or bridge networks may still exist from installations created by earlier releases. They are migration/cleanup inputs only: the deployment runtime does not start, reconcile, or monitor them. Removal must use the separately scoped ownership checks and preserve any resource whose owner cannot be established.
 
-The event consumer is also legacy-only in Compose under the `legacy-runtime` profile.
-
-### Why it remains
-
-Compatibility, not architectural preference.
-
-Do not add new Swarm semantics to the legacy container manager or assume legacy snapshot behavior exists in Swarm.
+The old Docker Engine event consumer and its legacy Compose profile are not part of current runtime-log collection; see [runtime log transport](12-runtime-log-transport.md).
 
 ## Failure diagnostics
 

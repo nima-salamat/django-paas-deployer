@@ -1,6 +1,6 @@
 # Documentation completeness manifest
 
-Audit baseline: `master`, 2026-11-04. A direct source inventory of all 14 application `models.py` modules found 92 Django model class declarations: 91 persisted/non-abstract model classes and one abstract mixin (`users.PermissionMixin`). The CLI audit identifies abstract models separately rather than counting them as database tables. Source code remains authoritative; run `python scripts/agent_docs.py audit --json` to regenerate the live inventory and source-to-doc coverage check.
+Audit baseline refreshed 2026-12-19 against `master` source commit `9f6f6fda0c925ec5ad5019b758eb652d51bacf95`. The canonical source-contract inventory currently contains 92 Django model class declarations across the first-party apps, including the abstract `users.PermissionMixin`; the model/field contract validator distinguishes the documented declaration inventory from persisted-table semantics. Source code remains authoritative. Regenerate the live model/API coverage with `python scripts/agent_docs.py audit --json`, and verify the exact route/model/field inventory with `python scripts/validate_documentation_contracts.py`.
 
 ## Installed first-party apps
 

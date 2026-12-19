@@ -10,7 +10,7 @@ For Docker Swarm workloads, Docker's Fluentd logging driver forwards stdout/stde
 
 On a single-node installation, Compose starts the Fluent Bit agent with the `runtime-logs` profile. Multi-node Swarm uses the optional global stack in `deploy/fluent-bit/swarm-stack.yaml`; each node must have the configured host socket directory prepared first. See [Runtime log transport](apps/deployments/execution/12-runtime-log-transport.md) for rollout and rollback procedures.
 
-Existing Swarm services are not changed automatically: preview with `./scripts/migrate-runtime-log-driver.sh`, then use `--apply` to roll their task generation onto Fluent Bit. For standalone Docker mode, the legacy Python Docker log collector remains available through the `docker-logs` Compose profile.
+Existing Swarm services are not changed automatically: preview with `./scripts/migrate-runtime-log-driver.sh`, then use `--apply` to roll their task generation onto Fluent Bit. Runtime log collection is Swarm-only. The old Docker Engine container-event consumer and `docker-logs` Compose profile have been removed; if the Swarm manager is inactive, the Compose wrapper fails closed rather than starting a standalone collector.
 
 Docker's `service logs` API only supports `json-file` and `journald`. PassDeployer therefore reads persisted service-log rows for services using Fluentd rather than trying to call `docker service logs` on them.
 

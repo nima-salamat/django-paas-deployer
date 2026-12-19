@@ -239,9 +239,9 @@ A successful runtime apply must return a `RuntimeHandle`. The handle is the stab
 
 This prevents the lifecycle from guessing which external resource it owns from a name or from mutable service state.
 
-### Legacy mode
+### Runtime mode
 
-When Swarm is disabled, the orchestrator uses container snapshot/rename/replace behavior.
+There is no standalone-container deployment mode or non-Swarm fallback. Managed application and database workloads are applied as Swarm services; the production lifecycle enters them through `DeploymentLifecycleExecutor` and `RuntimeContract`.
 
 ### Why runtime is late
 
@@ -255,13 +255,11 @@ Readiness occurs after runtime application.
 
 Current Swarm readiness is satisfied by the runtime service reaching one running task per enabled process.
 
-### Legacy container
+### Application health within Swarm readiness
 
-`DockerHealthChecker.wait_until_healthy()` may require:
+The Swarm adapter waits for the desired service/task state. Where the immutable execution plan includes an application healthcheck, the healthcheck is compiled into the Swarm task specification and participates in the service's task readiness/replacement behavior.
 
-- Docker health status;
-- repeated running polls when no healthcheck exists;
-- application HTTP status when a path is configured.
+The old `DockerHealthChecker` helper is not the active production readiness path.
 
 ### Postcondition
 
@@ -394,11 +392,9 @@ The state manager re-checks cancellation under the Deploy row lock. A cancellati
 
 ## Rollback semantics
 
-Legacy container rollback relies on a pre-mutation `ContainerSnapshot`.
+The production rollback contract is Swarm-only. `DeploymentLifecycleExecutor` invokes `RuntimeContract.rollback()` with an explicit, previously known-good `rollback_plan`; the plan identifies the historical immutable artifact and target revision. Rollback is not a rebuild from the current source tree and does not restore a standalone named container.
 
-The newer lifecycle executor supports a plan-level `rollback_plan` through RuntimeContract.
-
-These are two currently coexisting mechanisms.
+The lower-level `DeploymentOrchestrator` helper also records Swarm mutations and recovers them through Swarm service rollback/removal. A pre-existing standalone container is never treated as the managed runtime or as an automatic rollback target.
 
 ### Failure postconditions
 
@@ -412,7 +408,7 @@ If the worker crashes:
 
 - no later worker may assume its runtime side effects are safe to delete;
 - reconciliation must verify external identity before cleanup or recovery;
-- the existing old canonical container in legacy mode is not evidence that the crashed deploy succeeded.
+- a same-name or otherwise historical standalone Docker resource is not evidence that the crashed Swarm deployment succeeded; migration cleanup must first prove resource ownership.
 
 ## How to modify the lifecycle safely
 

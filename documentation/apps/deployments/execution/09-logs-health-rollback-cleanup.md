@@ -88,14 +88,11 @@ Application-level condition, such as:
 - Docker HEALTHCHECK;
 - HTTP endpoint returning an expected status.
 
-### Legacy container health
+### Swarm task health
 
-`DockerHealthChecker.wait_until_healthy()`:
+Production readiness is evaluated against the Swarm service/task generation and any application healthcheck represented in the Swarm task specification. A running Docker task container observed through the node-local Docker API is not itself the lifecycle authority.
 
-- repeatedly checks container state;
-- may require a Docker health status;
-- can require an application HTTP path;
-- requires at least three consecutive running polls by default when no healthcheck/path is available.
+The standalone `DockerHealthChecker` class remains in the source tree as a lower-level helper/test surface, but it is not the production DeployService readiness path.
 
 ### Important non-equivalence
 
@@ -133,41 +130,9 @@ Application-level HTTP semantics are separate.
 
 ## Rollback
 
-### Legacy container path
+Production rollback uses the native `DeploymentLifecycleExecutor` and `RuntimeContract.rollback()` contract with an explicit immutable target plan. The Swarm adapter identifies the previously known-good service/artifact and applies the rollback through Swarm service operations; readiness must be re-established before the rollback is recorded as successful.
 
-**Path:** `core/rollback.py`
-
-Before replacing an active container, the orchestrator can capture `ContainerSnapshot`.
-
-The snapshot preserves enough information to restore the previous runtime resource:
-
-- image;
-- environment;
-- networks;
-- volumes;
-- read-only state;
-- command/entrypoint;
-- runtime metadata/labels;
-- resource settings.
-
-### Failure flow
-
-```text
-previous resource
-    -> snapshot
-    -> replacement
-    -> start
-    -> readiness fails
-    -> rollback restore
-```
-
-Rollback errors are surfaced as `RollbackError`.
-
-### New lifecycle contract path
-
-`DeploymentLifecycleExecutor` can call `RuntimeContract.rollback()` with an explicit rollback_plan.
-
-This is the native production rollback path for the Swarm runtime; the legacy rollback helper remains only for explicit legacy/non-Swarm compatibility callers.
+The lower-level Swarm-only `DeploymentOrchestrator` records mutations and uses Swarm service rollback or removal during failure recovery. The older `ContainerSnapshot`/standalone-container helper is not a production non-Swarm rollback route. Historical standalone resources are only eligible for explicit ownership-checked migration cleanup.
 
 ## Why rollback is before terminal success
 

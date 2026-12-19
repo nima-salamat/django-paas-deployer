@@ -148,13 +148,11 @@ Read ../architecture.md, then this map, then the relevant app README. For deploy
 
 ## Implementation versus intent
 
-Current implementation: several compatibility bridges and deliberate cross-app helpers remain.
+Current implementation: domain-specific legacy API aliases, historical-data projections such as `Service.selected_deploy`, migration cleanup paths and deliberate cross-app helpers remain where the owning source/API contract documents them.
 
-Architectural intent: domain state stays with its owning app while execution/runtime coordination is centralized under deployments.
+Architectural rule: domain state stays with its owning app while execution/runtime coordination is centralized under deployments. Managed tenant workloads use the native Swarm lifecycle; the legacy Deploy facade and standalone non-Swarm runtime have been removed.
 
-Compatibility behavior: legacy routes, selected_deploy and compatibility facades remain supported.
-
-Do not assume: package names alone prove that every production path uses the newest abstraction.
+Do not assume: a historical field, route alias or cleanup routine implies that a legacy workload runtime is still supported. Package names alone do not prove which production path owns an operation.
 
 
 ## Source-evidence dependency types

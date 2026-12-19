@@ -77,17 +77,15 @@ SwarmRuntimeAdapter.
 
 ### Runtime boundary
 
-There is one managed workload backend: Docker Swarm. The legacy `Deploy`
-facade, the plan-to-DTO compatibility compiler and the non-Swarm
-`DeploymentOrchestrator` path have been removed. A transient
-`DeploymentConfig` remains only in the Dockerfile/image-build subsystem; the
-native RuntimeContract and Swarm adapter consume `DeploymentPlan` directly.
+There is one managed workload backend: Docker Swarm. The legacy `Deploy` facade, plan-to-DTO compatibility compiler and standalone non-Swarm execution path have been removed. The native production lifecycle passes `DeploymentPlan` directly through `DeploymentLifecycleExecutor`, `RuntimeContract` and `SwarmRuntimeAdapter`.
 
-The adapter delegates concrete Docker API operations to `core.swarm`. That is
-an infrastructure boundary, not a second deployment lifecycle.
+The lower-level `DeploymentOrchestrator` has **not** been deleted: it remains a Swarm-only build/runtime helper for focused integration and recovery coverage. It is not the production DeployService lifecycle owner and has no standalone-container backend selector or fallback.
 
-ReconciliationPlanner remains pure. Scheduled monitoring observes and repairs
-Swarm services only, preserving fail-closed resource identity rules.
+A transient `DeploymentConfig` remains in parts of Dockerfile/image-build preparation. It is a build DTO, not a runtime backend contract.
+
+The adapter delegates concrete Docker API operations to `core.swarm`. That is an infrastructure boundary, not a second deployment lifecycle.
+
+ReconciliationPlanner remains pure. Scheduled monitoring observes and repairs Swarm services only, preserving fail-closed resource identity rules.
 
 ## Dependency direction
 
@@ -268,7 +266,7 @@ Do not skip directly from an API symptom to Docker code without first locating t
 | `common/` | shared parsing, safety, policy, retries, state machine | all layers | normalized inputs/errors/rules | Docker execution |
 | `planning/` | configuration resolution, provenance, DeploymentPlan | DeployService / strategy | immutable plan | Docker calls |
 | `core/platforms/` | source inspection and framework detection | orchestrator/platform bridge | DetectionResult + ProjectConfig | lifecycle state and Docker |
-| `core/` | concrete legacy-compatible orchestration, Docker managers, Swarm runtime | Deploy facade/monitor | runtime side effects | tenant policy decisions |
+| `core/` | Swarm-only lower-level build/runtime helper, Docker managers and Swarm runtime | focused integration/recovery helper and monitor | Swarm service/task mutations | production lifecycle sequencing or tenant policy decisions |
 | `core/state/` | advisory locks + persisted state transitions | Celery/services/monitor | ownership and state commits | long-running Docker work under row locks |
 | `infrastructure/` | Django adapters for ports/contracts | application contracts | persisted state/runtime selection | framework-neutral policy |
 | `reconciliation/` | pure desired-vs-observed decision model | monitor/future executor | safe action decision | direct Docker calls |
@@ -288,8 +286,8 @@ The arrows below are semantic contracts, not decoration.
 | state -> revision | `ensure_revision_for_deploy()` | Deploy + Service | freezes executable snapshot | materializer |
 | revision -> graph | `ServiceRuntimeGraph.from_revision()` | immutable revision | reconstructs process/runtime semantics | planning/orchestrator |
 | graph -> plan | `DeploymentPlanCompiler.compile()` | graph + selection + resolved config | validates capabilities and freezes execution description | native production planning |
-| plan -> legacy DTO | `DeploymentPlanCompatibilityCompiler.compile()` | plan + base config | legacy compatibility mapping only | explicit non-Swarm/legacy callers |
-| DTO -> orchestration | `DeploymentOrchestrator.deploy()` | DeploymentConfig | validates, builds image, applies runtime | Swarm/legacy runtime |
+| plan -> runtime | `DeploymentLifecycleExecutor` -> `RuntimeContract` -> `SwarmRuntimeAdapter` | native DeploymentPlan + operation/ownership context | applies, waits for readiness, rolls back and reports a runtime handle | production Swarm lifecycle |
+| focused helper -> Swarm | `DeploymentOrchestrator.deploy()` | build-oriented DeploymentConfig | builds image and applies only Swarm services/tasks | direct integration/recovery coverage; not the production DeployService lifecycle |
 | runtime -> readiness | concrete runtime/health checker | runtime resource | proves resource can serve | activation |
 | readiness -> activation | DeployService callback | revision id + previous-deploy expectation | commits active revision under Service lock | Service |
 | activation -> cleanup | lifecycle/runtime/resource journal | active replacement + previous resources | removes old owned resources and records cleanup outcome | terminal/reconciliation state |

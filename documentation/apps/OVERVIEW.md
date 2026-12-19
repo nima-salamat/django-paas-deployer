@@ -82,7 +82,7 @@ deployments
 
 ## Deployment lifecycle
 
-The normal Swarm production execution path is native: `Celery -> DeployService -> DeploymentLifecycleExecutor -> RuntimeContract -> SwarmRuntimeAdapter -> SwarmRuntime`. Legacy orchestrator components remain isolated for explicit non-Swarm compatibility.
+The only supported managed-workload execution path is native Swarm: `Celery -> DeployService -> DeploymentLifecycleExecutor -> RuntimeContract -> SwarmRuntimeAdapter -> SwarmRuntime`. There is no non-Swarm compatibility backend; the lower-level `DeploymentOrchestrator` is retained as a Swarm-only helper for focused integration/recovery coverage.
 
 At a high level:
 
@@ -97,7 +97,7 @@ At a high level:
 9. Old resources are cleaned only after the new release is committed.
 10. Reconciliation handles crashes or external drift without assuming that a same-name resource belongs to a stale worker.
 
-`DeploymentLifecycleExecutor` and `RuntimeContract` are now the production Swarm lifecycle contracts. The concrete `DeploymentOrchestrator` path is retained only for explicit non-Swarm compatibility and is documented as such under [deployments/execution/03-execution-lifecycle.md](deployments/execution/03-execution-lifecycle.md).
+`DeploymentLifecycleExecutor` and `RuntimeContract` own the production Swarm lifecycle. The lower-level `DeploymentOrchestrator` helper also applies Swarm services, but is used for focused integration/recovery coverage rather than as the production DeployService lifecycle.
 
 ## Cancellation and concurrency
 

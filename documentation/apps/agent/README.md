@@ -8,7 +8,7 @@ Agent authentication, scopes, API contracts, rate limiting, idempotency and audi
 
 The Agent app does not become a Docker runtime owner, deployment orchestrator, second share/permission model, second log database, or second shell security system.
 
-The current production Swarm deployment path is the audited `Celery task -> DeployService -> DeploymentLifecycleExecutor -> RuntimeContract -> SwarmRuntimeAdapter` path. `DeployFacade`/`DeploymentOrchestrator` remain isolated compatibility components for legacy/non-Swarm callers.
+The current production deployment path is the audited `Celery task -> DeployService -> DeploymentLifecycleExecutor -> RuntimeContract -> SwarmRuntimeAdapter` path. The legacy `DeployFacade` has been removed. `DeploymentOrchestrator` remains only as a Swarm-only build/runtime helper for focused integration and recovery coverage; it is not a non-Swarm compatibility path or the production lifecycle owner.
 
 ## Authentication
 
