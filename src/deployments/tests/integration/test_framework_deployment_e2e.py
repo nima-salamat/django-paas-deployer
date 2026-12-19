@@ -355,6 +355,37 @@ def _swarm_task_container_diagnostics(client, state, *, log_tail: int = 80) -> l
     return diagnostics
 
 
+def _wait_local_swarm_task_container(runtime, client, service_name: str, *, timeout: float = 60.0):
+    """Wait for Docker's local task-container projection after Swarm reports readiness.
+
+    Swarm may report a desired replica ready before the manager's local container
+    listing and ContainerStatus projection have converged. The bounded poll is
+    used consistently after first deploy, restart, redeploy and rollback.
+    """
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    last_state = None
+    last_status = None
+    while time.monotonic() < deadline:
+        app = runtime.primary_task_container(service_name)
+        if app is not None:
+            try:
+                app.reload()
+                last_status = str(getattr(app, "status", "") or "").strip().lower()
+                if last_status == "running":
+                    return app
+            except docker.errors.NotFound:
+                last_status = "task-container-disappeared-during-inspection"
+        last_state = runtime.inspect_service(service_name)
+        time.sleep(0.5)
+
+    pytest.fail(
+        f"Swarm service {service_name!r} did not expose a locally running task container "
+        f"within {float(timeout):.1f}s; local_status={last_status!r}; "
+        f"state={last_state!r}; "
+        f"task_containers={_swarm_task_container_diagnostics(client, last_state)!r}"
+    )
+
+
 def _assert_app_volume_file(container, path, value, *, create=False):
     """Write/read a marker on the registry-backed application volume."""
     command = "mkdir -p /data && "
@@ -543,26 +574,7 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
                 .values_list("details", flat=True)
             )
             pytest.fail(f"{result}\nCaptured container logs: {json.dumps(captured, default=str)}")
-        app = None
-        task_container_deadline = time.monotonic() + 30.0
-        last_task_state = None
-        while time.monotonic() < task_container_deadline:
-            app = runtime.primary_task_container(name)
-            if app is not None:
-                try:
-                    app.reload()
-                    if str(app.status or "").lower() == "running":
-                        break
-                except docker.errors.NotFound:
-                    app = None
-            last_task_state = runtime.inspect_service(name)
-            time.sleep(0.5)
-        if app is None:
-            pytest.fail(
-                "Swarm reported a ready service but no local task container was discoverable. "
-                f"state={last_task_state!r}; "
-                f"task_containers={_swarm_task_container_diagnostics(client, last_task_state)!r}"
-            )
+        app = _wait_local_swarm_task_container(runtime, client, name)
         assert _labels(app).get("passdeployer.test_run") == case
         assert str(app.status or "").lower() == "running", (
             f"Task container never reached running state: "
@@ -629,9 +641,7 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         service.refresh_from_db()
         assert service.status == SERVICE_STATUS_CHOICES.RUNNING
         assert service.desired_state == "running" and service.task_id is None
-        app = runtime.primary_task_container(name)
-        assert app is not None
-        assert app.status == "running"
+        app = _wait_local_swarm_task_container(runtime, client, name)
         base = _published_url(client, name, port)
         restarted_health = _wait_http(base+"/health")
         assert restarted_health["marker"] == marker
@@ -673,8 +683,7 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
             deployment_id=str(second_deploy.pk)
         ).deploy(second_config)
         assert second_result.success, second_result
-        app = runtime.primary_task_container(name)
-        assert app is not None
+        app = _wait_local_swarm_task_container(runtime, client, name)
         assert _labels(app).get("passdeployer.test_run") == case
         base = _published_url(client, name, port)
         health = _wait_http(base+"/health")
@@ -701,8 +710,7 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         ).deploy(failed_config)
         assert not failed_result.success, failed_result
         assert failed_result.rollback_performed and not failed_result.rollback_failed, failed_result
-        app = runtime.primary_task_container(name)
-        assert app is not None
+        app = _wait_local_swarm_task_container(runtime, client, name)
         base = _published_url(client, name, port)
         restored_health = _wait_http(base+"/health")
         # Swarm rollback restores the previously healthy service spec/image.
