@@ -1927,6 +1927,7 @@ class DBDeployer:
                 },
                 labels=labels,
                 replicas=replicas,
+                update_order="stop-first",
             )
             runtime_mutated = True
             checkpoint("database_runtime_applied")

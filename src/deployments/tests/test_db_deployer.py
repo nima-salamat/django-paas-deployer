@@ -111,6 +111,7 @@ def test_ready_app_database_deploy_uses_single_standalone_replica():
 
     assert result.success is True
     assert runtime.apply_external_image_service.call_args.kwargs["replicas"] == 1
+    assert runtime.apply_external_image_service.call_args.kwargs["update_order"] == "stop-first"
 
 
 def test_ready_app_database_deploy_propagates_application_identity_labels():

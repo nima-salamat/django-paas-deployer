@@ -83,6 +83,7 @@ def _external_service_matches(
     image_ref: str,
     labels: Mapping[str, Any],
     environment: Mapping[str, Any],
+    update_order: str | None = None,
 ) -> bool:
     """Check whether a timed-out Swarm mutation actually reached the manager."""
     attrs = getattr(service, "attrs", None) or {}
@@ -120,7 +121,15 @@ def _external_service_matches(
         actual_env.get(key) == value
         for key, value in expected_env.items()
     ) and not (set(actual_env) - set(expected_env) - {"PATH"})
-    return bool(image_matches and labels_match and env_matches)
+    expected_update_order = str(update_order or "").strip().lower()
+    actual_update_order = str(
+        ((task_template.get("UpdateConfig") or {}).get("Order") or "")
+    ).strip().lower()
+    update_order_matches = (
+        not expected_update_order
+        or actual_update_order == expected_update_order
+    )
+    return bool(image_matches and labels_match and env_matches and update_order_matches)
 
 
 def _registry() -> str:
@@ -3058,9 +3067,25 @@ class SwarmRuntime:
         placement_constraints: Iterable[str] = (),
         healthcheck: dict[str, Any] | None = None,
         replicas: int = 1,
+        update_order: str = "stop-first",
     ) -> SwarmServiceState:
-        """Run a prebuilt external image as a managed Swarm Service."""
+        """Run a prebuilt stateful image as a managed Swarm Service.
+
+        External database images share one persistent data directory with their
+        replacement task. Use stop-first by default so the old task releases
+        that directory before Swarm starts the replacement; start-first can
+        launch two mongod/mysqld processes against the same volume and lock the
+        database data path.
+        """
         replicas = _validate_replicas(replicas)
+        update_order = str(update_order or "stop-first").strip().lower()
+        if update_order not in {"stop-first", "start-first"}:
+            raise DeploymentError(
+                "Swarm update order must be stop-first or start-first.",
+                stage="swarm_validation",
+                code="SWARM_UPDATE_ORDER_INVALID",
+                details={"update_order": update_order},
+            )
         from types import SimpleNamespace
 
         normalized_labels = {
@@ -3146,6 +3171,9 @@ class SwarmRuntime:
 
         spec = compile_compose_service(config, image_ref=image_ref, replicas=replicas)
         service_name = _validate_service_name(name)
+        # Database images use named persistent volumes and must never run
+        # overlapping old/new tasks against the same on-disk database path.
+        spec["services"][service_name]["deploy"]["update_config"]["order"] = update_order
         constraints = self._apply_local_volume_pin(
             config,
             _placement_constraints(config.runtime_options),
@@ -3201,6 +3229,7 @@ class SwarmRuntime:
                         image_ref=image_ref,
                         labels=normalized_labels,
                         environment=config.environment,
+                        update_order=update_order,
                     ):
                         raise DeploymentError(
                             f"Unable to create Swarm service {service_name!r}: {exc}",
@@ -3240,6 +3269,7 @@ class SwarmRuntime:
                         image_ref=image_ref,
                         labels=normalized_labels,
                         environment=config.environment,
+                        update_order=update_order,
                     ):
                         # Swarm accepted the update but the manager response
                         # timed out. Do not send a duplicate update.
@@ -3271,6 +3301,7 @@ class SwarmRuntime:
                                 image_ref=image_ref,
                                 labels=normalized_labels,
                                 environment=config.environment,
+                                update_order=update_order,
                             ):
                                 operation["mutation_succeeded"] = True
                             else:

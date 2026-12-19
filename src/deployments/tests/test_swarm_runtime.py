@@ -1652,7 +1652,14 @@ class SwarmExternalImageTimeoutTests(unittest.TestCase):
         runtime.assert_active = MagicMock()
         runtime.ensure_network = MagicMock()
         runtime._apply_local_volume_pin = MagicMock(return_value=[])
-        runtime._create_kwargs = MagicMock(return_value={"name": "db-demo"})
+        def build_kwargs(config, *, image_ref, compose_spec):
+            update_doc = compose_spec["services"]["db-demo"]["deploy"]["update_config"]
+            return {
+                "name": "db-demo",
+                "update_config": {"Order": update_doc["order"]},
+            }
+
+        runtime._create_kwargs = MagicMock(side_effect=build_kwargs)
         runtime.inspect_service = MagicMock(
             return_value=SimpleNamespace(
                 update_state=None,
