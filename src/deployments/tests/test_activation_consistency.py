@@ -29,6 +29,13 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
         activation = self.orchestrator.index("self._activation_callback()")
         self.assertLess(readiness, activation)
 
+    def test_swarm_activation_waits_for_every_process_healthcheck_before_cleanup(self):
+        readiness = self.orchestrator.index("runtime.wait_ready(")
+        journaling = self.orchestrator.index('kind="swarm_service"')
+        activation = self.orchestrator.index("self._activation_callback()")
+        self.assertLess(readiness, journaling)
+        self.assertLess(readiness, activation)
+
     def test_activation_requires_previous_selection_to_match(self):
         self.assertIn("if current != previous_deploy_id:", self.service)
 

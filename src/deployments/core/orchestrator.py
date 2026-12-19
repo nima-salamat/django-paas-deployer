@@ -323,9 +323,35 @@ class DeploymentOrchestrator:
             raise
         self._check_cancelled()
 
+        # apply_processes creates/updates every process service concurrently with
+        # wait_for_ready=False so multi-process applications can start together.
+        # The orchestrator owns the readiness barrier: never journal resources,
+        # remove stale/legacy runtimes, activate a revision, or report success
+        # until every requested Swarm service has converged to its desired
+        # replica count and any configured Docker healthcheck is healthy.
+        startup_timeout = max(
+            180.0,
+            float(getattr(config, "start_timeout", 45) or 45),
+            float(getattr(config, "health_timeout", 60) or 60),
+        )
+        ready_states = {}
+        for process_name, applied_state in states.items():
+            self._check_cancelled()
+            ready_states[process_name] = runtime.wait_ready(
+                applied_state.name,
+                timeout=startup_timeout,
+                expected_image=(
+                    getattr(applied_state, "service_image", None)
+                    or image_ref
+                ),
+                cancel_check=self._cancel_check,
+            )
+        states = ready_states
+        self._check_cancelled()
+
         self.logger.info(
             "swarm_startup",
-            "All requested Swarm services reached one running task.",
+            "All requested Swarm services reached their desired replica count and healthcheck readiness.",
             progress=88,
             details={
                 "services": {

@@ -70,6 +70,9 @@ class OrchestratorBoundaryContracts(unittest.TestCase):
         runtime = MagicMock()
         runtime._last_apply_recovery = {}
         runtime.apply_processes.return_value = {"web": state}
+        runtime.wait_ready.side_effect = (
+            lambda name, **kwargs: events.append(f"ready:{name}") or state
+        )
         runtime.cleanup_legacy_containers.side_effect = lambda service_id: events.append("legacy_cleanup") or []
         runtime.cleanup_stale_process_services.side_effect = lambda **kwargs: events.append("stale_cleanup") or ([], [])
 
@@ -87,7 +90,7 @@ class OrchestratorBoundaryContracts(unittest.TestCase):
         )
 
         self.assertTrue(result.success)
-        self.assertEqual(events, ["legacy_cleanup", "activate"])
+        self.assertEqual(events, ["ready:demo-app-web", "legacy_cleanup", "activate"])
         runtime.apply_processes.assert_called_once()
         orchestrator._journal_resource.assert_called_once()
 
@@ -96,6 +99,7 @@ class OrchestratorBoundaryContracts(unittest.TestCase):
         runtime = MagicMock()
         runtime._last_apply_recovery = {}
         runtime.apply_processes.return_value = {"web": state}
+        runtime.wait_ready.return_value = state
         runtime.cleanup_legacy_containers.side_effect = RuntimeError("cleanup exploded")
 
         activated = []
@@ -115,6 +119,38 @@ class OrchestratorBoundaryContracts(unittest.TestCase):
 
         self.assertEqual(ctx.exception.stage, "cleanup")
         self.assertEqual(ctx.exception.code, "DEPLOYMENT_CRITICAL_CLEANUP_FAILED")
+        self.assertEqual(activated, [])
+
+    def test_swarm_readiness_failure_blocks_cleanup_and_activation(self):
+        state = fake_swarm_state()
+        runtime = MagicMock()
+        runtime._last_apply_recovery = {}
+        runtime.apply_processes.return_value = {"web": state}
+        runtime.wait_ready.side_effect = DeploymentError(
+            "Docker healthcheck never became healthy.",
+            stage="swarm_startup",
+            code="SWARM_HEALTHCHECK_FAILED",
+        )
+
+        activated = []
+        orchestrator = DeploymentOrchestrator(
+            swarm_runtime=runtime,
+            activation_callback=lambda: activated.append(True),
+        )
+        orchestrator._journal_resource = MagicMock()
+        orchestrator._check_cancelled = MagicMock()
+        orchestrator.logger.info = MagicMock()
+
+        with self.assertRaises(DeploymentError) as ctx:
+            orchestrator._deploy_swarm_runtime(
+                make_config(labels={"service.id": "service-1"}),
+                image_ref="demo-app:v1",
+            )
+
+        self.assertEqual(ctx.exception.code, "SWARM_HEALTHCHECK_FAILED")
+        runtime.cleanup_legacy_containers.assert_not_called()
+        runtime.cleanup_stale_process_services.assert_not_called()
+        orchestrator._journal_resource.assert_not_called()
         self.assertEqual(activated, [])
 
     def test_swarm_runtime_failure_captures_recovery_context_from_exception_details(self):
@@ -147,6 +183,7 @@ class OrchestratorBoundaryContracts(unittest.TestCase):
         runtime = MagicMock()
         runtime._last_apply_recovery = {}
         runtime.apply_processes.return_value = {"web": state}
+        runtime.wait_ready.return_value = state
         runtime.cleanup_legacy_containers.return_value = []
 
         orchestrator = DeploymentOrchestrator(swarm_runtime=runtime)

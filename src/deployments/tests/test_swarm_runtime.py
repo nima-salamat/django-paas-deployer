@@ -587,6 +587,77 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
             ["local-container"],
         )
 
+    def test_apply_processes_preserves_top_level_healthcheck_for_default_web_process(self):
+        healthcheck = {
+            "test": ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/health"],
+            "interval": 3,
+            "timeout": 2,
+            "retries": 4,
+        }
+        config = _config(runtime_options={"healthcheck": healthcheck})
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        runtime.client = MagicMock()
+        runtime._last_apply_operation = None
+        runtime._last_apply_recovery = {}
+        runtime.assert_active = MagicMock()
+        runtime.service_names_for_service = MagicMock(return_value=[])
+        captured = {}
+
+        def fake_apply(process_config, *, image_ref, **kwargs):
+            captured.update(process_config.runtime_options)
+            return SimpleNamespace(
+                name=process_config.name,
+                service_id="service-1",
+                replicas_desired=1,
+                replicas_running=1,
+                tasks=(),
+                service_image=image_ref,
+            )
+
+        runtime.apply = fake_apply
+        runtime.apply_processes(config, image_ref="demo:r1")
+
+        self.assertEqual(captured["healthcheck"], healthcheck)
+
+    def test_apply_processes_allows_explicit_process_healthcheck_override(self):
+        global_healthcheck = {"test": "exit 1", "interval": 1}
+        process_healthcheck = {"test": "exit 0", "interval": 2}
+        config = _config(
+            runtime_options={
+                "healthcheck": global_healthcheck,
+                "processes": [
+                    {
+                        "name": "web",
+                        "enabled": True,
+                        "healthcheck": process_healthcheck,
+                    }
+                ],
+            }
+        )
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        runtime.client = MagicMock()
+        runtime._last_apply_operation = None
+        runtime._last_apply_recovery = {}
+        runtime.assert_active = MagicMock()
+        runtime.service_names_for_service = MagicMock(return_value=[])
+        captured = {}
+
+        def fake_apply(process_config, *, image_ref, **kwargs):
+            captured.update(process_config.runtime_options)
+            return SimpleNamespace(
+                name=process_config.name,
+                service_id="service-1",
+                replicas_desired=1,
+                replicas_running=1,
+                tasks=(),
+                service_image=image_ref,
+            )
+
+        runtime.apply = fake_apply
+        runtime.apply_processes(config, image_ref="demo:r1")
+
+        self.assertEqual(captured["healthcheck"], process_healthcheck)
+
     def test_create_kwargs_use_fluent_bit_driver_by_default(self):
         config = _config()
         spec = compile_compose_service(config, image_ref="demo:r1")

@@ -2849,7 +2849,12 @@ class SwarmRuntime:
             )
             process_metadata = dict(raw.get("metadata") or {})
             process_runtime_options = dict(config.runtime_options or {})
-            process_runtime_options["healthcheck"] = dict(raw.get("healthcheck") or {})
+            process_healthcheck = (
+                raw.get("healthcheck")
+                if "healthcheck" in raw
+                else process_runtime_options.get("healthcheck")
+            )
+            process_runtime_options["healthcheck"] = dict(process_healthcheck or {})
             process_runtime_options["placement_constraints"] = list(
                 process_metadata.get("placement_constraints")
                 or process_runtime_options.get("placement_constraints")

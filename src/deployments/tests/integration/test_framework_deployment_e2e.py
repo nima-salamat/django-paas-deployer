@@ -711,8 +711,9 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         assert _http(base+"/db")["database"] == marker
         _assert_app_volume_file(app, app_volume_marker, marker)
 
-        # A bad readiness path fails after the candidate starts, forcing the
-        # orchestrator to restore the previous healthy runtime for every platform.
+        # A failing Docker Engine healthcheck must fail the candidate after
+        # task startup and force the orchestrator to restore the previous
+        # healthy service spec for every framework.
         failed_deploy = Deploy.objects.create(
             name=f"{name[:34]}-failed",
             service=service,
@@ -721,8 +722,17 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         failed_config = replace(
             second_config,
             tag="test-failed",
-            healthcheck_path="/__passdeployer_forced_failure__",
             health_timeout=12,
+            runtime_options={
+                **dict(second_config.runtime_options or {}),
+                "healthcheck": {
+                    "test": ["CMD-SHELL", "exit 1"],
+                    "interval": 1,
+                    "timeout": 1,
+                    "retries": 1,
+                    "start_period": 0,
+                },
+            },
             labels={**ownership, "deployment.id":str(failed_deploy.pk), "service.id":str(service.pk)},
         )
         failed_result = DeploymentOrchestrator(
