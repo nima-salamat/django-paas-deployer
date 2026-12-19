@@ -336,8 +336,17 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
             network=private_network, desired_state="running",
         )
         name = service.get_docker_service_name()
-        runtime.ensure_network(network_name, attachable=True, internal=False)
+        runtime.ensure_network(
+            network_name,
+            attachable=True,
+            internal=False,
+            labels=ownership,
+        )
         network = client.networks.get(network_name)
+        network.reload()
+        network_labels = dict(network.attrs.get("Labels") or {})
+        assert network_labels.get("managed-by") == "django-paas-deployer"
+        assert network_labels.get("passdeployer.test_run") == case, network_labels
         # This is a real PaaS registry allocation, not an untracked Docker volume.
         registry_volume_record = RegistryVolume.objects.create(
             name=f"e2e-{uuid.uuid4().hex[:20]}",

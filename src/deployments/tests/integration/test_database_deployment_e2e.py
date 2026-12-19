@@ -303,6 +303,14 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
             name=f"{platform}-v1",
             version=1.0,
         )
+        # Swarm migration must retain the test-run label from the managed
+        # bridge network so final cleanup can prove ownership of the overlay.
+        docker_network = client.networks.get(network_name)
+        docker_network.reload()
+        network_labels = dict(docker_network.attrs.get("Labels") or {})
+        assert network_labels.get("managed-by") == "django-paas-deployer"
+        assert network_labels.get("passdeployer.test_run") == run_id, network_labels
+
         container = client.containers.get(container_name)
         container.reload()
         labels = dict(container.labels or {})

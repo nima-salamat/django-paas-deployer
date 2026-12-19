@@ -770,6 +770,102 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
             check_duplicate=True,
         )
 
+    def test_ensure_network_migrates_empty_bridge_without_dropping_test_run_label(self):
+        client = MagicMock()
+        client.info.return_value = {
+            "Swarm": {"LocalNodeState": "active", "ControlAvailable": True, "NodeID": "node-1"}
+        }
+        run_id = "database-e2e-run-123"
+        legacy = MagicMock()
+        legacy.attrs = {
+            "Driver": "bridge",
+            "Labels": {
+                "managed-by": "django-paas-deployer",
+                "passdeployer.test_run": run_id,
+            },
+            "Containers": {},
+        }
+        migrated = MagicMock()
+        migrated.id = "network-overlay-owned"
+        migrated.attrs = {"Driver": "overlay", "Labels": {}}
+        client.networks.get.return_value = legacy
+        client.networks.create.return_value = migrated
+
+        runtime = SwarmRuntime(client)
+        self.assertEqual(runtime.ensure_network("net-db-demo"), "network-overlay-owned")
+        client.networks.create.assert_called_once_with(
+            "net-db-demo",
+            driver="overlay",
+            attachable=True,
+            internal=False,
+            labels={
+                "managed-by": "django-paas-deployer",
+                "passdeployer.test_run": run_id,
+            },
+            check_duplicate=True,
+        )
+        legacy.remove.assert_called_once()
+
+    def test_ensure_network_creates_overlay_with_requested_test_ownership_labels(self):
+        client = MagicMock()
+        client.info.return_value = {
+            "Swarm": {"LocalNodeState": "active", "ControlAvailable": True, "NodeID": "node-1"}
+        }
+        network = MagicMock()
+        network.attrs = {
+            "Driver": "overlay",
+            "Labels": {
+                "managed-by": "django-paas-deployer",
+                "passdeployer.test_run": "framework-e2e-run-123",
+            },
+        }
+        network.id = "network-test-owned"
+        client.networks.get.side_effect = docker.errors.NotFound("missing")
+        client.networks.create.return_value = network
+
+        runtime = SwarmRuntime(client)
+        self.assertEqual(
+            runtime.ensure_network(
+                "net-framework-demo",
+                labels={"passdeployer.test_run": "framework-e2e-run-123"},
+            ),
+            "network-test-owned",
+        )
+        client.networks.create.assert_called_once_with(
+            "net-framework-demo",
+            driver="overlay",
+            attachable=True,
+            internal=False,
+            labels={
+                "passdeployer.test_run": "framework-e2e-run-123",
+                "managed-by": "django-paas-deployer",
+            },
+            check_duplicate=True,
+        )
+
+    def test_ensure_network_rejects_existing_overlay_with_wrong_test_owner(self):
+        client = MagicMock()
+        client.info.return_value = {
+            "Swarm": {"LocalNodeState": "active", "ControlAvailable": True, "NodeID": "node-1"}
+        }
+        existing = MagicMock()
+        existing.attrs = {
+            "Driver": "overlay",
+            "Labels": {"managed-by": "django-paas-deployer", "passdeployer.test_run": "another-run"},
+            "Containers": {},
+        }
+        existing.id = "network-existing"
+        client.networks.get.return_value = existing
+
+        with self.assertRaises(DeploymentError) as ctx:
+            SwarmRuntime(client).ensure_network(
+                "net-demo",
+                labels={"passdeployer.test_run": "this-run"},
+            )
+        self.assertEqual(ctx.exception.code, "SWARM_NETWORK_OWNERSHIP_MISMATCH")
+        existing.remove.assert_not_called()
+        client.networks.create.assert_not_called()
+
     def test_ensure_network_never_migrates_shared_proxy_bridge(self):
         client = MagicMock()
         client.info.return_value = {
@@ -817,6 +913,33 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
             runtime.ensure_network("net-demo")
         self.assertEqual(ctx.exception.code, "SWARM_NETWORK_DRIVER_MISMATCH")
         legacy.remove.assert_not_called()
+
+    def test_local_volume_pin_obeys_operator_setting(self):
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        runtime.client = MagicMock()
+        config = _config()
+
+        with override_settings(SWARM_LOCAL_VOLUME_PIN=False):
+            result = runtime._apply_local_volume_pin(
+                config,
+                ["node.labels.region == eu"],
+            )
+
+        self.assertEqual(result, ["node.labels.region == eu"])
+        runtime.client.nodes.list.assert_not_called()
+
+    def test_local_volume_pin_adds_manager_node_constraint_when_enabled(self):
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        runtime.client = MagicMock()
+        runtime.client.nodes.list.return_value = [object(), object()]
+        config = _config()
+
+        with override_settings(SWARM_LOCAL_VOLUME_PIN=True), patch.object(
+            runtime, "_local_manager_node_id", return_value="node-1"
+        ):
+            result = runtime._apply_local_volume_pin(config, [])
+
+        self.assertEqual(result, ["node.id == node-1"])
 
     def test_accepts_up_to_eight_replicas(self):
         self.assertEqual(_validate_replicas(1), 1)

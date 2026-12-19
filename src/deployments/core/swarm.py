@@ -719,7 +719,14 @@ class SwarmRuntime:
             ],
         )
         return True
-    def ensure_network(self, name: str, *, attachable: bool = True, internal: bool | None = None) -> str:
+    def ensure_network(
+        self,
+        name: str,
+        *,
+        attachable: bool = True,
+        internal: bool | None = None,
+        labels: Mapping[str, Any] | None = None,
+    ) -> str:
         """Ensure a Swarm-compatible overlay network exists.
 
         Older PassDeployer versions created application private networks as
@@ -738,6 +745,18 @@ class SwarmRuntime:
 
         self.assert_active()
 
+        # The runtime owns the managed-by label. Additional labels are
+        # preserved for scoped test ownership and other server-side metadata.
+        requested_labels = {
+            str(key): str(label_value)
+            for key, label_value in dict(labels or {}).items()
+            if str(key) != "managed-by"
+        }
+        managed_labels = {
+            **requested_labels,
+            "managed-by": "django-paas-deployer",
+        }
+
         try:
             network = self.client.networks.get(value)
         except docker.errors.NotFound:
@@ -747,9 +766,12 @@ class SwarmRuntime:
                     driver="overlay",
                     attachable=bool(attachable),
                     internal=bool(internal) if internal is not None else False,
-                    labels={"managed-by": "django-paas-deployer"},
+                    labels=managed_labels,
                     check_duplicate=True,
                 )
+                # Docker's create response may contain only an ID/Warning.
+                # Reload before validating driver and ownership metadata.
+                network.reload()
             except docker.errors.APIError as exc:
                 if getattr(exc, "status_code", None) == 409:
                     network = self.client.networks.get(value)
@@ -770,7 +792,21 @@ class SwarmRuntime:
 
         attrs = network.attrs or {}
         driver = str(attrs.get("Driver") or "").strip().lower()
+        labels = dict(attrs.get("Labels") or {})
+        containers = attrs.get("Containers") or {}
         if driver == "overlay":
+            label_mismatches = {
+                key: {"expected": expected, "actual": labels.get(key)}
+                for key, expected in requested_labels.items()
+                if labels.get(key) != expected
+            }
+            if label_mismatches:
+                raise DeploymentError(
+                    f"Existing Swarm network {value!r} does not match the requested ownership labels.",
+                    stage="network_validation",
+                    code="SWARM_NETWORK_OWNERSHIP_MISMATCH",
+                    details={"network": value, "label_mismatches": label_mismatches},
+                )
             if internal is not None and bool(attrs.get("Internal", False)) != bool(internal):
                 raise DeploymentError(
                     f"Swarm network {value!r} conflicts with the immutable revision's internal-network policy.",
@@ -780,14 +816,30 @@ class SwarmRuntime:
                 )
             return network.id
 
-        labels = dict(attrs.get("Labels") or {})
-        containers = attrs.get("Containers") or {}
         owned = labels.get("managed-by") == "django-paas-deployer"
 
         if owned and not containers and value != "proxy_net":
             # This is a safe migration of the legacy private-network rows that
             # were accidentally created as bridge networks before the runtime
-            # became Swarm-first.
+            # became Swarm-first. Preserve every existing label (including
+            # test-run ownership) so callers can still prove resource identity.
+            label_conflicts = {
+                key: {"existing": labels[key], "requested": expected}
+                for key, expected in requested_labels.items()
+                if key in labels and labels[key] != expected
+            }
+            if label_conflicts:
+                raise DeploymentError(
+                    f"Legacy Docker network {value!r} has conflicting ownership metadata.",
+                    stage="network_validation",
+                    code="SWARM_NETWORK_OWNERSHIP_MISMATCH",
+                    details={"network": value, "label_conflicts": label_conflicts},
+                )
+            migrated_labels = {
+                **labels,
+                **requested_labels,
+                "managed-by": "django-paas-deployer",
+            }
             try:
                 network.remove()
                 network = self.client.networks.create(
@@ -795,7 +847,7 @@ class SwarmRuntime:
                     driver="overlay",
                     attachable=bool(attachable),
                     internal=bool(internal) if internal is not None else False,
-                    labels={"managed-by": "django-paas-deployer"},
+                    labels=migrated_labels,
                     check_duplicate=True,
                 )
                 logger.warning(
@@ -1143,7 +1195,9 @@ class SwarmRuntime:
         return diagnostics
 
     def _apply_local_volume_pin(self, config, constraints: list[str]) -> list[str]:
-        if not config.volumes or not _env_bool("SWARM_LOCAL_VOLUME_PIN", True):
+        if not config.volumes or not bool(
+            getattr(settings, "SWARM_LOCAL_VOLUME_PIN", True)
+        ):
             return constraints
         if len(self.client.nodes.list()) <= 1:
             return constraints
