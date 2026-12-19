@@ -375,9 +375,8 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
         assert labels.get("managed-by") == "django-paas-deployer", labels
         assert labels.get("platform-type") == "DB", labels
         assert labels.get("platform") == platform, labels
-        assert labels.get("service.id") == str(service.pk), labels
-        assert labels.get("deployment.id") == str(first_deploy.pk), labels
-        assert labels.get("passdeployer.test_run") == run_id, labels
+        assert labels.get("passdeployer.service") == str(service.pk), labels
+        assert labels.get("passdeployer.deployment") == str(first_deploy.pk), labels
         assert (
             (container.attrs.get("HostConfig") or {}).get("RestartPolicy") or {}
         ).get("Name") == "unless-stopped"
@@ -415,9 +414,8 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
         container = client.containers.get(container_name)
         container.reload()
         second_labels = dict(container.labels or {})
-        assert second_labels.get("service.id") == str(service.pk), second_labels
-        assert second_labels.get("deployment.id") == str(second_deploy.pk), second_labels
-        assert second_labels.get("passdeployer.test_run") == run_id, second_labels
+        assert second_labels.get("passdeployer.service") == str(service.pk), second_labels
+        assert second_labels.get("passdeployer.deployment") == str(second_deploy.pk), second_labels
         assert client.volumes.get(docker_volume_name) is not None
         _wait_database_marker(container, platform, config, marker, write=False)
 
@@ -427,7 +425,20 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
         delete_service_with_runtime_cleanup(service.pk)
         assert not Service.objects.filter(pk=service.pk).exists()
         with pytest.raises(docker.errors.NotFound):
-            client.containers.get(container_name)
+            client.services.get(container_name)
+        remaining_tasks = client.containers.list(
+            all=True,
+            filters={"label": f"passdeployer.service={service.pk}"},
+        )
+        assert not remaining_tasks, [
+            {
+                "id": item.id,
+                "name": item.name,
+                "status": item.status,
+                "labels": dict(item.labels or {}),
+            }
+            for item in remaining_tasks
+        ]
         with pytest.raises(docker.errors.NotFound):
             client.volumes.get(docker_volume_name)
         assert not RegistryVolume.objects.filter(pk=registry_volume.pk).exists()
@@ -457,19 +468,42 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
 
             if container_name:
                 try:
-                    candidate = client.containers.get(container_name)
-                    candidate.reload()
-                    owner = dict(candidate.labels or {})
-                    if (
-                        owner.get("managed-by") == "django-paas-deployer"
-                        and owner.get("platform-type") == "DB"
-                        and owner.get("service.id") == str(service.pk)
-                    ):
-                        candidate.remove(force=True)
-                    else:
+                    from deployments.core.swarm import SwarmRuntime
+
+                    runtime = SwarmRuntime(client)
+                    remaining_services = runtime.service_names_for_service(str(service.pk))
+                    candidates = client.containers.list(
+                        all=True,
+                        filters={"label": f"passdeployer.service={service.pk}"},
+                    )
+                    expected_deployments = {
+                        str(item.pk)
+                        for item in (first_deploy, second_deploy)
+                        if item is not None
+                    }
+                    if remaining_services and candidates:
                         cleanup_errors.append(
-                            "database container ownership mismatch; resource preserved"
+                            "owned Swarm service still exists; task containers preserved: "
+                            f"services={remaining_services!r}, "
+                            f"containers={[item.id for item in candidates]!r}"
                         )
+                    else:
+                        for candidate in candidates:
+                            candidate.reload()
+                            owner = dict(candidate.labels or {})
+                            if (
+                                owner.get("managed-by") == "django-paas-deployer"
+                                and owner.get("passdeployer.service") == str(service.pk)
+                                and owner.get("platform-type") == "DB"
+                                and owner.get("platform") == platform
+                                and owner.get("passdeployer.deployment") in expected_deployments
+                            ):
+                                candidate.remove(force=True)
+                            else:
+                                cleanup_errors.append(
+                                    "database task container ownership mismatch; resource preserved: "
+                                    f"id={candidate.id}, labels={owner!r}"
+                                )
                 except docker.errors.NotFound:
                     pass
                 except Exception as exc:
