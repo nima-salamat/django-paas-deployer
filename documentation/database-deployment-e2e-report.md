@@ -6,7 +6,7 @@ This report describes the tenant database Service lifecycle test in `src/deploym
 
 The test requires a local Docker daemon and an active Swarm manager. It enters the real `run_db_deploy` Celery task via `run_db_deploy.apply(...)`; the task performs the lifecycle claim/fencing and delegates provisioning to `DBDeployer`. Database workloads are applied as Swarm services/tasks. This is not a classic standalone-container deployment test and does not use `SWARM_ENABLED=0` as a backend selector.
 
-Latest inspected workflow run: [50281803090](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50281803090), created 2026-12-18, completed with conclusion **failure**, on source commit `9f6f6fda0c925ec5ad5019b758eb652d51bacf95`.
+Most recent completed database matrix: [workflow run 50455280999](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455280999), created 2026-12-19, all five jobs completed with conclusion **failure**, on source commit `5cd05486a7111dca69dddd4797ed3748f7667d0f`. The earlier `_env_bool` failure from run 50281803090 was fixed by that source commit; the subsequent run reached service lifecycle cleanup and exposed a separate network-endpoint drain issue.
 
 ## Engine matrix
 
@@ -42,21 +42,22 @@ Database service/task resources and registry volumes carry managed ownership lab
 
 Test cleanup is scoped to the unique test Service, registry volume identity and test-run-labelled network. If ownership cannot be proven, the resource is preserved rather than deleted by name alone.
 
-## Current failure diagnosis
+## Latest completed failure diagnosis
 
-All five engine jobs failed with the same source error:
+The five database jobs in run [50455280999](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455280999) all progressed through the real `run_db_deploy` / `DBDeployer` Swarm lifecycle, including the bridge-to-overlay migration. The run did not report the earlier `_env_bool` error or the prior network-label ownership mismatch.
+
+Each engine instead failed in the test's final network cleanup because the Swarm overlay still reported endpoint attachments immediately after service/resource removal:
 
 ```text
-NameError: name '_env_bool' is not defined
-src/deployments/core/swarm.py
-SwarmRuntime._apply_local_volume_pin()
+Database E2E ownership-scoped cleanup incomplete:
+test-owned network still has attachments; resource preserved
 ```
 
-The method calls `_env_bool("SWARM_LOCAL_VOLUME_PIN", True)`, but the current module does not define or import that helper. The error prevents the Swarm local-volume placement path from completing, so none of the five database scenarios has a successful E2E result in the inspected run.
+The network migration log confirms that the updated run labels survived the bridge-to-overlay replacement. The remaining failure is therefore endpoint-drain convergence, not a missing or mismatched test-run label. Cleanup correctly preserved the network rather than deleting it while endpoints were still attached.
 
-Each job also logged `network ownership mismatch; resource preserved` during cleanup. The cleanup guard preserved the network because ownership verification did not match; the run log does not provide enough evidence to infer the underlying label mismatch. This must be investigated separately from the missing helper.
+The bounded remediation is in commit [5940aa0](https://github.com/nima-salamat/django-paas-deployer/commit/5940aa0b1442b790520c124566f4e71844feb738): both real-Docker test matrices now wait up to 20 seconds for Docker's live network inspection to show zero attachments before deleting the test-owned network. If endpoints remain, the test reports their Docker IDs and endpoint metadata and preserves the network; it does not forcibly disconnect unknown resources.
 
-This report records an implementation failure, not a limitation of a legacy runtime. Fix the source issue and rerun the matrix before marking any engine as verified.
+The rerun for this cleanup change is [workflow run 50455894724](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455894724). It has started, but its final result has not yet been observed. Therefore, none of the five database engines is marked verified.
 
 ## Boundaries
 

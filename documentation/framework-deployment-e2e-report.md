@@ -10,7 +10,7 @@ The application workload is deployed as a Swarm service. The test enters the ret
 
 ## Scenario matrix and latest result
 
-Latest inspected workflow run: [50281803038](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50281803038), created 2026-12-18, completed with conclusion **failure**, on source commit `9f6f6fda0c925ec5ad5019b758eb652d51bacf95`.
+Most recent completed framework matrix: [workflow run 50455280949](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455280949), created 2026-12-19, all six jobs completed with conclusion **failure**, on source commit `5cd05486a7111dca69dddd4797ed3748f7667d0f`. The earlier `_env_bool` failure from run 50281803038 was fixed by that source commit; the subsequent run exposed the port-configuration defect recorded below.
 
 | Scenario | Application workload | Test database | Run result |
 |---|---|---|---|
@@ -53,19 +53,20 @@ Each scenario labels its test-owned resources with a unique `passdeployer.test_r
 
 The test is intentionally fail-closed: when ownership cannot be proven, cleanup reports the mismatch and preserves the resource rather than deleting it by name alone. The latest run reported `network ownership mismatch; preserved` during cleanup. The available log does not establish why the network labels failed to match, so this report does not infer a cause.
 
-## Current failure diagnosis
+## Latest completed failure diagnosis
 
-All six jobs failed in the runtime path with the same concrete error:
+All six framework jobs in run [50455280949](https://github.com/nima-salamat/django-paas-deployer/actions/runs/50455280949) failed with the same error after entering the Swarm apply/build-runtime boundary:
 
 ```text
-NameError: name '_env_bool' is not defined
-src/deployments/core/swarm.py
-SwarmRuntime._apply_local_volume_pin()
+AttributeError: module 'docker.types' has no attribute 'Port'
+SwarmRuntime._create_kwargs()
 ```
 
-The method calls `_env_bool("SWARM_LOCAL_VOLUME_PIN", True)`, but the current module does not define or import that helper. This blocks the Swarm volume-placement path before the scenario can complete. The test then separately reports the ownership mismatch described above and preserves the network.
+The implementation attempted to instantiate `docker.types.Port`, which is not part of the pinned Docker SDK 7.2.0 API. The supported SDK contract is `EndpointSpec(ports=...)`, with Engine `PortConfig` dictionaries. This is a concrete compatibility defect in the current production dependency, not a legacy runtime issue.
 
-This is a current implementation defect, not evidence that the matrix uses a legacy runtime. It must be fixed in source and the workflow rerun before any scenario can be marked verified.
+The defect was fixed in commit [501c575](https://github.com/nima-salamat/django-paas-deployer/commit/501c5752a2113af9823a5a2570dd33a787c1e966): published ports are now passed as `TargetPort`, `PublishedPort`, `Protocol` and `PublishMode` dictionaries. A focused regression test covers the generated endpoint spec.
+
+The prior `_env_bool` error was fixed in [5cd0548](https://github.com/nima-salamat/django-paas-deployer/commit/5cd05486a7111dca69dddd4797ed3748f7667d0f). The current retry for the port fix is running against commit [5940aa0](https://github.com/nima-salamat/django-paas-deployer/commit/5940aa0b1442b790520c124566f4e71844feb738); its final result has not yet been observed. Until that run completes successfully, none of the six frameworks is verified.
 
 ## Boundaries
 
