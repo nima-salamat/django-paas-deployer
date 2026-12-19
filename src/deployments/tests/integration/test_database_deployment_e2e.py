@@ -317,6 +317,8 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
     config = _database_config(platform, f"pd{uuid.uuid4().hex[:10]}", run_id=run_id)
     marker = f"persist-{uuid.uuid4().hex}"
     container_name = None
+    first_deploy = None
+    second_deploy = None
 
     try:
         tenant = User.objects.create_user(
@@ -369,17 +371,16 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
         assert network_labels.get("managed-by") == "django-paas-deployer"
         assert network_labels.get("passdeployer.test_run") == run_id, network_labels
 
-        container = client.containers.get(container_name)
-        container.reload()
+        runtime, container = _primary_swarm_task_container(client, container_name)
         labels = dict(container.labels or {})
         assert labels.get("managed-by") == "django-paas-deployer", labels
         assert labels.get("platform-type") == "DB", labels
         assert labels.get("platform") == platform, labels
         assert labels.get("passdeployer.service") == str(service.pk), labels
         assert labels.get("passdeployer.deployment") == str(first_deploy.pk), labels
-        assert (
-            (container.attrs.get("HostConfig") or {}).get("RestartPolicy") or {}
-        ).get("Name") == "unless-stopped"
+        service_state = runtime.inspect_service(container_name)
+        assert service_state is not None
+        assert service_state.restart_condition == "on-failure", service_state
 
         registry_volume = RegistryVolume.objects.get(service=service)
         docker_volume_name = registry_volume.get_docker_volume_name()
@@ -411,8 +412,7 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
             name=f"{platform}-v2",
             version=2.0,
         )
-        container = client.containers.get(container_name)
-        container.reload()
+        runtime, container = _primary_swarm_task_container(client, container_name)
         second_labels = dict(container.labels or {})
         assert second_labels.get("passdeployer.service") == str(service.pk), second_labels
         assert second_labels.get("passdeployer.deployment") == str(second_deploy.pk), second_labels
