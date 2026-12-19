@@ -80,8 +80,10 @@ class IntegratedLifecycleContractTests(unittest.TestCase):
 
     def test_selected_activation_still_occurs_after_readiness(self):
         orchestrator = self.read("deployments/core/orchestrator.py")
-        ready_marker = 'health = self.health_checker.wait_until_healthy('
-        activation = 'if self._activation_callback is not None:'
+        # In the Swarm-only lifecycle, readiness is owned by the runtime
+        # adapter and is a barrier before resource journaling and activation.
+        ready_marker = "runtime.wait_ready("
+        activation = "if self._activation_callback is not None:"
         self.assertLess(orchestrator.index(ready_marker), orchestrator.index(activation))
 
 
