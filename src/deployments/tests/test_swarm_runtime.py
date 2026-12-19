@@ -428,6 +428,60 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
             ],
         )
 
+    def test_primary_task_container_uses_inspected_task_snapshot(self):
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        runtime.client = MagicMock()
+        task = SimpleNamespace(
+            state="running",
+            desired_state="running",
+            node_id="node-1",
+            container_id="container-task-1",
+        )
+        state = SimpleNamespace(tasks=(task,))
+        container = MagicMock()
+        container.status = "running"
+        runtime.client.info.return_value = {"Swarm": {"NodeID": "node-1"}}
+        runtime.client.containers.get.return_value = container
+
+        with patch.object(runtime, "inspect_service", return_value=state) as inspect:
+            result = runtime.primary_task_container("demo")
+
+        self.assertIs(result, container)
+        inspect.assert_called_once_with("demo")
+        runtime.client.services.get.assert_not_called()
+        runtime.client.containers.get.assert_called_once_with("container-task-1")
+
+    def test_primary_task_container_skips_tasks_on_other_nodes(self):
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        runtime.client = MagicMock()
+        runtime.client.info.return_value = {"Swarm": {"NodeID": "local-node"}}
+        remote = SimpleNamespace(
+            state="running",
+            desired_state="running",
+            node_id="remote-node",
+            container_id="remote-container",
+        )
+        local = SimpleNamespace(
+            state="running",
+            desired_state="running",
+            node_id="local-node",
+            container_id="local-container",
+        )
+        container = MagicMock()
+        container.status = "running"
+        runtime.client.containers.get.return_value = container
+
+        with patch.object(
+            runtime, "inspect_service", return_value=SimpleNamespace(tasks=(remote, local))
+        ):
+            result = runtime.primary_task_container("demo")
+
+        self.assertIs(result, container)
+        self.assertEqual(
+            [call.args[0] for call in runtime.client.containers.get.call_args_list],
+            ["local-container"],
+        )
+
     def test_create_kwargs_use_fluent_bit_driver_by_default(self):
         config = _config()
         spec = compile_compose_service(config, image_ref="demo:r1")

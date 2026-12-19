@@ -4412,24 +4412,33 @@ class SwarmRuntime:
         return result
 
     def primary_task_container(self, name: str):
-        """Return the locally accessible task container, if the task is on this node."""
-        service = self.client.services.get(_validate_service_name(name))
-        tasks = service.tasks(filters={"desired-state": "running"}) or []
-        local_node_id = str(((self.client.info() or {}).get("Swarm") or {}).get("NodeID") or "")
-        for task in tasks:
-            status = task.get("Status") or {}
-            if str(status.get("State") or "").lower() != "running":
+        """Return the locally accessible running container from the inspected task snapshot.
+
+        Reuse the same unfiltered task observation as inspect_service. A
+        second Service.tasks(filters=...) request can return a different task
+        set while Swarm is replacing a task, causing callers to observe a
+        running replica but fail to locate its container.
+        """
+        state = self.inspect_service(name)
+        if state is None:
+            return None
+
+        local_node_id = str(
+            ((self.client.info() or {}).get("Swarm") or {}).get("NodeID") or ""
+        )
+        for task in state.tasks:
+            if (
+                str(task.state or "").strip().lower() != "running"
+                or str(task.desired_state or "").strip().lower() != "running"
+                or not task.container_id
+            ):
                 continue
-            task_node_id = str(task.get("NodeID") or "")
-            container_id = str((status.get("ContainerStatus") or {}).get("ContainerID") or "")
-            if not container_id:
-                continue
-            if task_node_id and local_node_id and task_node_id != local_node_id:
+            if task.node_id and local_node_id and str(task.node_id) != local_node_id:
                 continue
             try:
-                container = self.client.containers.get(container_id)
+                container = self.client.containers.get(str(task.container_id))
                 container.reload()
-                if str(getattr(container, "status", "")).lower() == "running":
+                if str(getattr(container, "status", "") or "").strip().lower() == "running":
                     return container
             except docker.errors.NotFound:
                 continue
