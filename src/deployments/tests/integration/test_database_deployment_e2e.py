@@ -165,6 +165,22 @@ def _wait_database_marker(container, platform, config, marker, *, write, timeout
     )
 
 
+def _primary_swarm_task_container(client, service_name: str):
+    """Resolve the current local task container for an owned Swarm database service."""
+    from deployments.core.swarm import SwarmRuntime
+
+    runtime = SwarmRuntime(client)
+    container = runtime.primary_task_container(service_name)
+    if container is None:
+        # Capture the authoritative service/task observation only on failure.
+        state = runtime.inspect_service(service_name)
+        raise AssertionError(
+            f"Swarm service {service_name!r} has no accessible running task container: "
+            f"{state!r}"
+        )
+    return runtime, container
+
+
 def _remove_test_network_after_drain(
     client,
     network_name: str,
