@@ -153,6 +153,14 @@ def _database_operation(container, platform: str, config: dict, marker: str, *, 
             save_result = _run(container, auth + ["SAVE"])
             if save_result != "OK":
                 raise RuntimeError(f"Redis SAVE returned {save_result!r}")
+            rdb_size = _run(
+                container,
+                ["sh", "-c", "test -s /data/dump.rdb && wc -c </data/dump.rdb"],
+            )
+            if not rdb_size.isdigit() or int(rdb_size) <= 0:
+                raise RuntimeError(
+                    f"Redis acknowledged SAVE but /data/dump.rdb is missing or empty: {rdb_size!r}"
+                )
         return _run(container, auth + ["GET", key]).strip()
 
     raise AssertionError(f"Unsupported test platform: {platform}")
@@ -180,6 +188,19 @@ def _wait_database_marker(
                 if value == marker:
                     return
                 last_error = f"expected marker {marker!r}, got {value!r}"
+                if platform == "redis":
+                    try:
+                        rdb_state = _run(
+                            container,
+                            [
+                                "sh",
+                                "-c",
+                                "if [ -s /data/dump.rdb ]; then wc -c </data/dump.rdb; else echo missing-or-empty; fi",
+                            ],
+                        )
+                    except Exception as exc:
+                        rdb_state = f"{type(exc).__name__}: {exc}"
+                    last_error += f"; /data/dump.rdb={rdb_state!r}"
         except Exception as exc:
             last_error = f"{type(exc).__name__}: {exc}"
         time.sleep(1)

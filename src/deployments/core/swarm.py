@@ -4426,50 +4426,79 @@ class SwarmRuntime:
         local_node_id = str(
             ((self.client.info() or {}).get("Swarm") or {}).get("NodeID") or ""
         )
+        service_id = str(getattr(state, "service_id", "") or "").strip()
+        service_name = str(getattr(state, "name", "") or "").strip()
         for task in state.tasks:
             if (
-                str(task.state or "").strip().lower() != "running"
-                or str(task.desired_state or "").strip().lower() != "running"
-                or not task.task_id
+                str(getattr(task, "state", "") or "").strip().lower() != "running"
+                or str(getattr(task, "desired_state", "") or "").strip().lower() != "running"
             ):
                 continue
-            task_node_id = str(task.node_id or "")
+            task_id = str(getattr(task, "task_id", "") or "").strip()
+            task_node_id = str(getattr(task, "node_id", "") or "").strip()
             if task_node_id and local_node_id and task_node_id != local_node_id:
                 continue
 
-            # Prefer the exact ContainerID reported by the Swarm task.
-            if task.container_id:
+            # A ContainerID carried by a running, desired task is authoritative.
+            # Do not reject it solely because the local container state projection
+            # is briefly behind the Swarm task state.
+            container_id = str(getattr(task, "container_id", "") or "").strip()
+            if container_id:
                 try:
-                    container = self.client.containers.get(str(task.container_id))
+                    container = self.client.containers.get(container_id)
                     container.reload()
-                    if str(getattr(container, "status", "") or "").strip().lower() == "running":
+                    local_status = str(getattr(container, "status", "") or "").strip().lower()
+                    if local_status not in {"exited", "dead", "removing"}:
                         return container
                 except docker.errors.NotFound:
                     pass
 
-            # Some Engine/task observations can report a running replica before
-            # ContainerStatus.ContainerID is populated. In that case, query
-            # only this node's local Docker containers by the immutable Swarm
-            # task ID and verify both service and task identity before return.
-            candidates = self.client.containers.list(
-                all=True,
-                filters={"label": f"com.docker.swarm.task.id={task.task_id}"},
-            )
-            for container in candidates:
+            # ContainerStatus.ContainerID can be missing while the manager has
+            # already counted a desired task as running. Discover only local
+            # containers with exact Swarm service identity; try immutable task
+            # ID first, then service ID, then deterministic service name.
+            filters = []
+            if task_id:
+                filters.append({"label": f"com.docker.swarm.task.id={task_id}"})
+            if service_id:
+                filters.append({"label": f"com.docker.swarm.service.id={service_id}"})
+            if service_name:
+                filters.append({"label": f"com.docker.swarm.service.name={service_name}"})
+
+            seen_container_ids: set[str] = set()
+            for container_filter in filters:
                 try:
-                    container.reload()
-                    labels = dict(getattr(container, "labels", None) or {})
-                    if labels.get("com.docker.swarm.task.id") != str(task.task_id):
-                        continue
-                    if labels.get("com.docker.swarm.service.id") != str(state.service_id):
-                        continue
-                    container_node_id = str(labels.get("com.docker.swarm.node.id") or "")
-                    if task_node_id and container_node_id and container_node_id != task_node_id:
-                        continue
-                    if str(getattr(container, "status", "") or "").strip().lower() == "running":
-                        return container
-                except docker.errors.NotFound:
+                    candidates = self.client.containers.list(all=True, filters=container_filter)
+                except docker.errors.DockerException:
                     continue
+                for container in candidates:
+                    container_key = str(getattr(container, "id", "") or "")
+                    if container_key and container_key in seen_container_ids:
+                        continue
+                    if container_key:
+                        seen_container_ids.add(container_key)
+                    try:
+                        container.reload()
+                        labels = dict(getattr(container, "labels", None) or {})
+                        candidate_service_id = str(labels.get("com.docker.swarm.service.id") or "")
+                        candidate_service_name = str(labels.get("com.docker.swarm.service.name") or "")
+                        if candidate_service_id and candidate_service_id != service_id:
+                            continue
+                        if candidate_service_name and candidate_service_name != service_name:
+                            continue
+                        if not candidate_service_id and candidate_service_name != service_name:
+                            continue
+                        candidate_task_id = str(labels.get("com.docker.swarm.task.id") or "")
+                        if task_id and candidate_task_id and candidate_task_id != task_id:
+                            continue
+                        candidate_node_id = str(labels.get("com.docker.swarm.node.id") or "")
+                        if task_node_id and candidate_node_id and candidate_node_id != task_node_id:
+                            continue
+                        local_status = str(getattr(container, "status", "") or "").strip().lower()
+                        if local_status not in {"exited", "dead", "removing"}:
+                            return container
+                    except docker.errors.NotFound:
+                        continue
         return None
 
     @staticmethod

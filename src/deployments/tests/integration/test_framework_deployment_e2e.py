@@ -491,10 +491,29 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
                 .values_list("details", flat=True)
             )
             pytest.fail(f"{result}\nCaptured container logs: {json.dumps(captured, default=str)}")
-        app = runtime.primary_task_container(name)
-        assert app is not None, runtime.inspect_service(name)
+        app = None
+        task_container_deadline = time.monotonic() + 30.0
+        last_task_state = None
+        while time.monotonic() < task_container_deadline:
+            app = runtime.primary_task_container(name)
+            if app is not None:
+                try:
+                    app.reload()
+                    if str(app.status or "").lower() == "running":
+                        break
+                except docker.errors.NotFound:
+                    app = None
+            last_task_state = runtime.inspect_service(name)
+            time.sleep(0.5)
+        assert app is not None, (
+            "Swarm reported a ready service but no local task container was discoverable; "
+            f"state={last_task_state!r}"
+        )
         assert _labels(app).get("passdeployer.test_run") == case
-        assert app.status == "running", app.logs(tail=150).decode(errors="replace")
+        assert str(app.status or "").lower() == "running", (
+            f"Task container never reached running state: "
+            f"status={app.status!r}, logs={app.logs(tail=150).decode(errors='replace')}"
+        )
         service_state = runtime.inspect_service(name)
         assert service_state is not None
         assert service_state.restart_condition == "on-failure"

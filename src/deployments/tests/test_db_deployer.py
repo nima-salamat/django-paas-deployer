@@ -158,6 +158,27 @@ def test_ready_app_database_deploy_propagates_application_identity_labels():
     assert kwargs["labels"]["passdeployer.process"] == "database"
 
 
+def test_redis_command_persists_rdb_on_managed_volume_and_applies_password():
+    from deployments.core.db_deployer import _redis_command
+
+    assert _redis_command({"password": "redis-secret"}) == [
+        "redis-server",
+        "--dir",
+        "/data",
+        "--dbfilename",
+        "dump.rdb",
+        "--requirepass",
+        "redis-secret",
+    ]
+    assert _redis_command({}) == [
+        "redis-server",
+        "--dir",
+        "/data",
+        "--dbfilename",
+        "dump.rdb",
+    ]
+
+
 def test_db_misroute_preserves_original_celery_owner_and_plan_authority():
     from deployments.celery.tasks import deploy
     import inspect

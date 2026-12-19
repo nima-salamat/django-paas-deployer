@@ -432,6 +432,7 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
         runtime = SwarmRuntime.__new__(SwarmRuntime)
         runtime.client = MagicMock()
         task = SimpleNamespace(
+            task_id="task-1",
             state="running",
             desired_state="running",
             node_id="node-1",
@@ -482,6 +483,48 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
         runtime.client.containers.list.assert_called_once_with(
             all=True,
             filters={"label": "com.docker.swarm.task.id=task-1"},
+        )
+
+    def test_primary_task_container_finds_local_task_by_service_name_fallback(self):
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        runtime.client = MagicMock()
+        runtime.client.info.return_value = {"Swarm": {"NodeID": "node-1"}}
+        task = SimpleNamespace(
+            task_id="task-3",
+            state="running",
+            desired_state="running",
+            node_id="node-1",
+            container_id=None,
+        )
+        container = MagicMock()
+        container.id = "container-by-service-name"
+        container.status = "running"
+        container.labels = {
+            "com.docker.swarm.service.name": "exact-service",
+            "com.docker.swarm.task.id": "task-3",
+            "com.docker.swarm.node.id": "node-1",
+        }
+        runtime.client.containers.list.side_effect = [[], [], [container]]
+
+        with patch.object(
+            runtime,
+            "inspect_service",
+            return_value=SimpleNamespace(
+                service_id="service-3",
+                name="exact-service",
+                tasks=(task,),
+            ),
+        ):
+            result = runtime.primary_task_container("exact-service")
+
+        self.assertIs(result, container)
+        self.assertEqual(
+            [call.kwargs["filters"] for call in runtime.client.containers.list.call_args_list],
+            [
+                {"label": "com.docker.swarm.task.id=task-3"},
+                {"label": "com.docker.swarm.service.id=service-3"},
+                {"label": "com.docker.swarm.service.name=exact-service"},
+            ],
         )
 
     def test_primary_task_container_rejects_task_label_from_another_service(self):

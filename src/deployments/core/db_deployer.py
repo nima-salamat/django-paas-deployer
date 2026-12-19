@@ -466,6 +466,21 @@ def _redis_env(cfg: dict[str, Any]) -> dict[str, str]:
     return {}
 
 
+def _redis_command(cfg: dict[str, Any]) -> list[str]:
+    """Start Redis with its RDB file on the registry-backed /data volume."""
+    command = [
+        "redis-server",
+        "--dir",
+        "/data",
+        "--dbfilename",
+        "dump.rdb",
+    ]
+    password = _clean(cfg.get("password"))
+    if password:
+        command.extend(["--requirepass", password])
+    return command
+
+
 def _oracle_env(cfg: dict[str, Any]) -> dict[str, str]:
     password = _clean(cfg.get("password"))
 
@@ -2414,21 +2429,7 @@ class DBDeployer:
         # Redis command
         # ====================================================================
 
-        command = None
-
-        if platform == "redis":
-
-            redis_password = _clean(
-                cfg.get("password")
-            )
-
-            if redis_password:
-
-                command = [
-                    "redis-server",
-                    "--requirepass",
-                    redis_password,
-                ]
+        command = _redis_command(cfg) if platform == "redis" else None
 
         # ====================================================================
         # 7. Ports
