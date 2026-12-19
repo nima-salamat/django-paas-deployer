@@ -303,6 +303,58 @@ def _remove_test_network_after_drain(
         network.reload()
 
 
+def _swarm_task_container_diagnostics(client, state, *, log_tail: int = 80) -> list[dict]:
+    """Capture exact Swarm task/container evidence when no healthy task is found."""
+    diagnostics = []
+    for task in getattr(state, "tasks", ()) or ():
+        row = {
+            "task_id": str(getattr(task, "task_id", "") or ""),
+            "desired_state": str(getattr(task, "desired_state", "") or ""),
+            "state": str(getattr(task, "state", "") or ""),
+            "node_id": str(getattr(task, "node_id", "") or ""),
+            "container_id": str(getattr(task, "container_id", "") or ""),
+            "error": str(getattr(task, "error", "") or ""),
+            "message": str(getattr(task, "message", "") or ""),
+            "exit_code": getattr(task, "exit_code", None),
+        }
+        container_id = row["container_id"]
+        if container_id:
+            try:
+                container = client.containers.get(container_id)
+                container.reload()
+                attrs = getattr(container, "attrs", {}) or {}
+                config = attrs.get("Config") or {}
+                labels = dict(config.get("Labels") or {})
+                row["container_status"] = str(getattr(container, "status", "") or "")
+                row["container_state"] = dict(attrs.get("State") or {})
+                row["swarm_labels"] = {
+                    key: labels.get(key)
+                    for key in (
+                        "com.docker.swarm.task.id",
+                        "com.docker.swarm.service.id",
+                        "com.docker.swarm.service.name",
+                        "com.docker.swarm.node.id",
+                    )
+                    if labels.get(key) is not None
+                }
+                raw_logs = container.logs(
+                    stdout=True,
+                    stderr=True,
+                    tail=max(1, int(log_tail)),
+                )
+                row["container_logs"] = (
+                    raw_logs.decode("utf-8", "replace")
+                    if isinstance(raw_logs, bytes)
+                    else str(raw_logs or "")
+                )[-12000:]
+            except docker.errors.NotFound:
+                row["container_lookup"] = "not-found-on-connected-daemon"
+            except Exception as exc:
+                row["container_diagnostic_error"] = f"{type(exc).__name__}: {exc}"
+        diagnostics.append(row)
+    return diagnostics
+
+
 def _assert_app_volume_file(container, path, value, *, create=False):
     """Write/read a marker on the registry-backed application volume."""
     command = "mkdir -p /data && "
@@ -505,10 +557,12 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
                     app = None
             last_task_state = runtime.inspect_service(name)
             time.sleep(0.5)
-        assert app is not None, (
-            "Swarm reported a ready service but no local task container was discoverable; "
-            f"state={last_task_state!r}"
-        )
+        if app is None:
+            pytest.fail(
+                "Swarm reported a ready service but no local task container was discoverable. "
+                f"state={last_task_state!r}; "
+                f"task_containers={_swarm_task_container_diagnostics(client, last_task_state)!r}"
+            )
         assert _labels(app).get("passdeployer.test_run") == case
         assert str(app.status or "").lower() == "running", (
             f"Task container never reached running state: "
@@ -672,6 +726,10 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         delete_service_with_runtime_cleanup(service.pk)
         assert not Service.objects.filter(pk=service.pk).exists()
         assert runtime.inspect_service(name) is None
+        assert runtime.service_names_for_service(str(service.pk)) == []
+        assert not RegistryVolume.objects.filter(pk=registry_volume_record.pk).exists()
+        with pytest.raises(docker.errors.NotFound):
+            client.volumes.get(registry_volume_source)
     finally:
         failures = []
         # Remove any partially-created application service group first. The

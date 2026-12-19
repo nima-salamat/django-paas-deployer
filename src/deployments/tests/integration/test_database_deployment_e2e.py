@@ -212,6 +212,58 @@ def _wait_database_marker(
     )
 
 
+def _swarm_task_container_diagnostics(client, state, *, log_tail: int = 80) -> list[dict]:
+    """Capture exact Swarm task/container evidence when no healthy task is found."""
+    diagnostics = []
+    for task in getattr(state, "tasks", ()) or ():
+        row = {
+            "task_id": str(getattr(task, "task_id", "") or ""),
+            "desired_state": str(getattr(task, "desired_state", "") or ""),
+            "state": str(getattr(task, "state", "") or ""),
+            "node_id": str(getattr(task, "node_id", "") or ""),
+            "container_id": str(getattr(task, "container_id", "") or ""),
+            "error": str(getattr(task, "error", "") or ""),
+            "message": str(getattr(task, "message", "") or ""),
+            "exit_code": getattr(task, "exit_code", None),
+        }
+        container_id = row["container_id"]
+        if container_id:
+            try:
+                container = client.containers.get(container_id)
+                container.reload()
+                attrs = getattr(container, "attrs", {}) or {}
+                config = attrs.get("Config") or {}
+                labels = dict(config.get("Labels") or {})
+                row["container_status"] = str(getattr(container, "status", "") or "")
+                row["container_state"] = dict(attrs.get("State") or {})
+                row["swarm_labels"] = {
+                    key: labels.get(key)
+                    for key in (
+                        "com.docker.swarm.task.id",
+                        "com.docker.swarm.service.id",
+                        "com.docker.swarm.service.name",
+                        "com.docker.swarm.node.id",
+                    )
+                    if labels.get(key) is not None
+                }
+                raw_logs = container.logs(
+                    stdout=True,
+                    stderr=True,
+                    tail=max(1, int(log_tail)),
+                )
+                row["container_logs"] = (
+                    raw_logs.decode("utf-8", "replace")
+                    if isinstance(raw_logs, bytes)
+                    else str(raw_logs or "")
+                )[-12000:]
+            except docker.errors.NotFound:
+                row["container_lookup"] = "not-found-on-connected-daemon"
+            except Exception as exc:
+                row["container_diagnostic_error"] = f"{type(exc).__name__}: {exc}"
+        diagnostics.append(row)
+    return diagnostics
+
+
 def _primary_swarm_task_container(client, service_name: str):
     """Resolve the current local task container for an owned Swarm database service."""
     from deployments.core.swarm import SwarmRuntime
@@ -222,8 +274,9 @@ def _primary_swarm_task_container(client, service_name: str):
         # Capture the authoritative service/task observation only on failure.
         state = runtime.inspect_service(service_name)
         raise AssertionError(
-            f"Swarm service {service_name!r} has no accessible running task container: "
-            f"{state!r}"
+            f"Swarm service {service_name!r} has no accessible running task container. "
+            f"state={state!r}; "
+            f"task_containers={_swarm_task_container_diagnostics(client, state)!r}"
         )
     return runtime, container
 
