@@ -131,17 +131,43 @@ def _database_operation(container, platform: str, config: dict, marker: str, *, 
 
     if platform == "redis":
         key = f"passdeployer:e2e:{marker}"
-        auth = ["redis-cli", "--no-auth-warning", "-a", password]
+        auth = [
+            "redis-cli",
+            "--raw",
+            "--no-auth-warning",
+            "-h",
+            "127.0.0.1",
+            "-p",
+            "6379",
+            "-a",
+            password,
+        ]
         if write:
-            _run(container, auth + ["SET", key, marker])
-            # Force an RDB snapshot before the container is removed/recreated.
-            _run(container, auth + ["SAVE"])
+            ping = _run(container, auth + ["PING"])
+            if ping != "PONG":
+                raise RuntimeError(f"Redis authenticated PING returned {ping!r}")
+            set_result = _run(container, auth + ["SET", key, marker])
+            if set_result != "OK":
+                raise RuntimeError(f"Redis SET returned {set_result!r}")
+            # Force an RDB snapshot before the task is stopped/recreated.
+            save_result = _run(container, auth + ["SAVE"])
+            if save_result != "OK":
+                raise RuntimeError(f"Redis SAVE returned {save_result!r}")
         return _run(container, auth + ["GET", key]).strip()
 
     raise AssertionError(f"Unsupported test platform: {platform}")
 
 
-def _wait_database_marker(container, platform, config, marker, *, write, timeout=180):
+def _wait_database_marker(
+    container,
+    platform,
+    config,
+    marker,
+    *,
+    write,
+    phase: str,
+    timeout=180,
+):
     deadline = time.monotonic() + timeout
     last_error = None
     while time.monotonic() < deadline:
@@ -159,7 +185,7 @@ def _wait_database_marker(container, platform, config, marker, *, write, timeout
         time.sleep(1)
     container.reload()
     raise AssertionError(
-        f"{platform} never returned its persisted marker: {last_error}\n"
+        f"{platform} {phase} never returned its persisted marker: {last_error}\n"
         f"state={container.attrs.get('State')}\n"
         f"logs={container.logs(tail=120).decode('utf-8', 'replace')}"
     )
@@ -413,7 +439,14 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
             for mount in (container.attrs.get("Mounts") or [])
         ), container.attrs.get("Mounts")
 
-        _wait_database_marker(container, platform, config, marker, write=True)
+        _wait_database_marker(
+            container,
+            platform,
+            config,
+            marker,
+            write=True,
+            phase="initial-write",
+        )
 
         # Stop through the actual service lifecycle worker. The registry row
         # and named Docker volume must remain present for the next deployment.
@@ -432,8 +465,21 @@ def test_database_service_deploys_persists_and_cleans_up_via_paas_lifecycle(plat
         second_labels = dict(container.labels or {})
         assert second_labels.get("passdeployer.service") == str(service.pk), second_labels
         assert second_labels.get("passdeployer.deployment") == str(second_deploy.pk), second_labels
+        second_mounts = container.attrs.get("Mounts") or []
+        assert any(
+            mount.get("Destination") == _DATA_PATHS[platform]
+            and mount.get("Name") == docker_volume_name
+            for mount in second_mounts
+        ), second_mounts
         assert client.volumes.get(docker_volume_name) is not None
-        _wait_database_marker(container, platform, config, marker, write=False)
+        _wait_database_marker(
+            container,
+            platform,
+            config,
+            marker,
+            write=False,
+            phase="after-redeploy",
+        )
 
         StopService().execute(service.pk)
         service.refresh_from_db()
