@@ -798,6 +798,19 @@ def test_cached_laravel_frontend_stage_sees_composer_vendor():
     assert "/var/www/html/" in out
 
 
+def test_laravel_infers_mysql_when_external_database_host_is_injected():
+    d = load_dockerfile_module()
+    script = d._php_entrypoint_script(
+        is_laravel=True,
+        schema_files=[],
+        doc_root_rel="public",
+    )
+
+    assert script.count('if [ -n "$DB_HOST" ]; then DB_CONN="mysql"; else DB_CONN="sqlite"; fi') == 2
+    assert script.index('DB_CONN="mysql"') < script.index("wait_for_db")
+    assert 'export DB_CONNECTION="$DB_CONN"' in script
+
+
 def test_laravel_migration_failure_is_fatal_before_apache():
     d = load_dockerfile_module()
     script = d._php_entrypoint_script(

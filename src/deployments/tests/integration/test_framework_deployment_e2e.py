@@ -230,6 +230,17 @@ def _wait_http(url, *, timeout=45):
     raise AssertionError(f"HTTP readiness timeout for {url}: {last_error}")
 
 
+def _wait_http_with_swarm_diagnostics(runtime, client, service_name, url, *, timeout=60):
+    try:
+        return _wait_http(url, timeout=timeout)
+    except AssertionError as exc:
+        state = runtime.inspect_service(service_name)
+        pytest.fail(
+            f"{exc}; swarm_state={state!r}; "
+            f"task_containers={_swarm_task_container_diagnostics(client, state)!r}"
+        )
+
+
 def _published_url(client, service_name, target_port):
     service = client.services.get(service_name)
     service.reload()
@@ -529,6 +540,9 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         })
         if framework == "django":
             env["DJANGO_SETTINGS_MODULE"] = "config.settings"
+        if framework == "laravel":
+            # Make the MariaDB contract explicit in the integration fixture.
+            env["DB_CONNECTION"] = "mysql"
         deployment = Deploy.objects.create(name=name[:50], service=service, version="1.00")
         dockerfile = (
             "FROM php:8.3-apache\nCOPY . /var/www/html\n"
@@ -584,7 +598,9 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         assert service_state is not None
         assert service_state.restart_condition == "on-failure"
         base = _published_url(client, name, port)
-        initial_health = _wait_http(base+"/health", timeout=60)
+        initial_health = _wait_http_with_swarm_diagnostics(
+            runtime, client, name, base + "/health", timeout=60
+        )
         assert initial_health["status"] == "ok" and initial_health["marker"] == marker
         app_volume = client.volumes.get(registry_volume_source)
         app_volume.reload()
@@ -643,7 +659,9 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         assert service.desired_state == "running" and service.task_id is None
         app = _wait_local_swarm_task_container(runtime, client, name)
         base = _published_url(client, name, port)
-        restarted_health = _wait_http(base+"/health")
+        restarted_health = _wait_http_with_swarm_diagnostics(
+            runtime, client, name, base + "/health"
+        )
         assert restarted_health["marker"] == marker
         if framework == "fastapi":
             assert restarted_health["boot"] != initial_health["boot"]
@@ -686,7 +704,9 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         app = _wait_local_swarm_task_container(runtime, client, name)
         assert _labels(app).get("passdeployer.test_run") == case
         base = _published_url(client, name, port)
-        health = _wait_http(base+"/health")
+        health = _wait_http_with_swarm_diagnostics(
+            runtime, client, name, base + "/health"
+        )
         assert health["status"] == "redeployed" and health["marker"] == marker + "-v2", health
         assert _http(base+"/db")["database"] == marker
         _assert_app_volume_file(app, app_volume_marker, marker)
@@ -712,7 +732,9 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
         assert failed_result.rollback_performed and not failed_result.rollback_failed, failed_result
         app = _wait_local_swarm_task_container(runtime, client, name)
         base = _published_url(client, name, port)
-        restored_health = _wait_http(base+"/health")
+        restored_health = _wait_http_with_swarm_diagnostics(
+            runtime, client, name, base + "/health"
+        )
         # Swarm rollback restores the previously healthy service spec/image.
         # The boot UUID is process identity, not release identity.
         assert restored_health["status"] == health["status"], restored_health
