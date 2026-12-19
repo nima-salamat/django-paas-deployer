@@ -11,6 +11,7 @@ import os
 import re
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import uuid
 import zipfile
@@ -224,8 +225,23 @@ def _wait_http(url, *, timeout=45):
     while time.monotonic() < deadline:
         try:
             return _http(url)
+        except urllib.error.HTTPError as exc:
+            try:
+                raw_body = exc.read()
+                response_body = (
+                    raw_body.decode("utf-8", "replace")
+                    if isinstance(raw_body, bytes)
+                    else str(raw_body or "")
+                )
+            except Exception as read_exc:
+                response_body = f"<could not read response body: {read_exc}>"
+            last_error = (
+                f"{type(exc).__name__}: {exc}; "
+                f"response_body={response_body[-4000:]}"
+            )
+            time.sleep(0.5)
         except (OSError, urllib.error.URLError) as exc:
-            last_error = exc
+            last_error = f"{type(exc).__name__}: {exc}"
             time.sleep(0.5)
     raise AssertionError(f"HTTP readiness timeout for {url}: {last_error}")
 
@@ -358,6 +374,30 @@ def _swarm_task_container_diagnostics(client, state, *, log_tail: int = 80) -> l
                     if isinstance(raw_logs, bytes)
                     else str(raw_logs or "")
                 )[-12000:]
+                # Application-level errors (notably Laravel's bootstrap and
+                # exception logs) are written to files rather than Docker's
+                # stdout/stderr. Read only known, fixed diagnostic paths.
+                try:
+                    probe = container.exec_run(
+                        [
+                            "/bin/sh",
+                            "-lc",
+                            "for f in /app/storage/logs/laravel.log "
+                            "/var/log/apache2/error.log /var/log/php_errors.log; do "
+                            "if [ -r \"$f\" ]; then echo \"--- $f ---\"; "
+                            "tail -n 60 \"$f\"; fi; done",
+                        ]
+                    )
+                    raw_probe = getattr(probe, "output", b"")
+                    row["application_logs"] = (
+                        raw_probe.decode("utf-8", "replace")
+                        if isinstance(raw_probe, bytes)
+                        else str(raw_probe or "")
+                    )[-12000:]
+                except Exception as probe_exc:
+                    row["application_logs_error"] = (
+                        f"{type(probe_exc).__name__}: {probe_exc}"
+                    )
             except docker.errors.NotFound:
                 row["container_lookup"] = "not-found-on-connected-daemon"
             except Exception as exc:
