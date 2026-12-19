@@ -4430,18 +4430,46 @@ class SwarmRuntime:
             if (
                 str(task.state or "").strip().lower() != "running"
                 or str(task.desired_state or "").strip().lower() != "running"
-                or not task.container_id
+                or not task.task_id
             ):
                 continue
-            if task.node_id and local_node_id and str(task.node_id) != local_node_id:
+            task_node_id = str(task.node_id or "")
+            if task_node_id and local_node_id and task_node_id != local_node_id:
                 continue
-            try:
-                container = self.client.containers.get(str(task.container_id))
-                container.reload()
-                if str(getattr(container, "status", "") or "").strip().lower() == "running":
-                    return container
-            except docker.errors.NotFound:
-                continue
+
+            # Prefer the exact ContainerID reported by the Swarm task.
+            if task.container_id:
+                try:
+                    container = self.client.containers.get(str(task.container_id))
+                    container.reload()
+                    if str(getattr(container, "status", "") or "").strip().lower() == "running":
+                        return container
+                except docker.errors.NotFound:
+                    pass
+
+            # Some Engine/task observations can report a running replica before
+            # ContainerStatus.ContainerID is populated. In that case, query
+            # only this node's local Docker containers by the immutable Swarm
+            # task ID and verify both service and task identity before return.
+            candidates = self.client.containers.list(
+                all=True,
+                filters={"label": f"com.docker.swarm.task.id={task.task_id}"},
+            )
+            for container in candidates:
+                try:
+                    container.reload()
+                    labels = dict(getattr(container, "labels", None) or {})
+                    if labels.get("com.docker.swarm.task.id") != str(task.task_id):
+                        continue
+                    if labels.get("com.docker.swarm.service.id") != str(state.service_id):
+                        continue
+                    container_node_id = str(labels.get("com.docker.swarm.node.id") or "")
+                    if task_node_id and container_node_id and container_node_id != task_node_id:
+                        continue
+                    if str(getattr(container, "status", "") or "").strip().lower() == "running":
+                        return container
+                except docker.errors.NotFound:
+                    continue
         return None
 
     @staticmethod

@@ -451,6 +451,68 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
         runtime.client.services.get.assert_not_called()
         runtime.client.containers.get.assert_called_once_with("container-task-1")
 
+    def test_primary_task_container_finds_local_task_by_swarm_labels_when_container_id_missing(self):
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        runtime.client = MagicMock()
+        runtime.client.info.return_value = {"Swarm": {"NodeID": "node-1"}}
+        task = SimpleNamespace(
+            task_id="task-1",
+            state="running",
+            desired_state="running",
+            node_id="node-1",
+            container_id=None,
+        )
+        container = MagicMock()
+        container.status = "running"
+        container.labels = {
+            "com.docker.swarm.task.id": "task-1",
+            "com.docker.swarm.service.id": "service-1",
+            "com.docker.swarm.node.id": "node-1",
+        }
+        runtime.client.containers.list.return_value = [container]
+
+        with patch.object(
+            runtime,
+            "inspect_service",
+            return_value=SimpleNamespace(service_id="service-1", tasks=(task,)),
+        ):
+            result = runtime.primary_task_container("demo")
+
+        self.assertIs(result, container)
+        runtime.client.containers.list.assert_called_once_with(
+            all=True,
+            filters={"label": "com.docker.swarm.task.id=task-1"},
+        )
+
+    def test_primary_task_container_rejects_task_label_from_another_service(self):
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+        runtime.client = MagicMock()
+        runtime.client.info.return_value = {"Swarm": {"NodeID": "node-1"}}
+        task = SimpleNamespace(
+            task_id="task-2",
+            state="running",
+            desired_state="running",
+            node_id="node-1",
+            container_id=None,
+        )
+        wrong = MagicMock()
+        wrong.status = "running"
+        wrong.labels = {
+            "com.docker.swarm.task.id": "task-2",
+            "com.docker.swarm.service.id": "other-service",
+            "com.docker.swarm.node.id": "node-1",
+        }
+        runtime.client.containers.list.return_value = [wrong]
+
+        with patch.object(
+            runtime,
+            "inspect_service",
+            return_value=SimpleNamespace(service_id="wanted-service", tasks=(task,)),
+        ):
+            result = runtime.primary_task_container("demo")
+
+        self.assertIsNone(result)
+
     def test_primary_task_container_skips_tasks_on_other_nodes(self):
         runtime = SwarmRuntime.__new__(SwarmRuntime)
         runtime.client = MagicMock()
