@@ -393,6 +393,41 @@ class SwarmRuntimeCompilerTests(unittest.TestCase):
         self.assertEqual(limits["cpu"], 1.5)
         self.assertEqual(limits["memory_mb"], 768)
 
+    def test_create_kwargs_builds_endpoint_ports_with_supported_sdk_shape(self):
+        config = _config(
+            endpoints=[
+                EndpointSpec(
+                    name="https",
+                    target_port=8443,
+                    published_port=18443,
+                    exposure="public",
+                    protocol="tcp",
+                )
+            ]
+        )
+        spec = compile_compose_service(config, image_ref="demo:r1")
+        runtime = SwarmRuntime.__new__(SwarmRuntime)
+
+        with patch.dict("os.environ", {"LOG_INGEST_ENABLED": "0"}, clear=False), \
+             patch.object(runtime, "_apply_local_volume_pin", return_value=[]):
+            kwargs = runtime._create_kwargs(
+                config,
+                image_ref="demo:r1",
+                compose_spec=spec,
+            )
+
+        self.assertEqual(
+            kwargs["endpoint_spec"]["Ports"],
+            [
+                {
+                    "TargetPort": 8443,
+                    "PublishedPort": 18443,
+                    "Protocol": "tcp",
+                    "PublishMode": "ingress",
+                }
+            ],
+        )
+
     def test_create_kwargs_use_fluent_bit_driver_by_default(self):
         config = _config()
         spec = compile_compose_service(config, image_ref="demo:r1")

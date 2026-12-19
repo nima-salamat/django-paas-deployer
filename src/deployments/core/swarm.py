@@ -2615,13 +2615,15 @@ class SwarmRuntime:
                 )
             )
 
+        # Docker SDK 7.x exposes EndpointSpec but has no docker.types.Port.
+        # EndpointSpec accepts the Engine PortConfig dictionaries directly.
         ports = [
-            docker.types.Port(
-                target_port=int(raw["target"]),
-                published_port=int(raw["published"]),
-                protocol=str(raw["protocol"]),
-                mode=str(raw["mode"]),
-            )
+            {
+                "TargetPort": int(raw["target"]),
+                "PublishedPort": int(raw["published"]),
+                "Protocol": str(raw["protocol"]),
+                "PublishMode": str(raw["mode"]),
+            }
             for raw in (service_doc.get("ports") or ())
         ]
         endpoint_spec = EndpointSpec(ports=ports) if ports else None
