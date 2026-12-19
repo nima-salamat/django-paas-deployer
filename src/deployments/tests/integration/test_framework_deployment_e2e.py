@@ -245,6 +245,64 @@ def _published_url(client, service_name, target_port):
     return f"http://127.0.0.1:{published[0]}"
 
 
+def _remove_test_network_after_drain(
+    client,
+    network_name: str,
+    *,
+    test_run_id: str,
+    timeout: float = 20.0,
+) -> None:
+    """Remove only this run's network after Swarm has detached its endpoints.
+
+    Swarm service removal and overlay-network endpoint cleanup are asynchronous.
+    Poll the network's live inspection state for a bounded interval; never
+    force-disconnect an endpoint or remove a network while attachments remain.
+    """
+    try:
+        network = client.networks.get(str(network_name))
+    except docker.errors.NotFound:
+        return
+
+    network.reload()
+    deadline = time.monotonic() + max(float(timeout), 0.0)
+    while True:
+        attrs = network.attrs or {}
+        labels = dict(attrs.get("Labels") or {})
+        if (
+            labels.get("managed-by") != "django-paas-deployer"
+            or labels.get("passdeployer.test_run") != str(test_run_id)
+        ):
+            raise AssertionError(
+                "test network ownership mismatch; resource preserved: "
+                f"name={network_name!r}, labels={labels!r}"
+            )
+
+        attachments = dict(attrs.get("Containers") or {})
+        if not attachments:
+            network.remove()
+            return
+
+        if time.monotonic() >= deadline:
+            # Include only Docker endpoint metadata needed to identify why
+            # cleanup did not converge; do not disconnect or delete by name.
+            remaining = {
+                str(container_id): {
+                    key: str(details.get(key) or "")
+                    for key in ("Name", "EndpointID", "IPv4Address", "IPv6Address")
+                }
+                for container_id, details in attachments.items()
+                if isinstance(details, dict)
+            }
+            raise AssertionError(
+                "owned test network still has endpoints after the drain timeout; "
+                f"resource preserved: name={network_name!r}, "
+                f"timeout_seconds={float(timeout)}, endpoints={remaining!r}"
+            )
+
+        time.sleep(0.25)
+        network.reload()
+
+
 def _assert_app_volume_file(container, path, value, *, create=False):
     """Write/read a marker on the registry-backed application volume."""
     command = "mkdir -p /data && "
@@ -640,13 +698,12 @@ def test_framework_deploys_through_real_orchestrator(framework, server_type, eng
                 failures.append(f"owned db volume: {exc}")
         if network is not None:
             try:
-                network.reload()
-                if network.attrs.get("Labels",{}).get("passdeployer.test_run") == case and not network.attrs.get("Containers"):
-                    network.remove()
-                elif network.attrs.get("Labels",{}).get("passdeployer.test_run") != case:
-                    failures.append("network ownership mismatch; preserved")
-                else:
-                    failures.append("owned network still attached; preserved")
+                _remove_test_network_after_drain(
+                    client,
+                    network.name,
+                    test_run_id=case,
+                    timeout=20.0,
+                )
             except docker.errors.NotFound:
                 pass
             except Exception as exc:
