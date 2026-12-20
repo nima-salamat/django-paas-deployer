@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -25,6 +26,8 @@ class DeploymentSelectionAndStartAPITests(TestCase):
             email="selection-owner@example.invalid",
             password="password123",
         )
+        self.owner.balance = Decimal("10.000")
+        self.owner.save(update_fields=["balance"])
         self.other = User.objects.create_user(
             username="selection-other",
             email="selection-other@example.invalid",
@@ -249,6 +252,28 @@ class DeploymentSelectionAndStartAPITests(TestCase):
         self.assertEqual(self.service.selected_deploy_id, self.active_deploy.pk)
         self.assertIsNone(self.service.candidate_deploy_id)
         self.assertEqual(self.service.lifecycle_generation, 7)
+
+    def test_explicit_start_rejects_empty_prepaid_balance_without_mutating_lifecycle(self):
+        self.owner.balance = Decimal("0.000")
+        self.owner.save(update_fields=["balance"])
+
+        with (
+            patch("deploy.apis.deploy_task.apply_async") as app_task,
+            patch("deploy.apis.run_db_deploy.apply_async") as db_task,
+        ):
+            response = self.start()
+
+        self.assertEqual(response.status_code, 402, response.content)
+        self.assertEqual(response.json()["code"], "INSUFFICIENT_BALANCE")
+        app_task.assert_not_called()
+        db_task.assert_not_called()
+
+        self.service.refresh_from_db()
+        self.candidate.refresh_from_db()
+        self.assertEqual(self.service.status, SERVICE_STATUS_CHOICES.RUNNING)
+        self.assertEqual(self.service.desired_state, "running")
+        self.assertEqual(self.service.lifecycle_generation, 7)
+        self.assertEqual(self.candidate.status, DeploymentStatusChoices.SUCCEEDED)
 
     def test_explicit_start_queues_application_task_and_initializes_fences(self):
         with (

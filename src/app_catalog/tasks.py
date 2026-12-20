@@ -129,6 +129,19 @@ def gate_application_service(self, instance_id: str, service_key: str):
         if binding.dispatch_task_id != str(self.request.id):
             return
         try:
+            from services.billing import service_has_start_credit
+
+            if not service_has_start_credit(binding.service):
+                binding.dispatched_at = None
+                binding.dispatch_task_id = ""
+                binding.save(update_fields=["dispatched_at", "dispatch_task_id"])
+                _mark_instance_failed(
+                    instance_id,
+                    "The service owner has no credit. Add credit before starting this paid service.",
+                    "INSUFFICIENT_BALANCE",
+                )
+                return
+
             _loaded_instance, plan = ApplicationStackExecutor(instance_id)._load()
             service_spec = plan.service(service_key)
             deps = list(service_spec.dependencies or ())

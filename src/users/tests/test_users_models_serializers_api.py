@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -43,6 +44,23 @@ class UserModelAndSerializerTests(TestCase):
         user.refresh_from_db()
         receipt.refresh_from_db()
         self.assertEqual(str(user.balance), "125.500")
+        self.assertEqual(receipt.status, "PAYED")
+
+
+    def test_receipt_change_balance_is_idempotent_when_called_twice(self):
+        user = User.objects.create_user(
+            username="payer-once",
+            email="payer-once@example.com",
+            password="password123",
+        )
+        receipt = Receipt.objects.create(user=user, amount="12.345")
+
+        Receipt.change_balance(receipt)
+        Receipt.change_balance(receipt)
+
+        user.refresh_from_db()
+        receipt.refresh_from_db()
+        self.assertEqual(user.balance, Decimal("12.345"))
         self.assertEqual(receipt.status, "PAYED")
 
     def test_profile_limit_is_five(self):

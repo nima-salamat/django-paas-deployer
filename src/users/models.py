@@ -115,15 +115,32 @@ class Receipt(models.Model):
     
     @classmethod
     def change_balance(cls, receipt):
+        """Apply a receipt once, serialized with concurrent service debits."""
         with transaction.atomic():
-            user = receipt.user
-            # Newly-created model instances may still hold the integer field
-            # default (0), while unsaved DecimalField input can remain a string
-            # on the Receipt instance. Normalize both operands before addition.
-            user.balance = Decimal(str(user.balance or 0)) + Decimal(str(receipt.amount or 0))
+            locked_receipt = (
+                cls.objects.select_for_update().get(pk=receipt.pk)
+                if receipt.pk
+                else receipt
+            )
+            if locked_receipt.status == PaymentChoices.PAYED:
+                receipt.status = locked_receipt.status
+                return
+
+            user = User.objects.select_for_update().get(pk=locked_receipt.user_id)
+            # Locking the account row prevents a top-up from overwriting a
+            # concurrent runtime debit.
+            user.balance = (
+                Decimal(str(user.balance or 0))
+                + Decimal(str(locked_receipt.amount or 0))
+            )
+            user.save(update_fields=["balance"])
+
+            locked_receipt.status = PaymentChoices.PAYED
+            if locked_receipt.pk:
+                locked_receipt.save(update_fields=["status", "updated_at"])
+            else:
+                locked_receipt.save()
             receipt.status = PaymentChoices.PAYED
-            user.save()
-            receipt.save()
     
 
 class Profile(models.Model):

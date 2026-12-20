@@ -449,6 +449,22 @@ class DeployService:
                 project_service=False,
             )
             return
+
+        # Credit is checked again inside the execution worker. The API guard
+        # may have passed before this task sat in the broker queue while other
+        # services consumed the same account balance.
+        from services.billing import service_has_start_credit
+        if not service_has_start_credit(deploy_item.service):
+            raise DeploymentValidationError(
+                "The service owner no longer has available credit for this paid runtime.",
+                stage="billing",
+                code="INSUFFICIENT_BALANCE",
+                user_message="The service owner has no available credit. Add credit before starting this paid service.",
+                details={
+                    "service_id": str(service_id),
+                    "reason": "insufficient_balance",
+                },
+            )
         container_name = deploy_item.service.get_docker_service_name()
         state_tracker = DjangoDeploymentState(deploy_item)
         StateManager.heartbeat_deploy(deploy_item.pk, task_id=task_id, stage="starting")

@@ -471,6 +471,17 @@ def admin_start_service_apiview(request):
                     },
                     status=status.HTTP_409_CONFLICT,
                 )
+
+            from services.billing import service_has_start_credit
+            if not service_has_start_credit(service_item):
+                return Response(
+                    {
+                        "result": "error",
+                        "code": "INSUFFICIENT_BALANCE",
+                        "detail": _("The service owner has no available credit. Add credit before starting this paid service."),
+                    },
+                    status=status.HTTP_402_PAYMENT_REQUIRED,
+                )
             deploy_item = get_active_deploy(service_item)
             if deploy_item is None:
                 return Response(

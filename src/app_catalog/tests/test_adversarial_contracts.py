@@ -114,3 +114,14 @@ def test_catalog_gate_routes_database_children_to_the_database_worker():
     assert '.select_related("deploy", "service__plan", "instance")' in gate
     assert "child_task = run_db_deploy if platform in DB_PLATFORMS else deploy_task" in gate
     assert 'queue="deployments"' in gate
+
+
+def test_catalog_gate_checks_service_owner_credit_before_dispatch():
+    text = (ROOT / "app_catalog" / "tasks.py").read_text("utf-8")
+    gate = text.split("def gate_application_service", 1)[1].split(
+        "def advance_application_service", 1
+    )[0]
+    assert "service_has_start_credit(binding.service)" in gate
+    assert '"INSUFFICIENT_BALANCE"' in gate
+    assert "binding.dispatched_at = None" in gate
+    assert "child_task.apply_async" in gate

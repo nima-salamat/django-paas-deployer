@@ -263,7 +263,23 @@ def _queue_deploy_start(request, deploy):
             )
 
     with transaction.atomic():
-        service = Service.objects.select_for_update().get(pk=deploy.service_id)
+        service = (
+            Service.objects.select_for_update()
+            .select_related("plan")
+            .get(pk=deploy.service_id)
+        )
+        from services.billing import service_has_start_credit
+
+        if not service_has_start_credit(service):
+            return Response(
+                {
+                    "result": "error",
+                    "code": "INSUFFICIENT_BALANCE",
+                    "detail": _("Your available credit is exhausted. Add credit before starting this paid service."),
+                },
+                status=status.HTTP_402_PAYMENT_REQUIRED,
+            )
+
         if service.status in (
             SERVICE_STATUS_CHOICES.QUEUED,
             SERVICE_STATUS_CHOICES.DEPLOYING,

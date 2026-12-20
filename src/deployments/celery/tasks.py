@@ -1922,6 +1922,7 @@ def _run_db_deploy_locked(self, deploy_id: str | int, force_reinit: bool = False
     container_name = service.get_docker_service_name()
     platform = _resolve_platform(deploy)
 
+
     if platform not in DB_PLATFORMS:
         msg = (
             f"Platform '{platform}' is not a supported DB platform. "
@@ -1941,6 +1942,30 @@ def _run_db_deploy_locked(self, deploy_id: str | int, force_reinit: bool = False
             update_fields={"task_id": None, "deploy_started": None},
         )
         return
+
+    # A queued task can outlive the account credit that authorized its API
+    # request. Refuse to launch Docker workloads when that credit is gone.
+    from services.billing import service_has_start_credit
+    if not service_has_start_credit(service):
+        message = "The service owner has no available credit. Add credit before starting this paid service."
+        _mark_failure(
+            deploy,
+            service,
+            message,
+            stage="billing",
+            details={
+                "error_code": "INSUFFICIENT_BALANCE",
+                "reason": "insufficient_balance",
+            },
+            task_id=str(self.request.id),
+        )
+        raise DeploymentValidationError(
+            message,
+            stage="billing",
+            code="INSUFFICIENT_BALANCE",
+            user_message=message,
+            details={"service_id": str(service.pk)},
+        )
 
     cfg = _build_db_cfg(deploy, service)
 
