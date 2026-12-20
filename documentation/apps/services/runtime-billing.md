@@ -40,4 +40,4 @@ Build and image-pull time is not billed by this meter; charging begins when a Sw
 
 ## All runtime start entry points
 
-Prepaid credit is also checked on declarative `desired_state=running` updates, Service revision rollback, immutable Release rollback (both API and worker), Ready App Start All, and monitor-driven Swarm CREATE/UPDATE/REPAIR reconciliation. The app/database deployment workers remain the final guard if credit changes after an API preflight.
+Prepaid credit is also checked on declarative `desired_state=running` updates, DeployViewSet rebuild (before teardown), Service revision rollback, immutable Release rollback (both API and worker), Ready App Start All, and monitor-driven Swarm CREATE/UPDATE/REPAIR reconciliation. The app/database deployment workers remain the final guard if credit changes after an API preflight.

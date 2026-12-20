@@ -990,7 +990,25 @@ class DeployViewSet(ModelViewSet):
         # the event consumer can see RUNNING/SUCCEEDED and incorrectly record
         # `container_exit` as a deployment failure.
         with transaction.atomic():
-            service = Service.objects.select_for_update().get(pk=deploy.service_id)
+            service = (
+                Service.objects.select_for_update()
+                .select_related("plan")
+                .get(pk=deploy.service_id)
+            )
+            # Rebuild tears down a healthy runtime before it creates the
+            # replacement. Reject it before STOPPING or Docker mutation when
+            # prepaid credit is empty; the worker repeats the guard at launch.
+            from services.billing import service_has_start_credit
+
+            if not service_has_start_credit(service):
+                return Response(
+                    {
+                        "result": "error",
+                        "code": "INSUFFICIENT_BALANCE",
+                        "detail": _("Available credit is exhausted. Add credit before rebuilding this paid service."),
+                    },
+                    status=status.HTTP_402_PAYMENT_REQUIRED,
+                )
             if service.status in (
                 SERVICE_STATUS_CHOICES.QUEUED,
                 SERVICE_STATUS_CHOICES.DEPLOYING,

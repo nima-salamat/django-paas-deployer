@@ -589,4 +589,11 @@ def test_alternative_runtime_start_paths_enforce_prepaid_credit_before_mutation(
     assert monitor_runtime.index("service_has_start_credit(service)") < monitor_runtime.index(
         "ReconciliationExecutor().execute("
     )
+    rebuild = deploy_api.split("def rebuild(self, request, pk=None):", 1)[1].split(
+        "@action", 1
+    )[0]
+    assert "service_has_start_credit(service)" in rebuild
+    assert rebuild.index("service_has_start_credit(service)") < rebuild.index(
+        'SERVICE_STATUS_CHOICES.STOPPING'
+    )
 
