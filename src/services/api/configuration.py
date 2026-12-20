@@ -226,6 +226,17 @@ class ServiceConfigurationAPIView(ServiceConfigBaseAPIView):
                 desired = str(data["desired_state"]).strip()
                 if desired not in {"running", "stopped"}:
                     return Response({"error": "desired_state must be running or stopped."}, status=400)
+                if desired == "running":
+                    from services.billing import service_has_start_credit
+
+                    if not service_has_start_credit(service):
+                        return Response(
+                            {
+                                "error": "Available credit is exhausted. Add credit before requesting a running state.",
+                                "code": "INSUFFICIENT_BALANCE",
+                            },
+                            status=status.HTTP_402_PAYMENT_REQUIRED,
+                        )
                 from services.lifecycle import bump_lifecycle
                 lifecycle_generation = bump_lifecycle(service.pk, desired_state=desired)
                 service.desired_state = desired
@@ -1147,6 +1158,18 @@ class ServiceRevisionRollbackAPIView(ServiceConfigBaseAPIView):
         blocked = self.assert_mutable(service)
         if blocked:
             return blocked
+        # Reject the paid operation before disclosing or resolving a revision;
+        # the locked check below repeats this immediately before lifecycle mutation.
+        from services.billing import service_has_start_credit
+
+        if not service_has_start_credit(service):
+            return Response(
+                {
+                    "error": "Available credit is exhausted. Add credit before rolling back this paid service.",
+                    "code": "INSUFFICIENT_BALANCE",
+                },
+                status=status.HTTP_402_PAYMENT_REQUIRED,
+            )
         revision = get_object_or_404(
             ServiceRevision.objects.select_related("source_deploy"),
             pk=revision_id,
@@ -1171,7 +1194,21 @@ class ServiceRevisionRollbackAPIView(ServiceConfigBaseAPIView):
             suffix += 1
 
         with transaction.atomic():
-            service = Service.objects.select_for_update().get(pk=service.pk)
+            service = (
+                Service.objects.select_for_update()
+                .select_related("plan")
+                .get(pk=service.pk)
+            )
+            from services.billing import service_has_start_credit
+
+            if not service_has_start_credit(service):
+                return Response(
+                    {
+                        "error": "Available credit is exhausted. Add credit before rolling back this paid service.",
+                        "code": "INSUFFICIENT_BALANCE",
+                    },
+                    status=status.HTTP_402_PAYMENT_REQUIRED,
+                )
             service_status = str(service.status).lower()
             if service_status in {"queued", "deploying", "stopping"}:
                 return Response(

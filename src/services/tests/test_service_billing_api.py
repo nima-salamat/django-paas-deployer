@@ -8,6 +8,10 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from plans.models import Plan
 from services.api.runtime import restart_service_apiview, start_service_apiview
+from services.api.configuration import (
+    ServiceConfigurationAPIView,
+    ServiceRevisionRollbackAPIView,
+)
 from services.models import PrivateNetwork, Service
 
 
@@ -53,6 +57,48 @@ class ServiceBillingStartGuardTests(TestCase):
         )
         force_authenticate(request, user=self.user)
         return view(request)
+
+    def test_configuration_cannot_set_running_desired_state_without_credit(self):
+        generation = self.service.lifecycle_generation
+        request = self.factory.patch(
+            f"/api/services/service/{self.service.pk}/configuration/",
+            {"desired_state": "running"},
+            format="json",
+        )
+        force_authenticate(request, user=self.user)
+
+        response = ServiceConfigurationAPIView.as_view()(
+            request,
+            service_id=self.service.pk,
+        )
+
+        self.assertEqual(response.status_code, 402)
+        self.assertEqual(response.data["code"], "INSUFFICIENT_BALANCE")
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.desired_state, "stopped")
+        self.assertEqual(self.service.lifecycle_generation, generation)
+
+    def test_service_revision_rollback_is_rejected_without_credit(self):
+        import uuid
+
+        request = self.factory.post(
+            f"/api/services/service/{self.service.pk}/revisions/{uuid.uuid4()}/rollback/",
+            {},
+            format="json",
+        )
+        force_authenticate(request, user=self.user)
+
+        response = ServiceRevisionRollbackAPIView.as_view()(
+            request,
+            service_id=self.service.pk,
+            revision_id=uuid.uuid4(),
+        )
+
+        self.assertEqual(response.status_code, 402)
+        self.assertEqual(response.data["code"], "INSUFFICIENT_BALANCE")
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.status, "stopped")
+        self.assertEqual(self.service.desired_state, "stopped")
 
     def test_paid_service_start_is_rejected_when_credit_is_zero(self):
         response = self._post(start_service_apiview, "/api/services/start_service/")

@@ -73,6 +73,21 @@ class ReleaseRollbackService:
                 .get(pk=deploy_row.pk)
             )
             service = deploy.service
+            # This rollback worker bypasses DeployService, so it must enforce
+            # prepaid credit at its own last safe boundary before any Swarm mutation.
+            from services.billing import service_has_start_credit
+
+            if not service_has_start_credit(service):
+                raise DeploymentError(
+                    "The service owner no longer has available credit for this paid runtime.",
+                    stage="billing",
+                    code="INSUFFICIENT_BALANCE",
+                    user_message="The service owner has no available credit. Add credit before starting this paid service.",
+                    details={
+                        "service_id": str(service.pk),
+                        "reason": "insufficient_balance",
+                    },
+                )
             generation = int(getattr(service, "lifecycle_generation", 0) or 0)
             if generation != int(expected_lifecycle_generation):
                 logger.warning(

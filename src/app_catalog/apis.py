@@ -337,7 +337,7 @@ class ApplicationInstanceStartAPIView(CatalogPermissionMixin, APIView):
                     for row in (
                         ApplicationInstanceService.objects
                         .select_for_update()
-                        .select_related("service", "deploy")
+                        .select_related("service__plan", "deploy")
                         .filter(instance_id=instance.pk)
                     )
                 }
@@ -444,6 +444,26 @@ class ApplicationInstanceStartAPIView(CatalogPermissionMixin, APIView):
                             status=status.HTTP_409_CONFLICT,
                         )
                     to_start.append(binding)
+
+                # Start All is a multi-service operation. Validate every
+                # child while the parent transaction is still open, before
+                # changing any Service/Deploy state or enqueueing the DAG.
+                from services.billing import service_has_start_credit
+
+                insufficient = [
+                    binding.service_key
+                    for binding in to_start
+                    if not service_has_start_credit(binding.service)
+                ]
+                if insufficient:
+                    return Response(
+                        {
+                            "detail": "Available credit is exhausted for one or more paid services. Add credit before starting the application.",
+                            "code": "INSUFFICIENT_BALANCE",
+                            "service_keys": sorted(insufficient),
+                        },
+                        status=status.HTTP_402_PAYMENT_REQUIRED,
+                    )
 
                 if not to_start:
                     if instance.status != ApplicationStatus.RUNNING:

@@ -1888,6 +1888,34 @@ def _reconcile_service_runtime_swarm(service: Service) -> None:
 
             decision = ReconciliationPlanner().decide(desired, observed, selection)
             if (
+                desired_state == "running"
+                and decision.action in {
+                    ReconciliationAction.CREATE,
+                    ReconciliationAction.UPDATE,
+                    ReconciliationAction.REPAIR,
+                }
+            ):
+                # The desired-state monitor is a separate Swarm mutation path;
+                # it must not recreate or repair a paid runtime after its
+                # owner's prepaid credit has been exhausted.
+                from services.billing import service_has_start_credit
+
+                try:
+                    has_credit = service_has_start_credit(service)
+                except Exception:
+                    logger.exception(
+                        "Cannot verify prepaid credit for monitor-driven runtime action service=%s; refusing the action.",
+                        service.pk,
+                    )
+                    return
+                if not has_credit:
+                    logger.warning(
+                        "Skipping monitor-driven Swarm %s for service=%s because owner credit is exhausted.",
+                        decision.action.value,
+                        service.pk,
+                    )
+                    return
+            if (
                 decision.action in {
                     ReconciliationAction.CREATE,
                     ReconciliationAction.UPDATE,

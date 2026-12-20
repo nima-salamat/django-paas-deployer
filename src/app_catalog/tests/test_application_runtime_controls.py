@@ -36,6 +36,8 @@ class ReadyAppRuntimeControlTests(TestCase):
             username="ready-app-runtime-controls",
             email="ready-app-runtime-controls@example.invalid",
         )
+        cls.user.balance = "100.000"
+        cls.user.save(update_fields=["balance"])
         common = dict(
             max_cpu=2.0,
             max_ram=4096,
@@ -130,6 +132,39 @@ class ReadyAppRuntimeControlTests(TestCase):
                 binding.deploy.expected_lifecycle_generation,
                 binding.service.lifecycle_generation,
             )
+
+    def test_start_all_rejects_empty_prepaid_credit_before_mutating_children(self):
+        instance = self.install_wordpress("runtime-start-no-credit")
+        self.set_children(
+            instance,
+            status=SERVICE_STATUS_CHOICES.STOPPED,
+            desired_state="stopped",
+            deploy_status=DeploymentStatusChoices.SUCCEEDED,
+        )
+        ApplicationInstance.objects.filter(pk=instance.pk).update(
+            status=ApplicationStatus.STOPPED,
+            stage="application_stopped",
+        )
+        User.objects.filter(pk=self.user.pk).update(balance="0.000")
+
+        with patch("app_catalog.apis.start_application_runtime.delay") as enqueue:
+            response = ApplicationInstanceStartAPIView.as_view()(
+                self.request("POST", f"/api/application-catalog/{instance.pk}/start/"),
+                pk=instance.pk,
+            )
+
+        self.assertEqual(response.status_code, 402, response.data)
+        self.assertEqual(response.data["code"], "INSUFFICIENT_BALANCE")
+        self.assertEqual(set(response.data["service_keys"]), {"wordpress", "mariadb"})
+        enqueue.assert_not_called()
+
+        instance.refresh_from_db()
+        self.assertEqual(instance.status, ApplicationStatus.STOPPED)
+        self.assertEqual(instance.stage, "application_stopped")
+        for binding in instance.services.select_related("service", "deploy"):
+            self.assertEqual(binding.service.status, SERVICE_STATUS_CHOICES.STOPPED)
+            self.assertEqual(binding.service.desired_state, "stopped")
+            self.assertEqual(binding.deploy.status, DeploymentStatusChoices.SUCCEEDED)
 
     def test_start_all_rejects_partial_restart_of_running_application(self):
         instance = self.install_wordpress("runtime-start-partial-running")

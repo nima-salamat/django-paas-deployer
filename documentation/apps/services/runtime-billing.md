@@ -36,3 +36,8 @@ Receipt credits lock the account row and an already-paid receipt is a no-op, so 
 - Docker inventory errors leave the last committed cursor untouched. The next tick retries from durable database state.
 
 Build and image-pull time is not billed by this meter; charging begins when a Swarm task actually enters RUNNING. Replica count does not multiply the hourly plan rate.
+
+
+## All runtime start entry points
+
+Prepaid credit is also checked on declarative `desired_state=running` updates, Service revision rollback, immutable Release rollback (both API and worker), Ready App Start All, and monitor-driven Swarm CREATE/UPDATE/REPAIR reconciliation. The app/database deployment workers remain the final guard if credit changes after an API preflight.

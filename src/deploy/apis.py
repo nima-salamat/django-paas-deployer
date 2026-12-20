@@ -660,7 +660,22 @@ class DeployViewSet(ModelViewSet):
         task_id = make_uuid4()
         try:
             with transaction.atomic():
-                service = Service.objects.select_for_update().get(pk=deploy.service_id)
+                service = (
+                    Service.objects.select_for_update()
+                    .select_related("plan")
+                    .get(pk=deploy.service_id)
+                )
+                from services.billing import service_has_start_credit
+
+                if not service_has_start_credit(service):
+                    return Response(
+                        {
+                            "result": "error",
+                            "code": "INSUFFICIENT_BALANCE",
+                            "detail": _("Available credit is exhausted. Add credit before rolling back this paid service."),
+                        },
+                        status=status.HTTP_402_PAYMENT_REQUIRED,
+                    )
                 if service.status in (
                     SERVICE_STATUS_CHOICES.QUEUED,
                     SERVICE_STATUS_CHOICES.DEPLOYING,

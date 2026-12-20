@@ -554,3 +554,39 @@ def test_both_deployment_workers_recheck_credit_before_runtime_creation():
     assert "service_has_start_credit(deploy_item.service)" in app_worker
     assert "service_has_start_credit(service)" in db_worker
     assert db_worker.index("service_has_start_credit(service)") < db_worker.index("DBDeployer().deploy(")
+
+
+def test_alternative_runtime_start_paths_enforce_prepaid_credit_before_mutation():
+    source_root = Path(__file__).resolve().parents[2]
+    configuration = (source_root / "services" / "api" / "configuration.py").read_text("utf-8")
+    config_patch = configuration.split("class ServiceConfigurationAPIView", 1)[1].split(
+        "class ServiceEnvironmentAPIView", 1
+    )[0]
+    revision_rollback = configuration.split("class ServiceRevisionRollbackAPIView", 1)[1]
+    revision_rollback = revision_rollback.split("\nclass ", 1)[0]
+
+    deploy_api = (source_root / "deploy" / "apis.py").read_text("utf-8")
+    release_rollback = deploy_api.split("def rollback(self, request, pk=None):", 1)[1].split(
+        "def rebuild(self, request, pk=None):", 1
+    )[0]
+
+    rollback_worker = (
+        source_root / "deployments" / "celery" / "services" / "rollback_service.py"
+    ).read_text("utf-8")
+    worker_start = rollback_worker.split("def execute(", 1)[1]
+    worker_start = worker_start.split("generation =", 1)[0]
+
+    monitor = (source_root / "deployments" / "celery" / "schedules.py").read_text("utf-8")
+    monitor_runtime = monitor.split("def _reconcile_service_runtime_swarm", 1)[1].split(
+        "def _reconcile_base_runtime_builds", 1
+    )[0]
+
+    assert "service_has_start_credit(service)" in config_patch
+    assert "service_has_start_credit(service)" in revision_rollback
+    assert "service_has_start_credit(service)" in release_rollback
+    assert "service_has_start_credit(service)" in worker_start
+    assert "service_has_start_credit(service)" in monitor_runtime
+    assert monitor_runtime.index("service_has_start_credit(service)") < monitor_runtime.index(
+        "ReconciliationExecutor().execute("
+    )
+
