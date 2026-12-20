@@ -360,7 +360,8 @@ from .models import (
     ServiceSecretVersion, ServiceEndpoint, ServicePortReservation,
     ServiceNetworkAttachment, DatabaseResource, DatabaseCredential,
     ServiceDatabaseBinding, ServiceShare, ServiceShareMember, ServiceShareEvent,
-    ShellAuditEvent,
+    ShellAuditEvent, ServiceBillingConfig, ServiceBillingSession,
+    ServiceBillingTransaction,
 )
 
 
@@ -476,3 +477,54 @@ class ShellAuditEventAdmin(AuditReadOnlyAdmin):
     list_filter = ("action", "success")
     search_fields = ("action", "command", "error_message")
     raw_id_fields = ("service", "user")
+
+
+
+@admin.register(ServiceBillingConfig)
+class ServiceBillingConfigAdmin(AuditReadOnlyAdmin):
+    """The cut-over timestamp is system-owned and must not be edited manually."""
+
+    list_display = ("key", "enabled_at")
+    search_fields = ("key",)
+    ordering = ("key",)
+
+
+@admin.register(ServiceBillingSession)
+class ServiceBillingSessionAdmin(AuditReadOnlyAdmin):
+    """Runtime billing sessions are inspectable, not manually editable."""
+
+    list_display = (
+        "id",
+        "service",
+        "started_at",
+        "last_billed_at",
+        "ended_at",
+        "hourly_rate",
+        "total_charged",
+        "stop_requested_at",
+    )
+    list_filter = ("ended_at", "started_at")
+    search_fields = ("service__name",)
+    raw_id_fields = ("service",)
+    ordering = ("-started_at",)
+
+
+@admin.register(ServiceBillingTransaction)
+class ServiceBillingTransactionAdmin(AuditReadOnlyAdmin):
+    """Immutable prepaid-credit ledger. Never permit manual balance edits."""
+
+    list_display = (
+        "id",
+        "user_id_snapshot",
+        "service_id_snapshot",
+        "amount",
+        "hourly_rate",
+        "balance_before",
+        "balance_after",
+        "usage_started_at",
+        "usage_ended_at",
+        "created_at",
+    )
+    list_filter = ("created_at",)
+    search_fields = ("user_id_snapshot", "service_id_snapshot", "idempotency_key")
+    ordering = ("-created_at",)
