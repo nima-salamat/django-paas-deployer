@@ -196,6 +196,16 @@ def collect_swarm_billing_observations(
                 )
             continue
 
+        # Service primary keys are UUIDs. Normalize Docker labels before using
+        # them as database keys so UUID casing cannot make a live service look
+        # absent; reject an invalid managed UUID instead of querying with it.
+        try:
+            owner_id = str(uuid.UUID(owner_id))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise BillingRuntimeUnavailable(
+                "A managed Swarm service had an invalid Service UUID label; billing state was not changed."
+            ) from exc
+
         if (
             expected_owner_id is not None
             and expected_owner_id != owner_id

@@ -149,6 +149,28 @@ class ServiceBillingRuntimeTests(TestCase):
         with self.assertRaises(BillingRuntimeUnavailable):
             collect_swarm_billing_observations(client=client)
 
+    def test_uppercase_uuid_ownership_label_maps_to_canonical_service_id(self):
+        owner_id = str(__import__("uuid").UUID(str(self.service.pk))).upper()
+        now = timezone.now()
+        client = _DockerClient(
+            [
+                _DockerService(
+                    "docker-web",
+                    owner_id,
+                    name=self.service.get_docker_service_name(),
+                )
+            ],
+            [_task("docker-web", "running", now.isoformat())],
+        )
+
+        observations = collect_swarm_billing_observations(
+            client=client,
+            observed_at=now,
+        )
+
+        self.assertIn(str(self.service.pk), observations)
+        self.assertTrue(observations[str(self.service.pk)].running)
+
     def test_running_task_without_timestamp_is_still_counted_as_live(self):
         owner_id = "00000000-0000-0000-0000-000000000001"
         now = timezone.now()
