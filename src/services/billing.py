@@ -145,8 +145,8 @@ def collect_swarm_billing_observations(
         ) from exc
 
     # Build the set of Service identities whose state is relevant to prepaid
-    # metering. Include active sessions and paid services that have requested
-    # runtime, so the very first billing observation is also fail-closed.
+    # metering. Include every paid Service (plus active sessions), even if its
+    # desired-state projection says stopped; Docker remains the runtime authority.
     active_session_service_ids = set(
         ServiceBillingSession.objects.filter(ended_at__isnull=True)
         .values_list("service_id", flat=True)
@@ -156,7 +156,7 @@ def collect_swarm_billing_observations(
     billing_candidates = list(
         Service.objects.filter(
             Q(pk__in=active_session_service_ids)
-            | Q(plan__price_per_hour__gt=0, desired_state="running")
+            | Q(plan__price_per_hour__gt=0)
         )
         .select_related("plan")
         .prefetch_related("processes")

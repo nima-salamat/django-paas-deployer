@@ -4,7 +4,7 @@
 
 Billing is per PassDeployer `Service`, not per Docker replica. A Service may own its web and worker Swarm services; all processes contribute to one billable session. The hourly Toman rate is read from the Service's current Plan when a session opens and stored on that session so later plan edits do not rewrite historical usage.
 
-Docker Swarm is the runtime authority. Each billing tick obtains one Swarm service inventory, then requests task history only for the Docker Service IDs owned by PassDeployer services. PassDeployer owner labels map Swarm services to a Service UUID; task records are grouped in memory by Docker Service ID. A service group is live while any owned task has `Status.State=running`, including a task that Swarm has marked for shutdown but that is still physically running.
+Docker Swarm is the runtime authority. Each billing tick obtains one Swarm service inventory, then requests task history only for the Docker Service IDs owned by PassDeployer services. PassDeployer owner labels map Swarm services to a Service UUID. The ownership cross-check includes all paid Services (plus active sessions), not just Services whose desired state is running, so stale desired-state projections cannot hide a live but unlabelled runtime. Task records are grouped in memory by full Docker Service ID.
 
 ## Time and rounding
 

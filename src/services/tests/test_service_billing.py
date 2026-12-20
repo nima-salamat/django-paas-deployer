@@ -595,6 +595,38 @@ class ServiceBillingLedgerTests(TestCase):
         self.assertEqual(self.user.balance, Decimal("100.000"))
         self.assertEqual(client.api.calls, 0)
 
+    def test_paid_service_with_stopped_intent_is_still_checked_for_live_docker_runtime(self):
+        Service.objects.filter(pk=self.service.pk).update(
+            status="stopped",
+            desired_state="stopped",
+        )
+        client = _DockerClient(
+            [
+                _DockerService(
+                    "docker-web",
+                    None,
+                    name=self.service.get_docker_service_name(),
+                )
+            ],
+            [],
+        )
+
+        with self.assertRaises(BillingRuntimeUnavailable):
+            collect_swarm_billing_observations(
+                client=client,
+                observed_at=timezone.now(),
+            )
+
+        self.assertEqual(client.api.calls, 0)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.balance, Decimal("100.000"))
+        self.assertFalse(
+            ServiceBillingSession.objects.filter(
+                service=self.service,
+                ended_at__isnull=True,
+            ).exists()
+        )
+
     def test_unlabelled_revision_process_name_is_unknown_even_without_serviceprocess_row(self):
         docker_name = f"{self.service.get_docker_service_name()}-worker"
         client = _DockerClient(
