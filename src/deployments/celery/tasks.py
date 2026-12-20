@@ -75,6 +75,23 @@ def refresh_volume_usage_snapshots():
     from deployments.core.volume_storage import refresh_volume_usage_snapshots as refresh
     return refresh()
 
+@shared_task(name="deployments.celery.tasks.reconcile_service_billing")
+def reconcile_service_billing():
+    """Reconcile Swarm runtime usage and debit service-owner credit."""
+    from services.billing import BillingRuntimeUnavailable, reconcile_service_billing as reconcile
+
+    try:
+        return reconcile()
+    except BillingRuntimeUnavailable as exc:
+        # Docker failures are unknown state, not evidence that workloads stopped.
+        # The next beat tick retries from the unchanged session cursors.
+        logger.warning(
+            "Service billing skipped because Swarm state is unavailable: %s",
+            exc,
+        )
+        return {"status": "runtime_unavailable", "error": str(exc)[:300]}
+
+
 
 @shared_task(
     bind=True,
