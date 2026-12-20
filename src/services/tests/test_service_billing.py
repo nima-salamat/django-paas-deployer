@@ -499,9 +499,12 @@ class ServiceBillingLedgerTests(TestCase):
         self.assertEqual(self.user.balance, Decimal("100.000"))
 
 
-def test_service_billing_reconciliation_is_periodic_and_routed_to_operations():
+def test_service_billing_reconciliation_is_registered_periodic_and_routed_to_operations():
+    from deployments.celery.tasks import reconcile_service_billing as billing_task
+
     task_name = "deployments.celery.tasks.reconcile_service_billing"
     scheduled = settings.CELERY_BEAT_SCHEDULE["reconcile_service_runtime_billing"]
+    assert billing_task.name == task_name
     assert scheduled["task"] == task_name
     assert scheduled["schedule"] == 15.0
     assert settings.CELERY_TASK_ROUTES[task_name]["queue"] == "operations"
