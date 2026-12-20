@@ -595,6 +595,21 @@ class ServiceBillingLedgerTests(TestCase):
         self.assertEqual(self.user.balance, Decimal("100.000"))
         self.assertEqual(client.api.calls, 0)
 
+    def test_unlabelled_revision_process_name_is_unknown_even_without_serviceprocess_row(self):
+        docker_name = f"{self.service.get_docker_service_name()}-worker"
+        client = _DockerClient(
+            [_DockerService("docker-worker", None, name=docker_name)],
+            [],
+        )
+
+        with self.assertRaises(BillingRuntimeUnavailable):
+            collect_swarm_billing_observations(
+                client=client,
+                observed_at=timezone.now(),
+            )
+
+        self.assertEqual(client.api.calls, 0)
+
     def test_unlabelled_service_matching_a_billable_runtime_is_unknown(self):
         client = _DockerClient(
             [

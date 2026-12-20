@@ -163,22 +163,27 @@ def collect_swarm_billing_observations(
     )
     billing_candidate_ids = {str(service.pk) for service in billing_candidates}
     billing_names: dict[str, str] = {}
+    billing_name_bases: list[tuple[str, str]] = []
     for service in billing_candidates:
         base_name = service.get_docker_service_name()
+        service_id = str(service.pk)
+        billing_name_bases.append((base_name, service_id))
         process_names = [
             str(process.name or "").strip().lower()
             for process in service.processes.all()
             if process.enabled
         ] or ["web"]
         # SwarmRuntime uses the canonical Service name for web and appends
-        # "-<process>" for every other enabled process.
+        # "-<process>" for every non-web process. Also retain the base prefix:
+        # immutable revision process graphs may contain process names that are
+        # not materialized in the mutable ServiceProcess table.
         for process_name in process_names:
             docker_name = (
                 base_name
                 if process_name == "web"
                 else f"{base_name}-{process_name}"
             )
-            billing_names[docker_name] = str(service.pk)
+            billing_names[docker_name] = service_id
 
     def _docker_service_name(docker_service) -> str:
         try:
@@ -193,6 +198,21 @@ def collect_swarm_billing_observations(
     for docker_service in docker_services or ():
         docker_name = _docker_service_name(docker_service)
         expected_owner_id = billing_names.get(docker_name)
+        if expected_owner_id is None and docker_name:
+            # Process services from immutable revision snapshots may not exist
+            # in ServiceProcess. Their canonical Docker identity still begins
+            # with the unique canonical Service name plus "-<process>".
+            matching_owner_ids = {
+                service_id
+                for base_name, service_id in billing_name_bases
+                if docker_name.startswith(f"{base_name}-")
+            }
+            if len(matching_owner_ids) > 1:
+                raise BillingRuntimeUnavailable(
+                    "A Swarm service name matched more than one billable Service; billing state was not changed."
+                )
+            if matching_owner_ids:
+                expected_owner_id = next(iter(matching_owner_ids))
         try:
             labels = SwarmRuntime._managed_service_labels(docker_service)
             owner_id = next(
