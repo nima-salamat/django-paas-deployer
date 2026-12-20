@@ -171,6 +171,24 @@ class ServiceBillingRuntimeTests(TestCase):
         self.assertIn(str(self.service.pk), observations)
         self.assertTrue(observations[str(self.service.pk)].running)
 
+    def test_short_swarm_service_id_is_not_used_to_join_task_history(self):
+        docker_service = _DockerService(
+            "docker-web",
+            str(self.service.pk),
+            name=self.service.get_docker_service_name(),
+        )
+        docker_service.id = ""
+        docker_service.short_id = "short-only"
+        client = _DockerClient([docker_service], [])
+
+        with self.assertRaises(BillingRuntimeUnavailable):
+            collect_swarm_billing_observations(
+                client=client,
+                observed_at=timezone.now(),
+            )
+
+        self.assertEqual(client.api.calls, 0)
+
     def test_running_task_without_timestamp_is_still_counted_as_live(self):
         owner_id = "00000000-0000-0000-0000-000000000001"
         now = timezone.now()

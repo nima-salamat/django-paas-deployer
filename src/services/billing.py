@@ -247,17 +247,13 @@ def collect_swarm_billing_observations(
                 "A Swarm service name conflicts with its ownership labels; billing state was not changed."
             )
 
-        docker_service_id = str(
-            getattr(docker_service, "id", "")
-            or getattr(docker_service, "short_id", "")
-            or ""
-        ).strip()
+        # Docker Task.ServiceID contains the full Service ID. A short ID
+        # cannot safely join the task inventory and must not imply "stopped".
+        docker_service_id = str(getattr(docker_service, "id", "") or "").strip()
         if not docker_service_id:
-            if owner_id in billing_candidate_ids:
-                raise BillingRuntimeUnavailable(
-                    "A billable Swarm service has no readable Docker service ID; billing state was not changed."
-                )
-            continue
+            raise BillingRuntimeUnavailable(
+                "A managed Swarm service has no readable full Docker service ID; billing state was not changed."
+            )
         service_ids_by_owner.setdefault(owner_id, set()).add(docker_service_id)
 
     # Only request task history for Swarm services owned by this application.
