@@ -1,0 +1,38 @@
+# Prepaid runtime billing
+
+## Unit and runtime authority
+
+Billing is per PassDeployer `Service`, not per Docker replica. A Service may own its web and worker Swarm services; all processes contribute to one billable session. The hourly Toman rate is read from the Service's current Plan when a session opens and stored on that session so later plan edits do not rewrite historical usage.
+
+Docker Swarm is the runtime authority. Each billing tick obtains one Swarm service inventory and one cluster-wide task inventory. PassDeployer owner labels map Swarm services to a Service UUID; task records are grouped in memory by Docker Service ID. A service group is live while any owned task has `Status.State=running`, including a task that Swarm has marked for shutdown but that is still physically running.
+
+## Time and rounding
+
+For a new session, the start is the later of the earliest current RUNNING task timestamp, the one-time migration cut-over timestamp, and the Service's last applied observation cursor. This includes the short interval before the next 15-second sweep without retroactively charging existing runtime.
+
+For an active session, the next charge uses elapsed microseconds rather than a fixed poll interval:
+
+`cost = hourly_rate × elapsed_microseconds / 3,600,000,000`
+
+The session retains fractional Toman to 12 decimal places. Only the account debit is rounded to 3 decimals, matching the existing balance precision. The residual fraction carries into the next interval. A small negative balance is therefore possible when the final observed runtime interval extends past zero; the amount is not clamped or silently forgiven.
+
+When all tasks are terminal, the newest terminal task timestamp ends the session. A complete inventory that no longer contains an owned Swarm service ends the session at the observation time. Docker API failure is an unknown state, not evidence that a container stopped: no session cursor or balance is modified until a complete inventory can be collected.
+
+## Credit and stop behaviour
+
+Paid services require a strictly positive owner balance at the user API, admin API, deploy-selection API, Ready App child-dispatch gate and again at the actual application/database worker boundary. Plans with a zero or negative hourly rate are free and are not metered.
+
+When the locked owner balance reaches zero or below, billing fences the Service lifecycle with a new generation and requests the existing Celery stop task. The task is idempotent and uses the same service deployment lock as other lifecycle operations. If a stop task is lost or exhausts retries while a task is still running, billing republishes a fenced stop after a 60-second retry window. A newer lifecycle intent is not overwritten, and a deletion intent is preserved.
+
+Receipt credits lock the account row and an already-paid receipt is a no-op, so a top-up cannot overwrite a concurrent debit or apply twice.
+
+## Persistence and efficiency
+
+- `ServiceBillingSession` stores the active interval, rate snapshot, fractional remainder, accumulated charge and stop-dispatch state. A partial unique constraint permits one active session per Service.
+- `ServiceBillingTransaction` is the debit ledger with balance before/after, usage interval and an idempotency key. FK deletion does not erase the identity snapshots.
+- `Service.billing_last_observed_at` prevents an older overlapping Celery snapshot from reopening a stopped session or moving accounting backwards.
+- `ServiceBillingConfig.enabled_at` is populated by the migration and is the cut-over for existing workloads.
+- Celery Beat schedules one operations-queue reconciliation every 15 seconds. The collector performs two Docker API inventory calls per tick; database work is processed in bounded batches with row locks and bulk inserts/updates.
+- Docker inventory errors leave the last committed cursor untouched. The next tick retries from durable database state.
+
+Build and image-pull time is not billed by this meter; charging begins when a Swarm task actually enters RUNNING. Replica count does not multiply the hourly plan rate.

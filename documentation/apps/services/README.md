@@ -10,7 +10,7 @@ The workload must outlive any single Celery worker, deployment attempt or runtim
 
 ## Responsibilities
 
-Service/process state; source/build/runtime intent; environment/secrets; endpoints/networks; volumes; databases; revisions; sharing; shell sessions/audits; lifecycle API; service-log access.
+Service/process state; source/build/runtime intent; environment/secrets; endpoints/networks; volumes; databases; revisions; sharing; shell sessions/audits; lifecycle API; service-log access; prepaid runtime metering and owner-credit enforcement.
 
 ## Non-responsibilities
 
@@ -19,6 +19,7 @@ Docker/Swarm resource creation is deployments. Deploy history/base-image registr
 ## Documents
 
 - [models.md](models.md)
+- [runtime-billing.md](runtime-billing.md)
 - [api.md](api.md)
 - [serializers.md](serializers.md)
 - [background.md](background.md)
@@ -80,3 +81,7 @@ The Wagtail Services surface keeps `Service`, `PrivateNetwork` and `Volume` as t
 ## Detailed contracts
 
 - [Detailed API reference](api-reference.md)
+
+## Prepaid runtime billing
+
+`src/services/billing.py` is the billing boundary for live Swarm service groups. It uses batched runtime inventory, immutable usage transactions, per-Service billing sessions and the existing lifecycle-fenced stop worker. See [runtime-billing.md](runtime-billing.md) for observation, rounding, credit, recovery and cut-over rules.

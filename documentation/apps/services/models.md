@@ -94,3 +94,14 @@ Source: src/services/models.py.
 A `Service` with `source_kind=catalog` remains a normal mutable desired-state object, but its execution ownership is constrained by `ApplicationInstanceService`. Catalog-owned plan, network and provenance metadata cannot be changed independently, and direct deletion is rejected while the application binding exists. Mutable runtime configuration still flows through the normal `ServiceRevision -> Deploy` pipeline.
 
 > **Complete field reference:** [field-reference.md](field-reference.md) lists every field explicitly declared in `src/services/models.py`, including type, null/blank behavior, defaults, constraints and purpose.
+
+
+## Prepaid runtime billing
+
+`ServiceBillingConfig` stores the one-time billing cut-over timestamp. Existing workloads are not charged for runtime before that migration-time boundary.
+
+`ServiceBillingSession` tracks one billable interval per Service. Its hourly rate is snapshotted when the interval opens; the session carries sub-milli-Toman fractions between measurements and records the last successfully applied runtime observation. The partial unique constraint allows only one open session for a Service.
+
+`ServiceBillingTransaction` is the immutable debit ledger. It records service and user identity snapshots, the usage interval, price rate, amount and before/after account balance. The idempotency key prevents duplicate debits for the same session interval. Foreign keys may become NULL after resource/account deletion without erasing the accounting identity snapshots.
+
+`Service.billing_last_observed_at` is a monotonic snapshot cursor. Older overlapping Celery observations cannot reopen a closed billing session or move its time cursor backwards.

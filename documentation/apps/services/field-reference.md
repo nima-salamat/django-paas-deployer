@@ -24,7 +24,7 @@ Source of truth: `src/services/models.py`. Django/Django-contrib inherited field
 ## Service
 
 **Bases:** `BaseModel`  
-**Declared fields:** 19
+**Declared fields:** 20
 
 | Field | Django type | DB nullable | Blank | Default | Constraints / relation | Purpose / contract |
 |---|---|---:|---:|---|---|---|
@@ -47,6 +47,7 @@ Source of truth: `src/services/models.py`. Django/Django-contrib inherited field
 | `runtime_config` | `JSONField` | no | yes | `dict` | DB non-null, blank allowed | Runtime execution settings for the workload. |
 | `desired_state` | `CharField` | no | no | `"stopped"` | DB non-null, blank not allowed, choices | Durable user intent for whether the workload should run or stop. |
 | `lifecycle_generation` | `PositiveIntegerField` | no | no | `0` | DB non-null, blank not allowed | Monotonic fence used to invalidate stale worker operations. |
+| `billing_last_observed_at` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed, editable=False | Monotonic cursor for the latest successful Swarm billing observation applied to this Service. |
 
 ### Field-level notes
 
@@ -69,6 +70,62 @@ Source of truth: `src/services/models.py`. Django/Django-contrib inherited field
 - `runtime_config`: `JSONField` with DB non-null, blank allowed. The model declaration is authoritative for validation and persistence behavior.
 - `desired_state`: `CharField` with DB non-null, blank not allowed, choices. The model declaration is authoritative for validation and persistence behavior.
 - `lifecycle_generation`: `PositiveIntegerField` with DB non-null, blank not allowed. The model declaration is authoritative for validation and persistence behavior.
+- `billing_last_observed_at`: `DateTimeField` with DB nullable, blank allowed. It prevents stale overlapping runtime snapshots from reopening a closed billing session.
+
+## ServiceBillingSession
+
+**Bases:** `models.Model`  
+**Declared fields:** 11
+
+| Field | Django type | DB nullable | Blank | Default | Constraints / relation | Purpose / contract |
+|---|---|---:|---:|---|---|---|
+| `service` | `ForeignKey` | no | no | `—` | DB non-null, blank not allowed, on_delete=CASCADE, related_name=billing_sessions | Service whose complete Swarm process group is being metered. |
+| `started_at` | `DateTimeField` | no | no | `—` | DB non-null | Start of the billable interval, bounded by runtime start and the billing cut-over. |
+| `last_billed_at` | `DateTimeField` | no | no | `—` | DB non-null | High-water timestamp through which runtime usage has been accrued. |
+| `ended_at` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed | Non-NULL means the usage session is closed. |
+| `hourly_rate` | `DecimalField` | no | no | `—` | max_digits=14, decimal_places=3 | Toman/hour snapshot taken when the session opens. |
+| `unbilled_amount` | `DecimalField` | no | no | `0` | max_digits=24, decimal_places=12 | Fractional Toman carried between measurements before 3-decimal account rounding. |
+| `total_charged` | `DecimalField` | no | no | `0` | max_digits=14, decimal_places=3 | Sum of ledger debits committed for this session. |
+| `stop_requested_at` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed | Time the empty-credit stop was first requested or last retried. |
+| `stop_task_id` | `CharField` | yes | yes | `—` | max_length=64, DB nullable, blank allowed | Celery task correlation for the most recent stop request. |
+| `created_at` | `DateTimeField` | no | no | `auto_now_add` | DB non-null | Session creation timestamp. |
+| `updated_at` | `DateTimeField` | no | no | `auto_now` | DB non-null | Last settlement update timestamp. |
+
+The database enforces one open session per Service with a partial unique constraint. The `ended_at/last_billed_at` index supports periodic active-session scans.
+
+## ServiceBillingTransaction
+
+**Bases:** `models.Model`  
+**Declared fields:** 14
+
+| Field | Django type | DB nullable | Blank | Default | Constraints / relation | Purpose / contract |
+|---|---|---:|---:|---|---|---|
+| `user` | `ForeignKey` | yes | yes | `—` | DB nullable, blank allowed, on_delete=SET_NULL, related_name=service_billing_transactions | Account that was debited; nullable after user deletion. |
+| `user_id_snapshot` | `CharField` | no | no | `—` | max_length=64 | Immutable account identifier retained for audit after FK deletion. |
+| `service` | `ForeignKey` | yes | yes | `—` | DB nullable, blank allowed, on_delete=SET_NULL, related_name=billing_transactions | Service associated with the debit, if it still exists. |
+| `service_id_snapshot` | `CharField` | no | no | `—` | max_length=64 | Immutable Service identifier retained for audit. |
+| `session` | `ForeignKey` | yes | yes | `—` | DB nullable, blank allowed, on_delete=SET_NULL, related_name=transactions | Usage session that produced this charge. |
+| `amount` | `DecimalField` | no | no | `—` | max_digits=14, decimal_places=3 | Positive Toman amount debited from the account. |
+| `balance_before` | `DecimalField` | no | no | `—` | max_digits=14, decimal_places=3 | Owner balance immediately before the debit. |
+| `balance_after` | `DecimalField` | no | no | `—` | max_digits=14, decimal_places=3 | Owner balance immediately after the debit; may be slightly negative. |
+| `hourly_rate` | `DecimalField` | no | no | `—` | max_digits=14, decimal_places=3 | Rate snapshot used to calculate this interval. |
+| `usage_started_at` | `DateTimeField` | no | no | `—` | DB non-null | Beginning of the runtime interval represented by the debit. |
+| `usage_ended_at` | `DateTimeField` | no | no | `—` | DB non-null | End of the runtime interval represented by the debit. |
+| `usage_seconds` | `DecimalField` | no | no | `—` | max_digits=18, decimal_places=6 | Exact elapsed runtime seconds represented by the debit. |
+| `idempotency_key` | `CharField` | no | no | `—` | max_length=64, unique | SHA-256 identity of the session/time interval; prevents duplicate ledger debits. |
+| `created_at` | `DateTimeField` | no | no | `auto_now_add` | DB non-null | Ledger row creation timestamp. |
+
+The user/time and Service snapshot/time indexes support account history and service audit queries.
+
+## ServiceBillingConfig
+
+**Bases:** `models.Model`  
+**Declared fields:** 2
+
+| Field | Django type | DB nullable | Blank | Default | Constraints / relation | Purpose / contract |
+|---|---|---:|---:|---|---|---|
+| `key` | `CharField` | no | no | `"default"` | max_length=16, primary_key=True, editable=False | Singleton key for global billing settings. |
+| `enabled_at` | `DateTimeField` | no | no | `—` | DB non-null | Migration-time cut-over; existing workloads are not billed before this timestamp. |
 
 ## ServiceProcess
 
