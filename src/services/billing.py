@@ -111,8 +111,55 @@ def collect_swarm_billing_observations(
             "Docker Swarm service inventory could not be collected; billing state was not changed."
         ) from exc
 
+    # Build the set of Service identities whose state is relevant to prepaid
+    # metering. Include active sessions and paid services that have requested
+    # runtime, so the very first billing observation is also fail-closed.
+    active_session_service_ids = set(
+        ServiceBillingSession.objects.filter(ended_at__isnull=True)
+        .values_list("service_id", flat=True)
+    )
+    from django.db.models import Q
+
+    billing_candidates = list(
+        Service.objects.filter(
+            Q(pk__in=active_session_service_ids)
+            | Q(plan__price_per_hour__gt=0, desired_state="running")
+        )
+        .select_related("plan")
+        .prefetch_related("processes")
+    )
+    billing_candidate_ids = {str(service.pk) for service in billing_candidates}
+    billing_names: dict[str, str] = {}
+    for service in billing_candidates:
+        base_name = service.get_docker_service_name()
+        process_names = [
+            str(process.name or "").strip().lower()
+            for process in service.processes.all()
+            if process.enabled
+        ] or ["web"]
+        # SwarmRuntime uses the canonical Service name for web and appends
+        # "-<process>" for every other enabled process.
+        for process_name in process_names:
+            docker_name = (
+                base_name
+                if process_name == "web"
+                else f"{base_name}-{process_name}"
+            )
+            billing_names[docker_name] = str(service.pk)
+
+    def _docker_service_name(docker_service) -> str:
+        try:
+            direct_name = str(getattr(docker_service, "name", "") or "").strip()
+            attrs = getattr(docker_service, "attrs", {}) or {}
+            spec = attrs.get("Spec") or {}
+            return (direct_name or str(spec.get("Name") or "").strip()).lstrip("/")
+        except Exception:
+            return ""
+
     service_ids_by_owner: dict[str, set[str]] = {}
     for docker_service in docker_services or ():
+        docker_name = _docker_service_name(docker_service)
+        expected_owner_id = billing_names.get(docker_name)
         try:
             labels = SwarmRuntime._managed_service_labels(docker_service)
             owner_id = next(
@@ -127,20 +174,48 @@ def collect_swarm_billing_observations(
                 ),
                 "",
             )
-            if not owner_id or not SwarmRuntime.is_owned_service_labels(labels, owner_id):
-                continue
-            docker_service_id = str(
-                getattr(docker_service, "id", "")
-                or getattr(docker_service, "short_id", "")
-                or ""
-            ).strip()
-            if docker_service_id:
-                service_ids_by_owner.setdefault(owner_id, set()).add(docker_service_id)
-        except Exception:
-            logger.warning(
-                "Skipping Swarm service with unreadable ownership metadata.",
-                exc_info=True,
+            owned = bool(
+                owner_id
+                and SwarmRuntime.is_owned_service_labels(labels, owner_id)
             )
+        except Exception as exc:
+            # An unreadable Service record may be one of our live resources.
+            # It is unsafe to interpret it as absence and close its billing
+            # session, so leave all accounting cursors untouched for this tick.
+            raise BillingRuntimeUnavailable(
+                "A Swarm service had unreadable ownership metadata; billing state was not changed."
+            ) from exc
+
+        if not owned:
+            if (
+                expected_owner_id is not None
+                or owner_id in billing_candidate_ids
+            ):
+                raise BillingRuntimeUnavailable(
+                    "A billable Swarm service could not be proven to belong to its Service; billing state was not changed."
+                )
+            continue
+
+        if (
+            expected_owner_id is not None
+            and expected_owner_id != owner_id
+        ):
+            raise BillingRuntimeUnavailable(
+                "A Swarm service name conflicts with its ownership labels; billing state was not changed."
+            )
+
+        docker_service_id = str(
+            getattr(docker_service, "id", "")
+            or getattr(docker_service, "short_id", "")
+            or ""
+        ).strip()
+        if not docker_service_id:
+            if owner_id in billing_candidate_ids:
+                raise BillingRuntimeUnavailable(
+                    "A billable Swarm service has no readable Docker service ID; billing state was not changed."
+                )
+            continue
+        service_ids_by_owner.setdefault(owner_id, set()).add(docker_service_id)
 
     # Only request task history for Swarm services owned by this application.
     # This avoids shipping every task in a large cluster to the billing worker.

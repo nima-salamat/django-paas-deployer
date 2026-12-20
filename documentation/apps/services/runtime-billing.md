@@ -16,7 +16,7 @@ For an active session, the next charge uses elapsed microseconds rather than a f
 
 The session retains fractional Toman to 12 decimal places. Only the account debit is rounded to 3 decimals, matching the existing balance precision. The residual fraction carries into the next interval. A small negative balance is therefore possible when the final observed runtime interval extends past zero; the amount is not clamped or silently forgiven.
 
-When all tasks are terminal, the newest terminal task timestamp ends the session. A complete inventory that no longer contains an owned Swarm service ends the session at the observation time. Docker API failure is an unknown state, not evidence that a container stopped: no session cursor or balance is modified until a complete inventory can be collected.
+When all tasks are terminal, the newest terminal task timestamp ends the session. A complete inventory that no longer contains an owned Swarm service ends the session at the observation time. Docker API failure or unreadable/conflicting ownership metadata for a billable Swarm service is an unknown state, not evidence that a container stopped: no session cursor or balance is modified until a complete, attributable inventory can be collected.
 
 ## Credit and stop behaviour
 

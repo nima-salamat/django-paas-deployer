@@ -31,8 +31,16 @@ User = get_user_model()
 
 
 class _DockerService:
-    def __init__(self, service_id: str, owner_id: str | None, *, managed=True):
+    def __init__(
+        self,
+        service_id: str,
+        owner_id: str | None,
+        *,
+        managed=True,
+        name: str | None = None,
+    ):
         self.id = service_id
+        self.name = name or service_id
         labels = {}
         if owner_id:
             labels["passdeployer.service"] = owner_id
@@ -506,6 +514,66 @@ class ServiceBillingLedgerTests(TestCase):
         self.plan.price_per_hour = 0
         self.plan.save(update_fields=["price_per_hour"])
         self.assertTrue(service_has_start_credit(self.service))
+
+    def test_untrusted_managed_service_metadata_does_not_close_billing_session(self):
+        started = timezone.now()
+        reconcile_service_billing(
+            observations={
+                str(self.service.pk): RuntimeBillingObservation(running=True)
+            },
+            observed_at=started,
+        )
+        before = ServiceBillingSession.objects.get(
+            service=self.service,
+            ended_at__isnull=True,
+        ).last_billed_at
+
+        client = _DockerClient(
+            [
+                _DockerService(
+                    "docker-web",
+                    str(self.service.pk),
+                    managed=False,
+                    name=self.service.get_docker_service_name(),
+                )
+            ],
+            [],
+        )
+        with self.assertRaises(BillingRuntimeUnavailable):
+            collect_swarm_billing_observations(
+                client=client,
+                observed_at=started + timedelta(minutes=5),
+            )
+
+        session = ServiceBillingSession.objects.get(
+            service=self.service,
+            ended_at__isnull=True,
+        )
+        self.user.refresh_from_db()
+        self.assertIsNone(session.ended_at)
+        self.assertEqual(session.last_billed_at, before)
+        self.assertEqual(self.user.balance, Decimal("100.000"))
+        self.assertEqual(client.api.calls, 0)
+
+    def test_unlabelled_service_matching_a_billable_runtime_is_unknown(self):
+        client = _DockerClient(
+            [
+                _DockerService(
+                    "docker-web",
+                    None,
+                    name=self.service.get_docker_service_name(),
+                )
+            ],
+            [],
+        )
+
+        with self.assertRaises(BillingRuntimeUnavailable):
+            collect_swarm_billing_observations(
+                client=client,
+                observed_at=timezone.now(),
+            )
+
+        self.assertEqual(client.api.calls, 0)
 
     def test_docker_inventory_failure_does_not_close_or_debit_existing_session(self):
         started = timezone.now()
