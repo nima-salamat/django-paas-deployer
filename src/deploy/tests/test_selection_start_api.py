@@ -253,6 +253,26 @@ class DeploymentSelectionAndStartAPITests(TestCase):
         self.assertIsNone(self.service.candidate_deploy_id)
         self.assertEqual(self.service.lifecycle_generation, 7)
 
+    def test_release_rollback_rejects_empty_prepaid_balance_without_lifecycle_mutation(self):
+        self.owner.balance = Decimal("0.000")
+        self.owner.save(update_fields=["balance"])
+
+        response = self.client.post(
+            f"/deploy/{self.active_deploy.pk}/rollback/",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 402, response.content)
+        self.assertEqual(response.json()["code"], "INSUFFICIENT_BALANCE")
+        self.service.refresh_from_db()
+        self.active_deploy.refresh_from_db()
+        self.assertEqual(self.service.status, SERVICE_STATUS_CHOICES.RUNNING)
+        self.assertEqual(self.service.desired_state, "running")
+        self.assertEqual(self.service.lifecycle_generation, 7)
+        self.assertEqual(self.service.task_id, "active-runtime-task")
+        self.assertEqual(self.active_deploy.status, DeploymentStatusChoices.SUCCEEDED)
+
     def test_explicit_start_rejects_empty_prepaid_balance_without_mutating_lifecycle(self):
         self.owner.balance = Decimal("0.000")
         self.owner.save(update_fields=["balance"])
