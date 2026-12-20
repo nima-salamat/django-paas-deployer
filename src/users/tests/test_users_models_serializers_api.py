@@ -35,6 +35,16 @@ class UserModelAndSerializerTests(TestCase):
         self.assertEqual(User.objects.filter(uuid=user.uuid).count(), 1)
         self.assertEqual(user.rule.rules, ["plans.view"])
 
+    def test_wallet_balance_and_receipt_status_are_read_only_in_admin(self):
+        from django.contrib import admin
+        from users.admin import ReceiptAdmin, UserAdmin
+
+        user_admin = UserAdmin(User, admin.site)
+        receipt_admin = ReceiptAdmin(Receipt, admin.site)
+
+        self.assertIn("balance", user_admin.get_readonly_fields(None))
+        self.assertIn("status", receipt_admin.get_readonly_fields(None))
+
     def test_receipt_change_balance_marks_payment_and_updates_balance(self):
         user = User.objects.create_user(username="payer", email="p@example.com", password="password123")
         receipt = Receipt.objects.create(user=user, amount="125.500")

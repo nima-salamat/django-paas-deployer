@@ -106,10 +106,9 @@ def collect_swarm_billing_observations(
         if client is None:
             client = SwarmRuntime().client
         docker_services = client.services.list()
-        docker_tasks = client.api.tasks()
     except Exception as exc:
         raise BillingRuntimeUnavailable(
-            "Docker Swarm state could not be collected; billing state was not changed."
+            "Docker Swarm service inventory could not be collected; billing state was not changed."
         ) from exc
 
     service_ids_by_owner: dict[str, set[str]] = {}
@@ -142,6 +141,24 @@ def collect_swarm_billing_observations(
                 "Skipping Swarm service with unreadable ownership metadata.",
                 exc_info=True,
             )
+
+    # Only request task history for Swarm services owned by this application.
+    # This avoids shipping every task in a large cluster to the billing worker.
+    managed_service_ids = sorted({
+        service_id
+        for service_ids in service_ids_by_owner.values()
+        for service_id in service_ids
+    })
+    try:
+        docker_tasks = (
+            client.api.tasks(filters={"service": managed_service_ids})
+            if managed_service_ids
+            else ()
+        )
+    except Exception as exc:
+        raise BillingRuntimeUnavailable(
+            "Docker Swarm task inventory could not be collected; billing state was not changed."
+        ) from exc
 
     tasks_by_service: dict[str, list[Mapping[str, Any]]] = {}
     for task in docker_tasks or ():

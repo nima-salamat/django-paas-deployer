@@ -59,9 +59,11 @@ class _DockerAPI:
     def __init__(self, tasks):
         self.rows = list(tasks)
         self.calls = 0
+        self.last_filters = None
 
-    def tasks(self):
+    def tasks(self, filters=None):
         self.calls += 1
+        self.last_filters = filters
         return list(self.rows)
 
 
@@ -104,9 +106,40 @@ class ServiceBillingRuntimeTests(TestCase):
 
         self.assertEqual(client.services.calls, 1)
         self.assertEqual(client.api.calls, 1)
+        self.assertEqual(
+            client.api.last_filters,
+            {"service": ["docker-web", "docker-worker", "other"]},
+        )
         self.assertEqual(set(observations), {owner_id, "00000000-0000-0000-0000-000000000002"})
         self.assertTrue(observations[owner_id].running)
         self.assertFalse(observations["00000000-0000-0000-0000-000000000002"].running)
+
+    def test_collector_skips_task_query_when_no_owned_services_exist(self):
+        client = _DockerClient([], [])
+
+        observations = collect_swarm_billing_observations(
+            client=client,
+            observed_at=timezone.now(),
+        )
+
+        self.assertEqual(observations, {})
+        self.assertEqual(client.services.calls, 1)
+        self.assertEqual(client.api.calls, 0)
+
+    def test_task_inventory_failure_is_unknown_not_a_stop_snapshot(self):
+        owner_id = "00000000-0000-0000-0000-000000000001"
+
+        class BrokenTasks:
+            def tasks(self, filters=None):
+                raise OSError("task API unavailable")
+
+        client = SimpleNamespace(
+            services=_DockerServices([_DockerService("docker-web", owner_id)]),
+            api=BrokenTasks(),
+        )
+
+        with self.assertRaises(BillingRuntimeUnavailable):
+            collect_swarm_billing_observations(client=client)
 
     def test_running_task_without_timestamp_is_still_counted_as_live(self):
         owner_id = "00000000-0000-0000-0000-000000000001"

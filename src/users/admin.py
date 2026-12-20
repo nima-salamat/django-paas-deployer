@@ -73,7 +73,7 @@ class UserAdmin(BaseUserAdmin):
     date_hierarchy = "date_joined"
     inlines = [ProfileInline, RuleInline]
     filter_horizontal = []
-    readonly_fields = ("uuid", "date_joined", "last_login", "deletion_requested_at")
+    readonly_fields = ("uuid", "date_joined", "last_login", "deletion_requested_at", "balance")
 
     fieldsets = (
         (
@@ -357,7 +357,9 @@ class ReceiptAdmin(admin.ModelAdmin):
     list_per_page = 30
     date_hierarchy = "created_at"
     autocomplete_fields = ("user",)
-    readonly_fields = ("created_at", "updated_at")
+    # Wallet state changes only through Receipt.change_balance(); an operator
+    # must not mark a receipt paid without applying its credit atomically.
+    readonly_fields = ("created_at", "updated_at", "status")
     actions = ["mark_as_paid"]
 
     fieldsets = (
