@@ -597,6 +597,63 @@ class ServiceBillingLedgerTests(TestCase):
 
         self.assertEqual(client.api.calls, 0)
 
+    def test_malformed_or_unknown_swarm_tasks_do_not_close_billing_session(self):
+        started = timezone.now()
+        reconcile_service_billing(
+            observations={
+                str(self.service.pk): RuntimeBillingObservation(running=True)
+            },
+            observed_at=started,
+        )
+        before = ServiceBillingSession.objects.get(
+            service=self.service,
+            ended_at__isnull=True,
+        ).last_billed_at
+
+        missing_service_id = {
+            "Status": {"State": "running", "Timestamp": started.isoformat()},
+        }
+        unknown_state = _task(
+            "docker-web",
+            "running-but-unknown",
+            started.isoformat(),
+        )
+
+        for malformed_task in (missing_service_id, unknown_state):
+            client = _DockerClient(
+                [
+                    _DockerService(
+                        "docker-web",
+                        str(self.service.pk),
+                        name=self.service.get_docker_service_name(),
+                    )
+                ],
+                [malformed_task],
+            )
+            with self.subTest(task=malformed_task), self.assertRaises(BillingRuntimeUnavailable):
+                reconcile_service_billing(
+                    client=client,
+                    observed_at=started + timedelta(minutes=5),
+                )
+
+        session = ServiceBillingSession.objects.get(
+            service=self.service,
+            ended_at__isnull=True,
+        )
+        self.user.refresh_from_db()
+        self.assertIsNone(session.ended_at)
+        self.assertEqual(session.last_billed_at, before)
+        self.assertEqual(self.user.balance, Decimal("100.000"))
+
+    def test_none_swarm_inventory_is_not_treated_as_an_empty_cluster(self):
+        class NoneServices:
+            def list(self):
+                return None
+
+        client = SimpleNamespace(services=NoneServices(), api=Mock())
+        with self.assertRaises(BillingRuntimeUnavailable):
+            collect_swarm_billing_observations(client=client)
+
     def test_docker_inventory_failure_does_not_close_or_debit_existing_session(self):
         started = timezone.now()
         reconcile_service_billing(

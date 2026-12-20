@@ -34,6 +34,23 @@ CURRENCY_QUANTUM = Decimal("0.001")
 MICROSECONDS_PER_HOUR = Decimal("3600000000")
 ZERO = Decimal("0")
 BILLING_DB_BATCH_SIZE = 100
+KNOWN_SWARM_TASK_STATES = {
+    "new",
+    "allocated",
+    "pending",
+    "assigned",
+    "accepted",
+    "preparing",
+    "ready",
+    "starting",
+    "running",
+    "complete",
+    "failed",
+    "shutdown",
+    "rejected",
+    "orphaned",
+    "remove",
+}
 STOP_DISPATCH_RETRY_SECONDS = 60
 
 
@@ -92,7 +109,17 @@ def _aware_datetime(value: Any) -> datetime | None:
 
 
 def _task_state(task: Mapping[str, Any]) -> str:
-    return str((task.get("Status") or {}).get("State") or "").strip().lower()
+    status = task.get("Status")
+    if not isinstance(status, Mapping):
+        raise BillingRuntimeUnavailable(
+            "Docker returned a task without a readable Status object."
+        )
+    state = str(status.get("State") or "").strip().lower()
+    if state not in KNOWN_SWARM_TASK_STATES:
+        raise BillingRuntimeUnavailable(
+            f"Docker returned an unknown Swarm task state: {state or '<empty>'}."
+        )
+    return state
 
 
 def collect_swarm_billing_observations(
@@ -106,6 +133,12 @@ def collect_swarm_billing_observations(
         if client is None:
             client = SwarmRuntime().client
         docker_services = client.services.list()
+        if docker_services is None:
+            raise BillingRuntimeUnavailable(
+                "Docker returned no Swarm service inventory; billing state was not changed."
+            )
+    except BillingRuntimeUnavailable:
+        raise
     except Exception as exc:
         raise BillingRuntimeUnavailable(
             "Docker Swarm service inventory could not be collected; billing state was not changed."
@@ -240,18 +273,34 @@ def collect_swarm_billing_observations(
             if managed_service_ids
             else ()
         )
+        if docker_tasks is None:
+            raise BillingRuntimeUnavailable(
+                "Docker returned no Swarm task inventory; billing state was not changed."
+            )
+    except BillingRuntimeUnavailable:
+        raise
     except Exception as exc:
         raise BillingRuntimeUnavailable(
             "Docker Swarm task inventory could not be collected; billing state was not changed."
         ) from exc
 
     tasks_by_service: dict[str, list[Mapping[str, Any]]] = {}
-    for task in docker_tasks or ():
+    managed_service_id_set = set(managed_service_ids)
+    for task in docker_tasks:
         if not isinstance(task, Mapping):
-            continue
+            raise BillingRuntimeUnavailable(
+                "Docker returned a malformed task record; billing state was not changed."
+            )
         service_id = str(task.get("ServiceID") or "").strip()
-        if service_id:
-            tasks_by_service.setdefault(service_id, []).append(task)
+        if not service_id:
+            raise BillingRuntimeUnavailable(
+                "Docker returned a task without ServiceID; billing state was not changed."
+            )
+        if service_id not in managed_service_id_set:
+            continue
+        # Validate state before considering the task as evidence of a stop.
+        _task_state(task)
+        tasks_by_service.setdefault(service_id, []).append(task)
 
     terminal_states = {
         "complete", "failed", "shutdown", "rejected", "orphaned", "remove",
