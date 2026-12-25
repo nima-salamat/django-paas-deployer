@@ -30,17 +30,41 @@ def test_image_pull_failure_is_user_friendly_and_retryable_for_mirror_dns_timeou
 
 
 def test_db_deploy_retry_path_allows_same_owned_celery_task_to_resume_running_deploy():
-    from pathlib import Path
     import inspect
-    from deployments.celery.tasks import _lock_for_db_deploy, run_db_deploy
+    from deployments.celery.tasks import (
+        _lock_for_db_deploy,
+        _run_db_deploy_locked,
+        run_db_deploy,
+    )
 
-    source = inspect.getsource(_lock_for_db_deploy)
-    task_source = inspect.getsource(run_db_deploy)
-    assert "allow_owned_retry" in source
-    assert "owned_retry" in source
-    assert "allow_owned_retry=bool(getattr(self.request, \"retries\", 0))" in task_source
-    assert "result_details.get(\"retryable\")" in task_source
-    assert "self.retry(exc=retry_error" in task_source
+    claim_source = inspect.getsource(_lock_for_db_deploy)
+    worker_source = inspect.getsource(_run_db_deploy_locked)
+    entrypoint_source = inspect.getsource(run_db_deploy)
+    assert "allow_owned_retry" in claim_source
+    assert "owned_retry" in claim_source
+    assert "allow_owned_retry=bool(getattr(self.request, \"retries\", 0))" in worker_source
+    assert "result_details.get(\"retryable\")" in worker_source
+    assert "self.retry(exc=retry_error" in worker_source
+    assert "acquire_service_deployment_lock(service_id)" in entrypoint_source
+    assert "_run_db_deploy_locked(self, deploy_id, force_reinit)" in entrypoint_source
+
+
+def test_database_celery_entrypoint_delegates_to_compatible_handler():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    tasks = (root / "deployments" / "celery" / "tasks.py").read_text(encoding="utf-8")
+    handler = (root / "deployments" / "celery" / "task_handlers" / "database.py").read_text(encoding="utf-8")
+
+    assert 'name="deployments.celery.tasks.run_db_deploy"' in tasks
+    assert "def run_db_deploy(self, deploy_id: str | int, force_reinit: bool = False)" in tasks
+    assert "from .task_handlers.database import (" in tasks
+    assert "def _run_db_deploy_locked(self, deploy_id: str | int, force_reinit: bool = False)" in handler
+    assert "def _lock_for_db_deploy(" in handler
+    assert "def _mark_success(" in handler
+    assert "def _mark_failure(" in handler
+    assert "allow_owned_retry" in handler
+
 
 
 def test_swarm_database_replica_resolution_fails_closed():

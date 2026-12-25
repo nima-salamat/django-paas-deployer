@@ -799,15 +799,15 @@ def test_release_selection_does_not_queue_or_change_runtime_authority():
 
 def test_database_deployment_holds_service_lock_before_claiming_rows():
     tasks = (ROOT / "deployments/celery/tasks.py").read_text(encoding="utf-8")
-    task = tasks.split("def run_db_deploy(", 1)[1].split(
-        "def _run_db_deploy_locked(", 1
-    )[0]
+    handler = (ROOT / "deployments/celery/task_handlers/database.py").read_text(encoding="utf-8")
+    task = tasks.split("def run_db_deploy(", 1)[1]
 
     assert task.index("acquire_service_deployment_lock(service_id)") < task.index(
         "_run_db_deploy_locked(self, deploy_id, force_reinit)"
     )
-    locked_body = tasks.split("def _run_db_deploy_locked(", 1)[1]
+    locked_body = handler.split("def _run_db_deploy_locked(", 1)[1]
     assert "_lock_for_db_deploy(" in locked_body
+    assert "allow_owned_retry" in locked_body
 
 
 def test_successful_automatic_rollback_restores_service_projection_with_cas():

@@ -451,3 +451,20 @@ Before modifying any deployment component, answer:
 ## Ready-to-Deploy integration boundary
 
 `app_catalog` supplies installation intent and materialized Services/Deploys; it does not execute them. Catalog DB children use the normal `Deploy` path and are routed by `deployments.celery.tasks.run_db_deploy` to `DBDeployer`. Application-level DAG state is owned by `ApplicationInstance`; child execution state remains owned by `Deploy`.
+
+
+## Database Celery task handler
+
+The decorated `run_db_deploy` task remains registered in
+`celery/tasks.py` with its existing task name, positional arguments, retry
+budget, delay, and queue behavior. The worker's database-specific claim,
+same-owner retry, cancellation/fencing, DBDeployer execution, event logging,
+and terminal state transitions live in
+`celery/task_handlers/database.py`.
+
+The old private helper names (`_lock_for_db_deploy`,
+`_run_db_deploy_locked`, `_mark_success`, `_mark_failure`, and
+`_create_deploy_log`) are imported into `celery/tasks.py` as compatibility
+exports. The handler receives the existing Celery Task object, so it uses
+the original request ID, retry count, and `self.retry()` policy; it does not
+create a replacement task or alter worker ownership.
