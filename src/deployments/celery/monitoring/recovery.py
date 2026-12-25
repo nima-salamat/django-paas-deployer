@@ -39,6 +39,23 @@ from .actions import (
     mark_rollback_failed,
 )
 
+from deployments.common.exceptions import StaleDeploymentWorkerError
+from deploy.models import BaseRuntimeImage, DeployLog, RollbackStatusChoices
+from services.revisioning import activate_revision_locked, get_active_deploy, materialize_revision_config
+from .runtime_observation import SWARM_TRANSIENT_TASK_STATES, SWARM_TERMINAL_TASK_STATES, _expected_swarm_process_replicas
+from .actions import mark_service_running, mark_service_stopped
+from .reconciliation import (
+    _is_database_service,
+    _native_reconciliation_plan,
+    _queue_desired_state_deployment,
+    _reconcile_base_runtime_builds,
+    _reconcile_desired_state,
+    _reconcile_service_runtime,
+    _reconcile_service_runtime_swarm,
+    _service_has_active_native_deployment,
+    _service_platform,
+)
+
 logger = logging.getLogger("deployments.celery.schedules")
 
 
