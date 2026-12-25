@@ -34,7 +34,7 @@ Every production source surface must be mapped to its owning canonical document 
 | `services` | 37 | [services](./services/README.md) |
 | `plans` | 11 | [plans](./plans/README.md) |
 | `deploy` | 22 | [deploy](./deploy/README.md) |
-| `deployments` | 107 | [deployments](./deployments/README.md) |
+| `deployments` | 109 | [deployments](./deployments/README.md) |
 | `logs` | 13 | [logs](./logs/README.md) |
 | `app_catalog` | 20 | [app_catalog](./app_catalog/README.md) |
 | `messenger` | 33 | [messenger](./messenger/README.md) |
@@ -43,7 +43,7 @@ Every production source surface must be mapped to its owning canonical document 
 | `docs` | 6 | [docs](./docs/README.md) |
 | `core` | 27 | [core](./core/README.md) |
 | `cms` | 8 | [cms](./cms/README.md) |
-| **Total** | **392** | **15 app boundaries** |
+| **Total** | **394** | **15 app boundaries** |
 
 ### Module-level inventory
 
@@ -251,6 +251,8 @@ Every production source surface must be mapped to its owning canonical document 
 - `src/deployments/celery/monitoring/actions.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/monitoring/policies.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/monitoring/runtime_observation.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/monitoring/lease.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/monitoring/reconciliation.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/db_deploy_config.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/task_handlers/base_images.py` → [deployments](./deployments/README.md)
 - `src/deploy/api_config.py` → [deploy](./deploy/README.md)

@@ -157,7 +157,7 @@ def test_timeout_contract_is_dedicated_to_base_images():
 
 
 def test_monitor_uses_phase_deadline_instead_of_deploy_started_at():
-    source = (ROOT / "deployments" / "celery" / "schedules.py").read_text(encoding="utf-8")
+    source = (ROOT / "deployments" / "celery" / "monitoring" / "reconciliation.py").read_text(encoding="utf-8")
     assert "deployment_phase_remaining_seconds" in source
     assert 'policies["base_image_timeout_minutes"]' not in source
 
@@ -258,7 +258,7 @@ def test_wagtail_listing_hook_hides_infrastructure_actions_from_non_operator():
     )
     assert list(base_runtime_image_listing_buttons(row, User())) == []
 def test_monitor_does_not_exempt_retry_pending_from_base_timeout():
-    source = (ROOT / "deployments" / "celery" / "schedules.py").read_text(encoding="utf-8")
+    source = (ROOT / "deployments" / "celery" / "monitoring" / "reconciliation.py").read_text(encoding="utf-8")
     block = source.split("def _reconcile_base_runtime_builds", 1)[1].split("def ", 1)[0]
     assert 'policies["base_image_build_timeout_minutes"]' in block
     assert "Skipping stale timeout for retry-pending" not in block

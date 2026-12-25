@@ -198,6 +198,24 @@ The source-to-runtime implementation stages live in
 `celery/services/deployment_pipeline.py`; keep `DeployService` as the
 compatibility/application coordinator and preserve its established signatures.
 
+The scheduled monitor is split by responsibility:
+
+- `celery/schedules.py` retains the decorated Celery task, distributed lease
+  acquisition/renewal, worker recovery phases, and stable compatibility exports.
+- `celery/monitoring/lease.py` owns the shared context-local lease-loss signal.
+  Both the scheduler wrapper and reconciliation functions import the same
+  ContextVar; reconciliation must stop before starting another mutation after
+  lease loss.
+- `celery/monitoring/reconciliation.py` owns desired-state dispatch,
+  DeploymentPlan reconstruction from the current promoted Release, runtime
+  reconciliation, ownership/generation fencing, and stale base-image recovery.
+
+The old private helper names remain importable from `celery.schedules`. The
+reconciliation module does not own Celery task registration or acquire a
+second scheduler lease; it receives the active lease context from the
+scheduler call chain.
+
+
 ### `common/`
 
 Use common modules for rules that must be shared across multiple deployment paths:

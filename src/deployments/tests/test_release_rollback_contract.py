@@ -60,8 +60,8 @@ def test_rollback_resolves_current_promoted_release_for_revisions_reused_by_roll
 
 
 def test_native_plan_prefers_current_promoted_release_but_accepts_prepared_rollback_target():
-    scheduler = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
-    plan = scheduler.split("def _native_reconciliation_plan", 1)[1].split(
+    reconciliation_source = (ROOT / "deployments/celery/monitoring/reconciliation.py").read_text(encoding="utf-8")
+    plan = reconciliation_source.split("def _native_reconciliation_plan", 1)[1].split(
         "def _service_has_active_native_deployment", 1
     )[0]
 
@@ -75,8 +75,8 @@ def test_native_plan_prefers_current_promoted_release_but_accepts_prepared_rollb
 
 
 def test_service_runtime_reconciliation_repairs_worker_process_drift():
-    scheduler = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
-    reconcile = scheduler.split("def _reconcile_service_runtime_swarm", 1)[1].split(
+    reconciliation_source = (ROOT / "deployments/celery/monitoring/reconciliation.py").read_text(encoding="utf-8")
+    reconcile = reconciliation_source.split("def _reconcile_service_runtime_swarm", 1)[1].split(
         "def _native_reconciliation_plan", 1
     )[0]
 
