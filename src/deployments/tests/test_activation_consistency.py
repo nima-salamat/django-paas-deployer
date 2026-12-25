@@ -118,7 +118,7 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
         self.assertIn("Service lifecycle changed while this deployment was preparing to activate.", self.service)
 
     def test_swarm_monitor_compares_runtime_release_to_reusable_release_reference(self):
-        active_deploy = self.scheduler.split("def _reconcile_active_deploy_swarm", 1)[1].split(
+        active_deploy = self._recovery_source().split("def _reconcile_active_deploy_swarm", 1)[1].split(
             "def _reconcile_desired_state", 1
         )[0]
         self.assertIn("release_reference_id", active_deploy)
@@ -167,13 +167,13 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
 
     def test_swarm_recovery_uses_authoritative_deployment_pointer(self):
         self.assertIn("get_authoritative_deploy", self.scheduler)
-        recovery = self.scheduler.split("def _recover_stale_running_deploys_swarm", 1)[1].split(
+        recovery = self._recovery_source().split("def _recover_stale_running_deploys_swarm", 1)[1].split(
             "def _reconcile_active_deploy", 1
         )[0]
         self.assertNotIn("get_active_deploy(", recovery)
 
     def test_swarm_recovery_respects_current_desired_state(self):
-        recovery = self.scheduler.split("def _recover_stale_running_deploys_swarm", 1)[1].split(
+        recovery = self._recovery_source().split("def _recover_stale_running_deploys_swarm", 1)[1].split(
             "def _reconcile_active_deploy", 1
         )[0]
         self.assertIn('desired_state", "stopped")', recovery)
@@ -229,3 +229,12 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _recovery_source():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    return (root / "deployments" / "celery" / "monitoring" / "recovery.py").read_text(
+        encoding="utf-8"
+    )
