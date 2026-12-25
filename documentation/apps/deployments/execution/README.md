@@ -71,6 +71,12 @@ DeployService remains the Django/application integration boundary. The native
 lifecycle executor owns the sequencing of planning, runtime application,
 readiness, activation and terminal error handling.
 
+The rebuild API view does not instantiate Docker managers. It delegates to
+`RebuildRuntimeTeardown`; the concrete Swarm, database and image adapters are
+composed by `infrastructure/rebuild_teardown.py`. This keeps Docker binding
+outside the HTTP presentation module while preserving the existing teardown
+ownership and retry policy.
+
 The concrete source-to-runtime stage implementation is isolated in
 `celery/services/deployment_pipeline.py`. `DeployService` retains compatible
 method signatures and delegates to a lazily-created
