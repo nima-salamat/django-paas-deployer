@@ -12,7 +12,7 @@ from .base_python import PythonPlatform
 
 @PlatformRegistry.register
 class FlaskPlatform(PythonPlatform):
-    dockerfile_family = "flask"
+    dockerfile_family = "python"
     name = "flask"
     priority = 70
 
