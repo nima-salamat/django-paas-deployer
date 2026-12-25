@@ -36,14 +36,14 @@ Every production source surface must be mapped to its owning canonical document 
 | `deploy` | 22 | [deploy](./deploy/README.md) |
 | `deployments` | 111 | [deployments](./deployments/README.md) |
 | `logs` | 13 | [logs](./logs/README.md) |
-| `app_catalog` | 20 | [app_catalog](./app_catalog/README.md) |
+| `app_catalog` | 22 | [app_catalog](./app_catalog/README.md) |
 | `messenger` | 33 | [messenger](./messenger/README.md) |
 | `tickets` | 18 | [tickets](./tickets/README.md) |
 | `custom_emails` | 10 | [custom_emails](./custom_emails/README.md) |
 | `docs` | 6 | [docs](./docs/README.md) |
 | `core` | 27 | [core](./core/README.md) |
 | `cms` | 8 | [cms](./cms/README.md) |
-| **Total** | **396** | **15 app boundaries** |
+| **Total** | **398** | **15 app boundaries** |
 
 ### Module-level inventory
 
@@ -416,6 +416,8 @@ Every production source surface must be mapped to its owning canonical document 
 - `src/app_catalog/plan.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/serializers.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/services.py` → [app_catalog](./app_catalog/README.md)
+- `src/app_catalog/installation_planning.py` → [app_catalog](./app_catalog/README.md)
+- `src/app_catalog/materializer.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/source_loader.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/tasks.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/urls.py` → [app_catalog](./app_catalog/README.md)
