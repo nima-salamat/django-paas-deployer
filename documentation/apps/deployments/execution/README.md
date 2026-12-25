@@ -71,6 +71,13 @@ DeployService remains the Django/application integration boundary. The native
 lifecycle executor owns the sequencing of planning, runtime application,
 readiness, activation and terminal error handling.
 
+The concrete source-to-runtime stage implementation is isolated in
+`celery/services/deployment_pipeline.py`. `DeployService` retains compatible
+method signatures and delegates to a lazily-created
+`DeploymentExecutionPipeline`; the pipeline does not own a second lifecycle.
+`DeploymentLifecycleExecutor` remains the only owner of plan/apply/readiness/
+activation sequencing.
+
 A transient DeploymentConfig may still be created for the Dockerfile generator
 and build subsystem. It is not the runtime contract and is never passed to
 SwarmRuntimeAdapter.
@@ -173,6 +180,10 @@ Use this package when changing **asynchronous ownership**: queue selection, retr
 **Produces:** asynchronous invocation of the lower lifecycle/runtime layers.
 
 **Must not:** duplicate the deployment state machine or make queue delivery itself authoritative runtime state.
+
+The source-to-runtime implementation stages live in
+`celery/services/deployment_pipeline.py`; keep `DeployService` as the
+compatibility/application coordinator and preserve its established signatures.
 
 ### `common/`
 
