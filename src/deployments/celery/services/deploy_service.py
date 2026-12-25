@@ -24,7 +24,7 @@ from services.models import Service, Volume  # type: ignore
 from services.revisioning import ensure_revision_for_deploy, activate_revision_locked, materialize_revision_config, mark_revision_failed
 
 from deployments.common import parse_config, as_bool, as_int
-from deployments.common.docker_identity import canonical_image_ref, canonical_image_tag
+from deployments.common.docker_identity import canonical_image_tag
 from deployments.common.deadline import DeploymentDeadline
 from deployments.common.deployment_profile import normalize_profile
 from deployments.common.resource_policy import runtime_limits, worker_count as derive_worker_count, build_limits
@@ -54,7 +54,6 @@ from deployments.planning.policies import ReleaseSpec
 from deployments.runtime import RuntimeBackend, RuntimeIdentity
 from deployments.infrastructure.django_runtime import DjangoRuntimeSelectionResolver
 from deployments.runtime.errors import RuntimeUnavailableError
-from deployments.runtime.execution_contract import worker_provenance
 
 from ..service_status import ServiceStateManager
 from ..validators import DeploymentValidator
@@ -2295,97 +2294,28 @@ class DeployService:
         healthcheck_expected_status,
         healthcheck_timeout,
     ):
-        """Compile the native DeploymentPlan from the normalized ServiceRevision graph."""
+        """Compatibility facade for native plan compilation."""
+        from .native_plan import NativeDeploymentPlanCompiler
 
-        if runtime_graph is None:
-            return None
-
-        graph_metadata = dict(getattr(runtime_graph, "metadata", {}) or {})
-        primary_contract = getattr(runtime_graph, "execution_contract", None)
-        provenance = {
-            **worker_provenance(),
-            "deployment_id": str(deploy_item.pk),
-            "service_id": str(service.pk),
-            "revision_id": str(getattr(deploy_item, "revision_id", "") or ""),
-            "revision_number": graph_metadata.get("revision"),
-            "release_id": str(getattr(deploy_item, "release_id", "") or "") or None,
-            "runtime_backend": RuntimeBackend.SWARM.value,
-            "process_name": getattr(primary_contract, "process_name", None) or "web",
-            "source_kind": graph_metadata.get("source_kind") or "",
-            "catalog_id": graph_metadata.get("catalog_id"),
-            "variant_id": graph_metadata.get("variant_id"),
-            "definition_version": graph_metadata.get("definition_version"),
-        }
-        runtime_options = {
-            **dict(runtime_options or {}),
-            "source_kind": provenance["source_kind"],
-            "deployment_provenance": provenance,
-            "worker_provenance": {
-                key: provenance[key]
-                for key in ("worker_code_revision", "worker_started_at", "worker_instance_id")
-            },
-        }
-        # The native Swarm adapter defaults to a read-only root filesystem if
-        # this option is omitted. Carry the Service policy across the native
-        # planning boundary explicitly; otherwise Ready Apps created with
-        # service.read_only=False unexpectedly run read-only and the official
-        # WordPress bootstrap cannot chown its initially empty document root.
-        runtime_options.setdefault(
-            "read_only",
-            bool(getattr(service, "read_only", True)),
-        )
-        if primary_contract is not None:
-            runtime_options["execution_contract"] = primary_contract.as_dict()
-
-        network_specs = [
-            NetworkSpec(name=str(name), driver=str(driver or "overlay"))
-            for name, driver in networks
-        ]
-        resolver = ConfigurationResolver()
-        resolved = resolver.resolve(
-            platform_policy={"resource_limits": dict(resource_limits)},
-            revision_snapshot={
-                "environment": dict(environment),
-                "runtime_options": dict(runtime_options),
-                "networks": network_specs,
-                "volumes": list(volume_specs),
-                "endpoints": list(endpoint_specs),
-                "health_policy": {
-                    "path": healthcheck_path,
-                    "expected_status": list(healthcheck_expected_status or (200, 204)),
-                    "timeout": healthcheck_timeout,
-                },
-            },
-        )
-        selection = DjangoRuntimeSelectionResolver().resolve(
+        return NativeDeploymentPlanCompiler(
+            configuration_resolver=ConfigurationResolver(),
+            runtime_selection_resolver=DjangoRuntimeSelectionResolver(),
+            plan_compiler=DeploymentPlanCompiler(),
+        ).compile(
+            deploy_item=deploy_item,
             service=service,
-            revision=getattr(deploy_item, "revision", None),
-            deployment=deploy_item,
-            probe=False,
-        )
-        if selection.backend != RuntimeBackend.SWARM.value:
-            return None
-        if not selection.availability.operator_enabled:
-            raise RuntimeUnavailableError(
-                "The selected runtime is disabled by operator policy.",
-                code="runtime_disabled",
-                details={"cluster": selection.cluster},
-            )
-        identity = RuntimeIdentity(
-            service_id=str(service.pk),
-            deployment_id=str(deploy_item.pk),
-            revision_id=str(getattr(deploy_item, "revision_id", "") or "") or None,
-            runtime_name=str(container_name),
-        )
-        return DeploymentPlanCompiler().compile(
-            identity=identity,
-            graph=runtime_graph,
-            selection=selection,
-            resolved=resolved,
-            image_ref=canonical_image_ref(
-                container_name,
-                _native_swarm_image_tag(deploy_item.version, deploy_item.release_id),
-            ),
+            container_name=container_name,
+            runtime_graph=runtime_graph,
+            environment=environment,
+            runtime_options=runtime_options,
+            resource_limits=resource_limits,
+            networks=networks,
+            volume_specs=volume_specs,
+            endpoint_specs=endpoint_specs,
+            healthcheck_path=healthcheck_path,
+            healthcheck_expected_status=healthcheck_expected_status,
+            healthcheck_timeout=healthcheck_timeout,
+            image_tag_factory=_native_swarm_image_tag,
         )
 
     # ------------------------------------------------------------------

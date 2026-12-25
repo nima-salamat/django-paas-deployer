@@ -14,6 +14,7 @@ from ..registry import PlatformRegistry
 @PlatformRegistry.register
 class PythonPlatform(BasePlatform):
     name = "python"
+    dockerfile_family = "python"
     priority = 35
     marker_files = ["requirements.txt", "pyproject.toml", "Pipfile", "setup.py"]
 

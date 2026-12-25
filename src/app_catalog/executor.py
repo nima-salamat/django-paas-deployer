@@ -14,9 +14,9 @@ from deploy.models import DeploymentStatusChoices
 from deployments.core.state.manager import StateManager
 
 from .models import ApplicationInstance, ApplicationInstanceService, ApplicationStatus
-from services.models import Service, ServiceEndpoint, ServiceNetworkAttachment
+from services.models import Service, ServiceNetworkAttachment
 from services.signals import cleanup_service_resources, delete_service_row_after_cleanup
-from .plan import ApplicationPlan, ServicePlan, ready_service_keys
+from .plan import ApplicationPlan, ready_service_keys
 
 logger = logging.getLogger(__name__)
 
@@ -44,226 +44,22 @@ class ApplicationStackExecutor:
         self.instance_id = str(instance_id)
 
     def _load(self) -> tuple[ApplicationInstance, ApplicationPlan]:
-        """Load only the immutable coordinator graph persisted at installation time."""
-        instance = ApplicationInstance.objects.prefetch_related("services__deploy").get(pk=self.instance_id)
-        snapshot = dict(instance.definition_snapshot or {})
-        graph = dict(snapshot.get("_application_orchestration") or {})
-        specs = list(graph.get("services") or [])
-        if not specs:
-            raise ValueError("Application installation is missing its immutable orchestration graph.")
-        service_plans = [
-            ServicePlan(
-                key=str(spec["key"]),
-                role=str(spec.get("role") or "app"),
-                platform=str(spec.get("platform") or "docker"),
-                plan_type=str(spec.get("plan_type") or "APP"),
-                dependencies=tuple(str(dep) for dep in (spec.get("depends_on") or ())),
-                required=bool(spec.get("required", True)),
-                replicas=int(spec.get("replicas") or 1),
-            )
-            for spec in specs
-        ]
-        plan = ApplicationPlan(
-            id=str(instance.catalog_id),
-            version=str(instance.definition_version),
-            variant=str(instance.variant_id),
-            services=tuple(service_plans),
-        )
-        plan.topological_order()
-        plan.validate_dependency_semantics()
-        binding_keys = {str(key) for key in instance.services.values_list("service_key", flat=True)}
-        graph_keys = {service.key for service in plan.services}
-        if binding_keys != graph_keys:
-            raise ValueError("Application service bindings do not match the immutable application graph.")
-        return instance, plan
+        """Compatibility facade for loading the persisted application graph."""
+        from .coordinator_plan import load_application_execution_plan
+
+        return load_application_execution_plan(self.instance_id)
+
     def _ensure_public_endpoints(self, instance: ApplicationInstance, plan: ApplicationPlan) -> int:
-        """Repair missing platform-managed public endpoints from persisted installation metadata.
+        """Compatibility facade for installation-snapshot-based route repair."""
+        from deployments.core.swarm import SwarmRuntime
+        from .runtime_supervision import ensure_public_endpoints
 
-        Recovery must remain tied to the installation-time contract. The current
-        catalog may have changed since this application was installed.
-        """
-        snapshot = dict(instance.definition_snapshot or {})
-        variant = (snapshot.get("variants") or {}).get(str(instance.variant_id)) or {}
-        document = variant.get("compose_document") if isinstance(variant, dict) else None
-        raw_services = (
-            (document or {}).get("services")
-            if isinstance(document, dict)
-            else None
+        return ensure_public_endpoints(
+            instance,
+            plan,
+            runtime_factory=SwarmRuntime,
+            logger=logger,
         )
-        legacy_services = {
-            str(raw.get("key") or ""): raw
-            for raw in (variant.get("services") or [])
-            if isinstance(raw, dict) and raw.get("key")
-        }
-
-        from services.ports import sync_endpoint_reservation
-
-        repaired = 0
-        for spec in plan.services:
-            service = (
-                Service.objects
-                .filter(
-                    application_binding__instance_id=instance.pk,
-                    application_binding__service_key=spec.key,
-                )
-                .select_related("plan")
-                .first()
-            )
-            if service is None:
-                continue
-
-            existing_public_endpoints = list(
-                service.endpoints.filter(
-                    enabled=True,
-                    exposure="public",
-                ).order_by("name")
-            )
-            if existing_public_endpoints:
-                # Older Ready App installations persisted a web port as
-                # protocol=tcp even though no host port was published. Such an
-                # endpoint cannot pass the HTTP-family route filter, so Traefik
-                # never received router labels. Normalize this impossible raw
-                # TCP shape and reconcile live Swarm labels/network membership.
-                normalized_legacy_web = False
-                for endpoint in existing_public_endpoints:
-                    if endpoint.protocol == "tcp" and endpoint.published_port is None:
-                        endpoint.protocol = "https" if endpoint.tls else "http"
-                        endpoint.save(update_fields=["protocol", "updated_at"])
-                        sync_endpoint_reservation(endpoint)
-                        normalized_legacy_web = True
-
-                if normalized_legacy_web:
-                    repaired += 1
-                    try:
-                        from deployments.core.swarm import SwarmRuntime
-                        SwarmRuntime().reconcile_public_routing(
-                            service_name=service.get_docker_service_name(),
-                            service_id=str(service.pk),
-                            endpoints=service.endpoints.filter(
-                                enabled=True,
-                                exposure="public",
-                            ).order_by("name"),
-                            networks=(
-                                [service.network.get_docker_network_name()]
-                                if getattr(service, "network", None) is not None
-                                else []
-                            ),
-                        )
-                    except Exception:
-                        logger.exception(
-                            "Ready App %s failed to repair legacy public routing for service %s.",
-                            self.instance_id,
-                            service.pk,
-                        )
-                continue
-
-            public = False
-            target_port = None
-
-            # Read public endpoint metadata from the exact definition captured
-            # when this application was installed.
-            if isinstance(raw_services, dict) and spec.key in raw_services:
-                raw = raw_services.get(spec.key) or {}
-                metadata = raw.get("x-passdeployer") or {}
-                public = bool(metadata.get("public"))
-                ports = raw.get("ports") or raw.get("expose") or []
-                if ports:
-                    first = ports[0]
-                    if isinstance(first, dict):
-                        target_port = first.get("target") or first.get("published")
-                    elif isinstance(first, int):
-                        target_port = first
-                    else:
-                        text_value = str(first)
-                        target_port = int(text_value.split(":")[-1].split("/")[0])
-                if not public:
-                    public = spec.key in set(
-                        str(item)
-                        for item in (
-                            (variant.get("compose_metadata") or {}).get("public_services")
-                            or []
-                        )
-                    )
-            else:
-                raw = legacy_services.get(spec.key)
-                if raw is not None:
-                    public = bool(raw.get("public"))
-                    target_port = raw.get("port")
-
-            # Older installations may not have retained a full catalog variant.
-            # Their already-materialized runtime_config is still installation
-            # state and is safer than loading today's catalog.
-            runtime_config = dict(service.runtime_config or {})
-            if not public and runtime_config.get("public") is not None:
-                public = bool(runtime_config.get("public"))
-            if target_port in (None, ""):
-                target_port = runtime_config.get("port")
-
-            if not public:
-                continue
-
-            try:
-                target_port = int(target_port or 0)
-            except (TypeError, ValueError):
-                target_port = 0
-
-            # Never invent a target port during recovery.
-            if target_port <= 0:
-                continue
-
-            from services.serializers import _service_host
-            host = str(_service_host(service) or "").strip()
-            if not host:
-                continue
-
-            endpoint, _ = ServiceEndpoint.objects.update_or_create(
-                service=service,
-                name=f"port-{target_port}-tcp",
-                defaults={
-                    "target_port": target_port,
-                    "published_port": None,
-                    "protocol": "https",
-                    "exposure": "public",
-                    "hostname": host,
-                    "path": "",
-                    "tls": True,
-                    "enabled": True,
-                    "metadata": {
-                        "catalog_service_key": spec.key,
-                        "repaired_by": "ready_app_supervisor",
-                    },
-                },
-            )
-            sync_endpoint_reservation(endpoint)
-
-            # Existing Ready App installations created before public endpoint
-            # support may already have a live Swarm service without proxy_net
-            # membership or Traefik labels. Repair the live service once at the
-            # same moment we reconstruct its missing endpoint.
-            try:
-                from deployments.core.swarm import SwarmRuntime
-                SwarmRuntime().reconcile_public_routing(
-                    service_name=service.get_docker_service_name(),
-                    service_id=str(service.pk),
-                    endpoints=service.endpoints.filter(
-                        enabled=True,
-                        exposure="public",
-                    ).order_by("name"),
-                    networks=(
-                        [service.network.get_docker_network_name()]
-                        if getattr(service, "network", None) is not None
-                        else []
-                    ),
-                )
-            except Exception:
-                logger.exception(
-                    "Ready App %s failed to repair live public routing for service %s.",
-                    self.instance_id,
-                    service.pk,
-                )
-            repaired += 1
-
-        return repaired
 
     @staticmethod
     def _timeout_minutes() -> int:

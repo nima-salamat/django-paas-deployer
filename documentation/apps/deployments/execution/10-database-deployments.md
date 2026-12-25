@@ -8,7 +8,7 @@ Database resources/bindings/credentials are owned by [apps/services/](../../serv
 
 ## Execution
 
-deployments.celery.tasks.run_db_deploy and deployments/core/db_deployer.py own the specialized database execution behavior. The common lifecycle/ownership contract remains in deployments/ and Service revisioning.
+deployments.celery.tasks.run_db_deploy and `DBDeployer` retain the common database execution flow. Engine configuration lives under `deployments/database`: `configuration.py` owns validation and stable defaults, and `engines.py` selects image, port, environment, and command policy for MySQL, MariaDB, PostgreSQL, MongoDB, Redis, and Oracle. `db_deployer.py` re-exports the previous helper names and coordinates persistent-volume handling, runtime readiness, and MySQL credential reconciliation. The shared deployment lifecycle and ownership contract remains in deployments/ and Service revisioning.
 
 ## Runtime
 
@@ -22,6 +22,8 @@ Database volumes are persistent and registry-backed. force_reinit is an explicit
 
 - src/deployments/celery/tasks.py
 - src/deployments/core/db_deployer.py
+- src/deployments/database/configuration.py
+- src/deployments/database/engines.py
 - src/deployments/core/swarm.py
 - src/services/revisioning.py
 - src/deployments/core/state/locks.py

@@ -50,8 +50,16 @@ from deployments.common.docker_identity import canonical_image_ref
 from docker.errors import APIError, NotFound as DockerNotFound
 
 from .models import Deploy, DeployLog, DeploymentStatusChoices
+from .api_config import (
+    _db_credential_audit,
+    _ensure_config_platform,
+    _normalize_db_credentials,
+    _parse_deploy_config,
+    _resolve_platform,
+)
 from deployments.common.config import sanitize_tenant_config
 from deployments.application.cancel import CancelDeploymentUseCase
+from deployments.application.rebuild_teardown import RebuildRuntimeTeardown
 from deployments.infrastructure.django_cancellation import (
     DjangoDeploymentCancellationGateway,
 )
@@ -69,100 +77,6 @@ def _shallow_request_data(data):
     if hasattr(data, "items"):
         return {key: value for key, value in data.items()}
     return dict(data)
-
-
-def _parse_deploy_config(raw) -> dict:
-    """Normalize Deploy.config whether stored as dict or JSON string."""
-    if isinstance(raw, dict):
-        return dict(raw)
-    if isinstance(raw, str) and raw.strip():
-        import json
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict):
-                return parsed
-            if isinstance(parsed, str) and parsed.strip():
-                parsed2 = json.loads(parsed)
-                if isinstance(parsed2, dict):
-                    return parsed2
-        except Exception:
-            pass
-    return {}
-
-
-
-def _normalize_db_credentials(cfg: dict, platform: str) -> dict:
-    """
-    Ensure MySQL/MariaDB always have a non-empty root_password when possible,
-    and surface a clear error shape for missing secrets.
-
-    Returns a shallow-copied cfg.  Does NOT invent passwords — only aliases
-    password → root_password when root_password is blank.
-    """
-    out = dict(cfg or {})
-    p = str(platform or out.get("platform") or "").strip().lower()
-    if p in ("mysql", "mariadb"):
-        root = str(out.get("root_password") or "").strip()
-        pw = str(out.get("password") or "").strip()
-        if not root and pw:
-            out["root_password"] = pw
-        # Keep password for MYSQL_PASSWORD (app user) if username is set
-        if not pw and root and str(out.get("username") or "").strip():
-            out["password"] = root
-    return out
-
-
-def _db_credential_audit(cfg: dict) -> dict:
-    """Non-secret audit of which credential keys are present (for logs)."""
-    keys = ("root_password", "password", "username", "database", "port")
-    present = {}
-    for k in keys:
-        v = cfg.get(k)
-        if v is None:
-            present[k] = False
-        elif isinstance(v, str):
-            present[k] = bool(v.strip())
-        else:
-            present[k] = bool(v)
-    return present
-
-def _resolve_platform(deploy) -> str:
-    """
-    Resolve platform for routing DB vs app deploy tasks.
-
-    Order: deploy.config["platform"] → service.plan.platform → "docker".
-    """
-    # Tenant config is never authoritative for execution class. The Plan
-    # selected by the service determines the platform family and resource
-    # boundary. This prevents switching an APP plan into a DB/custom runtime.
-    service = getattr(deploy, "service", None)
-    plan = getattr(service, "plan", None) if service is not None else None
-    if plan is not None and getattr(plan, "platform", None):
-        return str(plan.platform).strip().lower()
-
-    if service is not None and getattr(service, "plan_id", None):
-        try:
-            from plans.models import Plan
-            plat = (
-                Plan.objects.filter(pk=service.plan_id)
-                .values_list("platform", flat=True)
-                .first()
-            )
-            if plat:
-                return str(plat).strip().lower()
-        except Exception:
-            logger.exception("Failed to resolve plan.platform for deploy %s", getattr(deploy, "pk", None))
-
-    return "docker"
-
-
-def _ensure_config_platform(deploy, platform: str) -> dict:
-    """Persist platform onto deploy.config when missing so later starts stay correct."""
-    cfg = _parse_deploy_config(getattr(deploy, "config", None))
-    if cfg.get("platform") != platform:
-        cfg["platform"] = platform
-        Deploy.objects.filter(pk=deploy.pk).update(config=cfg)
-    return cfg
 
 
 class DeployPagination(PageNumberPagination):
@@ -1053,39 +967,17 @@ class DeployViewSet(ModelViewSet):
             )
 
         container_name = service.get_docker_service_name()
-        teardown_error = None
-        for attempt in range(1, 3):
-            try:
-                if is_db:
-                    DBDeployer().remove(container_name, service_id=str(service.pk))
-                else:
-                    SwarmRuntime().remove_service_group(str(service.pk))
-                teardown_error = None
-                break
-            except Exception as exc:
-                teardown_error = exc
-                logger.warning(
-                    "rebuild teardown attempt %s/2 failed for '%s': %s",
-                    attempt, container_name, exc,
-                )
-
-        if teardown_error is not None and not is_db:
-            # Last-resort idempotent cleanup is intentionally limited to app
-            # containers. DBDeployer.remove() validates platform/service owner
-            # labels before stopping or deleting a database. Falling back to a
-            # generic Container(name) here would bypass that ownership fence
-            # precisely when it rejected a suspicious same-name runtime.
-            try:
-                SwarmRuntime().remove_service_group(str(service.pk))
-                Image.remove_by_name(container_name)
-                Image.remove_by_name(canonical_image_ref(container_name, "latest"))
-                teardown_error = None
-            except Exception as exc:
-                logger.exception(
-                    "rebuild teardown final cleanup failed for '%s'",
-                    container_name,
-                )
-                teardown_error = exc
+        teardown_error = RebuildRuntimeTeardown(
+            database_deployer_factory=DBDeployer,
+            runtime_factory=SwarmRuntime,
+            remove_image=Image.remove_by_name,
+            canonical_image_ref=canonical_image_ref,
+            logger=logger,
+        ).execute(
+            service=service,
+            container_name=container_name,
+            is_database=is_db,
+        )
 
         if teardown_error is not None:
             # Teardown failures are platform-side operation failures, not raw

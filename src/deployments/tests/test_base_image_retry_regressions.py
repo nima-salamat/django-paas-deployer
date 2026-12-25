@@ -9,18 +9,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_base_image_retry_keeps_record_building_and_preserves_fence_contract():
-    source = (ROOT / "deployments" / "celery" / "tasks.py").read_text(encoding="utf-8")
+    source = (ROOT / "deployments" / "celery" / "task_handlers" / "base_images.py").read_text(encoding="utf-8")
     base = (ROOT / "deploy" / "base_images.py").read_text(encoding="utf-8")
     assert "status=BaseRuntimeImage.Status.BUILDING" in source
     assert "build_task_id=str(task_id)" in source
     assert 'build_task_id=str(task_id),' in source
-    assert "raise self.retry(exc=exc)" in source
+    assert "raise task.retry(exc=exc)" in source
     assert "build_started_at = row.build_started_at if continuing_build" in base
 
 
 def test_terminal_base_image_failure_is_fenced_to_current_owner():
-    source = (ROOT / "deployments" / "celery" / "tasks.py").read_text(encoding="utf-8")
-    block = source.split("def _mark_base_image_terminal_failure", 1)[1].split("@shared_task", 1)[0]
+    source = (ROOT / "deployments" / "celery" / "task_handlers" / "base_images.py").read_text(encoding="utf-8")
+    block = source.split("def _mark_base_image_terminal_failure", 1)[1].split("def handle_build_base_runtime_image", 1)[0]
     assert 'status=BaseRuntimeImage.Status.BUILDING' in block
     assert 'build_task_id=str(task_id)' in block
     assert "if not updated:" in block
@@ -41,9 +41,7 @@ def test_waiter_timeout_is_structured_base_phase_failure():
 
 
 def test_pending_renewal_is_preserved_across_retry():
-    source = (ROOT / "deployments" / "celery" / "tasks.py").read_text(encoding="utf-8")
-    declaration = source.split("def _mark_base_image_retry_pending", 1)[0]
-    assert not declaration.rstrip().endswith("@shared_task(bind=True, max_retries=2, default_retry_delay=10)")
+    source = (ROOT / "deployments" / "celery" / "task_handlers" / "base_images.py").read_text(encoding="utf-8")
     retry = source.split("def _mark_base_image_retry_pending", 1)[1].split("def _mark_base_image_terminal_failure", 1)[0]
     assert "last_error_details" in retry
     assert "details = dict" in retry

@@ -33,8 +33,8 @@ def test_control_plane_dockerfile_declares_operator_mirror_defaults():
 
 
 def test_deployment_log_has_no_cross_database_reverse_relations():
-    models = (ROOT / "src" / "deploy" / "models.py").read_text(encoding="utf-8")
-    deploy_log = models.split("class DeployLog", 1)[1].split("class BuildCacheArtifact", 1)[0]
+    models = (ROOT / "src" / "deploy" / "models" / "events.py").read_text(encoding="utf-8")
+    deploy_log = models.split("class DeployLog", 1)[1]
     assert 'related_name="+"' in deploy_log
     assert "db_constraint=False" in deploy_log
 

@@ -40,4 +40,9 @@ start/redeploy/rebuild/rollback
 
 The API is not the Docker runtime owner.
 
+The rebuild endpoint commits its fenced STOPPING intent before it asks
+`deployments.application.rebuild_teardown.RebuildRuntimeTeardown` to retry
+owned runtime removal. Database removal remains on `DBDeployer`'s owner-label
+checks; application image cleanup is only used by the app-platform fallback.
+
 Source: src/deploy/urls.py, apis.py, serializers.py.

@@ -265,10 +265,17 @@ def test_monitor_does_not_exempt_retry_pending_from_base_timeout():
 
 def test_base_image_lease_helpers_and_error_type_are_defined():
     source = (ROOT / "deploy" / "base_images.py").read_text(encoding="utf-8")
-    assert "def acquire_base_image_leases(" in source
-    assert "def release_base_image_leases(" in source
-    assert "def release_stale_base_image_leases(" in source
-    assert "def logical_key(" in source
+    spec_source = (ROOT / "deployments" / "build" / "base_image_specs.py").read_text(encoding="utf-8")
+    lease_source = (ROOT / "deployments" / "build" / "base_image_leases.py").read_text(encoding="utf-8")
+    facade_source = (ROOT / "deploy" / "base_images.py").read_text(encoding="utf-8")
+    assert "def acquire_base_image_leases(" in lease_source
+    assert "def release_base_image_leases(" in lease_source
+    assert "def release_stale_base_image_leases(" in lease_source
+    assert "acquire_base_image_leases," in facade_source
+    assert "release_base_image_leases," in facade_source
+    assert "release_stale_base_image_leases," in facade_source
+    assert "def logical_key(" in spec_source
+    assert "logical_key," in source
     assert "from deployments.common.exceptions import BaseImageBuildError" in source
     assert "except BaseImageBuildError:" in source
 

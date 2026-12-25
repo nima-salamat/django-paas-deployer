@@ -61,6 +61,16 @@ from deployments.core.swarm import SwarmRuntime
 from deployments.common.security import validate_bind_source, validate_docker_name
 
 
+
+from deployments.database.configuration import (
+    _clean, _DB_IMAGES, DB_PLATFORMS, _DEFAULT_PORTS,
+    SENSITIVE_CONFIG_KEYS, MUTABLE_DB_CONFIG_KEYS, validate_db_config,
+)
+from deployments.database.engines import (
+    DatabaseEngineStrategy, ENGINE_STRATEGIES, _ENV_BUILDERS,
+    _mysql_env, _postgres_env, _mongo_env, _redis_env, _redis_command, _oracle_env,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -89,44 +99,14 @@ def _db_execution_checkpoint(
 # Images
 # ============================================================================
 
-_DB_IMAGES: dict[str, str] = {
-    "mysql": "mysql:8.0.36",
-    "mariadb": "mariadb:11",
-    "postgresql": "postgres:16-alpine",
-    "mongodb": "mongo:7",
-    "redis": "redis:7-alpine",
-    "oracle": "gvenzl/oracle-xe:21-slim",
-}
 
 
-DB_PLATFORMS: frozenset[str] = frozenset(_DB_IMAGES.keys())
 
 
-_DEFAULT_PORTS: dict[str, int] = {
-    "mysql": 3306,
-    "mariadb": 3306,
-    "postgresql": 5432,
-    "mongodb": 27017,
-    "redis": 6379,
-    "oracle": 1521,
-}
 
 
-SENSITIVE_CONFIG_KEYS: frozenset[str] = frozenset({
-    "password",
-    "root_password",
-    "username",
-})
 
 
-MUTABLE_DB_CONFIG_KEYS: frozenset[str] = frozenset({
-    "root_password",
-    "password",
-    "username",
-    "database",
-    "port",
-    "env",
-})
 
 
 # ============================================================================
@@ -148,8 +128,6 @@ class DBDeployResult:
 # Helpers
 # ============================================================================
 
-def _clean(value: Any) -> str:
-    return str(value or "").strip()
 
 
 def _resolve_db_replicas(cfg: dict[str, Any], default: int = 1) -> int:
@@ -371,277 +349,26 @@ def _safe_bool(value: Any) -> bool:
 # Environment builders
 # ============================================================================
 
-def _mysql_env(cfg: dict[str, Any]) -> dict[str, str]:
-    """
-    Build environment for MySQL/MariaDB.
-
-    ONLY root credentials (and optional database name) go into env.
-    These are used by the official entrypoint solely on FIRST init of
-    an empty data volume.
-
-    Application username/password are NEVER passed as env vars.
-    They are always created/updated by _reconcile_mysql_credentials
-    after the server is ready — same path for new and existing volumes.
-    """
-
-    root_password = _clean(
-        cfg.get("root_password") or cfg.get("password")
-    )
-    database = _clean(cfg.get("database"))
-
-    if not root_password:
-        raise DeploymentError(
-            "MySQL/MariaDB requires a non-empty root_password "
-            "(or password).",
-            stage="validation",
-            details={"platform": "mysql"},
-        )
-
-    env: dict[str, str] = {
-        "MYSQL_ROOT_PASSWORD": root_password,
-        # MariaDB official image also accepts this alias
-        "MARIADB_ROOT_PASSWORD": root_password,
-    }
-
-    if database:
-        env["MYSQL_DATABASE"] = database
-        env["MARIADB_DATABASE"] = database
-
-    # MYSQL_USER / MYSQL_PASSWORD intentionally omitted.
-
-    return env
 
 
-def _postgres_env(cfg: dict[str, Any]) -> dict[str, str]:
-    password = _clean(cfg.get("password"))
-
-    if not password:
-        raise DeploymentError(
-            "PostgreSQL requires a non-empty password.",
-            stage="validation",
-            details={"platform": "postgresql"},
-        )
-
-    env = {
-        "POSTGRES_PASSWORD": password,
-    }
-
-    username = _clean(cfg.get("username"))
-    database = _clean(cfg.get("database"))
-
-    if username:
-        env["POSTGRES_USER"] = username
-
-    if database:
-        env["POSTGRES_DB"] = database
-
-    return env
 
 
-def _mongo_env(cfg: dict[str, Any]) -> dict[str, str]:
-    username = _clean(cfg.get("username")) or "root"
-    password = _clean(cfg.get("password"))
-
-    if not password:
-        raise DeploymentError(
-            "MongoDB requires a non-empty password.",
-            stage="validation",
-            details={"platform": "mongodb"},
-        )
-
-    env = {
-        "MONGO_INITDB_ROOT_USERNAME": username,
-        "MONGO_INITDB_ROOT_PASSWORD": password,
-    }
-
-    database = _clean(cfg.get("database"))
-
-    if database:
-        env["MONGO_INITDB_DATABASE"] = database
-
-    return env
 
 
-def _redis_env(cfg: dict[str, Any]) -> dict[str, str]:
-    return {}
 
 
-def _redis_command(cfg: dict[str, Any]) -> list[str]:
-    """Start Redis with its RDB file on the registry-backed /data volume."""
-    command = [
-        "redis-server",
-        "--dir",
-        "/data",
-        "--dbfilename",
-        "dump.rdb",
-    ]
-    password = _clean(cfg.get("password"))
-    if password:
-        command.extend(["--requirepass", password])
-    return command
 
 
-def _oracle_env(cfg: dict[str, Any]) -> dict[str, str]:
-    password = _clean(cfg.get("password"))
-
-    if not password:
-        raise DeploymentError(
-            "Oracle requires a non-empty password.",
-            stage="validation",
-            details={"platform": "oracle"},
-        )
-
-    return {
-        "ORACLE_PASSWORD": password,
-        "ORACLE_PWD": password,
-    }
 
 
-_ENV_BUILDERS: dict[str, Any] = {
-    "mysql": _mysql_env,
-    "mariadb": _mysql_env,
-    "postgresql": _postgres_env,
-    "mongodb": _mongo_env,
-    "redis": _redis_env,
-    "oracle": _oracle_env,
-}
 
 
 # ============================================================================
 # Validation
 # ============================================================================
 
-_REQUIRED_FIELDS: dict[str, list[str]] = {
-    "mysql": ["root_password"],
-    "mariadb": ["root_password"],
-    "postgresql": ["password"],
-    "mongodb": ["username", "password"],
-    "redis": [],
-    "oracle": ["password"],
-}
 
 
-def validate_db_config(
-    platform: str,
-    cfg: dict[str, Any],
-) -> list[str]:
-
-    errors: list[str] = []
-
-    if platform not in DB_PLATFORMS:
-        return [f"Unsupported database platform '{platform}'."]
-
-    # ------------------------------------------------------------------------
-    # MySQL / MariaDB
-    # ------------------------------------------------------------------------
-
-    if platform in ("mysql", "mariadb"):
-
-        root_password = _clean(
-            cfg.get("root_password") or cfg.get("password")
-        )
-
-        if not root_password:
-            errors.append(
-                "MySQL/MariaDB requires a non-empty "
-                "'root_password' or 'password'."
-            )
-
-        username = _clean(cfg.get("username"))
-
-        if username:
-
-            if username.lower() == "root":
-                errors.append(
-                    "Do not use 'root' as the application username. "
-                    "Use a separate application user."
-                )
-
-            if not _clean(cfg.get("password")) and not root_password:
-                errors.append(
-                    "A password is required when username is provided."
-                )
-
-    # ------------------------------------------------------------------------
-    # PostgreSQL
-    # ------------------------------------------------------------------------
-
-    elif platform == "postgresql":
-
-        if not _clean(cfg.get("password")):
-            errors.append(
-                "PostgreSQL requires a non-empty 'password'."
-            )
-
-    # ------------------------------------------------------------------------
-    # MongoDB
-    # ------------------------------------------------------------------------
-
-    elif platform == "mongodb":
-
-        if not _clean(cfg.get("username")):
-            errors.append(
-                "MongoDB requires 'username'."
-            )
-
-        if not _clean(cfg.get("password")):
-            errors.append(
-                "MongoDB requires 'password'."
-            )
-
-    # ------------------------------------------------------------------------
-    # Oracle
-    # ------------------------------------------------------------------------
-
-    elif platform == "oracle":
-
-        if not _clean(cfg.get("password")):
-            errors.append(
-                "Oracle requires 'password'."
-            )
-
-    # ------------------------------------------------------------------------
-    # Port
-    # ------------------------------------------------------------------------
-
-    port = cfg.get("port")
-
-    if port is not None:
-
-        try:
-            port_int = int(port)
-
-            if not 1 <= port_int <= 65535:
-                errors.append(
-                    f"port {port_int} is outside valid range 1-65535."
-                )
-
-        except (TypeError, ValueError):
-            errors.append(
-                f"port '{port}' is not a valid integer."
-            )
-
-    # ------------------------------------------------------------------------
-    # MySQL database name
-    # ------------------------------------------------------------------------
-
-    if platform in ("mysql", "mariadb"):
-
-        database = _clean(cfg.get("database"))
-
-        reserved = {
-            "mysql",
-            "sys",
-            "information_schema",
-            "performance_schema",
-        }
-
-        if database.lower() in reserved:
-            errors.append(
-                f"database '{database}' is reserved by MySQL/MariaDB."
-            )
-
-    return errors
 
 
 # ============================================================================
@@ -2161,7 +1888,8 @@ class DBDeployer:
         # 2. Image
         # ====================================================================
 
-        base_image = _DB_IMAGES.get(platform)
+        engine_strategy = ENGINE_STRATEGIES.get(platform)
+        base_image = engine_strategy.image if engine_strategy is not None else None
 
         if not base_image:
 
@@ -2300,9 +2028,7 @@ class DBDeployer:
 
         try:
 
-            environment = _ENV_BUILDERS[
-                platform
-            ](cfg)
+            environment = engine_strategy.environment(cfg)
 
         except DeploymentError as exc:
 
@@ -2430,15 +2156,13 @@ class DBDeployer:
         # Redis command
         # ====================================================================
 
-        command = _redis_command(cfg) if platform == "redis" else None
+        command = engine_strategy.command(cfg)
 
         # ====================================================================
         # 7. Ports
         # ====================================================================
 
-        container_port = _DEFAULT_PORTS.get(
-            platform
-        )
+        container_port = engine_strategy.port
 
         publish_port = _safe_bool(
             cfg.get("publish_port")

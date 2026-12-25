@@ -12,6 +12,11 @@ Ready-made applications often contain multiple cooperating services, generated c
 
 Catalog/source loading; Compose normalization; compatibility analysis; variant/plan resolution; install validation; application snapshots; installation coordinator state; child Service/Deploy creation; cancellation and reconciliation.
 
+The coordinator loads its immutable execution graph through
+`coordinator_plan.py`. Installation-time public endpoint repair is isolated in
+`runtime_supervision.py`, which receives the runtime factory from the
+compatibility executor facade.
+
 ## Non-responsibilities
 
 Docker/Swarm runtime execution belongs to deployments. Long-term Service configuration belongs to services. Shared base-image policy belongs to deploy/deployments. Catalog installation does not replace the normal deployment pipeline.

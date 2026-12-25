@@ -318,3 +318,32 @@ def test_database_remove_refuses_missing_service_before_touching_docker(monkeypa
         assert exc.code == "DATABASE_SERVICE_OWNER_NOT_FOUND"
     else:
         raise AssertionError("A deleted Service identity was accepted.")
+
+
+def test_database_engine_registry_selects_engine_specific_runtime_policy():
+    from deployments.database import ENGINE_STRATEGIES
+
+    assert ENGINE_STRATEGIES["mysql"].port == 3306
+    assert ENGINE_STRATEGIES["postgresql"].port == 5432
+    assert ENGINE_STRATEGIES["redis"].command({"password": "redis-secret"}) == [
+        "redis-server", "--dir", "/data", "--dbfilename", "dump.rdb",
+        "--requirepass", "redis-secret",
+    ]
+
+
+def test_database_deployer_compatibility_exports_keep_validation_and_builders():
+    from deployments.core.db_deployer import (
+        _mysql_env, _redis_command, validate_db_config,
+    )
+
+    assert _mysql_env({"root_password": "secret"})["MYSQL_ROOT_PASSWORD"] == "secret"
+    assert _redis_command({})[0] == "redis-server"
+    assert validate_db_config("postgresql", {"password": "secret"}) == []
+
+
+def test_celery_db_config_facade_reexports_canonical_helpers():
+    from deployments.celery import tasks
+    from deployments.celery import db_deploy_config
+
+    assert tasks._build_db_cfg is db_deploy_config._build_db_cfg
+    assert tasks._ensure_default_db_volume is db_deploy_config._ensure_default_db_volume

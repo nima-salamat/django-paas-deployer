@@ -149,7 +149,8 @@ def test_native_swarm_service_path_compiles_a_plan_without_legacy_facade():
     assert "def _compile_native_plan(" in source
     assert "execution_plan = self._compile_native_plan(" in source
     assert "execution_plan=execution_plan" in source
-    assert "DjangoRuntimeSelectionResolver().resolve(" in source
-    assert "DeploymentPlanCompiler().compile(" in source
+    compiler = (root / "deployments" / "celery" / "services" / "native_plan.py").read_text()
+    assert "self.runtime_selection_resolver.resolve(" in compiler
+    assert "self.plan_compiler.compile(" in compiler
     assert "DeployFacade" not in source
     assert "swarm_enabled" not in source

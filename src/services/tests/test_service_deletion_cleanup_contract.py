@@ -63,22 +63,21 @@ def test_deploylog_relations_do_not_cascade_across_database():
 def test_service_api_delete_runs_cleanup_before_django_collects_protected_revisions():
     source = (ROOT / "services" / "api" / "user_services.py").read_text(encoding="utf-8")
     signals = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    coordinator = (ROOT / "services" / "deletion.py").read_text(encoding="utf-8")
 
     destroy = source.split("    def destroy(self, request, pk=None", 1)[1].split(
         "    def retrieve(", 1
     )[0]
-    safe_delete = signals.split("def delete_service_with_runtime_cleanup", 1)[1].split(
-        "@receiver(pre_delete, sender=Service)", 1
-    )[0]
-
     assert "delete_service_with_runtime_cleanup(service.pk)" in destroy
     assert "_purge_service_runtime(service)" not in destroy
-    assert "cleanup_service_resources(service)" in safe_delete
-    assert "delete_service_row_after_cleanup(service)" in safe_delete
-    assert safe_delete.index("cleanup_service_resources(service)") < safe_delete.index(
-        "delete_service_row_after_cleanup(service)"
+    assert "cleanup_resources=cleanup_service_resources" in signals
+    assert "delete_row=delete_service_row_after_cleanup" in signals
+    assert "self.cleanup_resources(service)" in coordinator
+    assert "self.delete_row(service)" in coordinator
+    assert coordinator.index("self.cleanup_resources(service)") < coordinator.index(
+        "self.delete_row(service)"
     )
-    assert "acquire_service_deployment_transaction_lock" in safe_delete
+    assert "acquire_service_deployment_transaction_lock" in coordinator
 
 
 def test_service_delete_reclaims_only_unshared_application_cache_images():

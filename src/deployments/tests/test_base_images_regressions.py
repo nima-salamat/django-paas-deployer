@@ -4,7 +4,7 @@ from pathlib import Path
 def test_base_image_registry_model_and_runtime_hooks_exist():
     root = Path(__file__).resolve().parents[2]
     assert (root / "deploy" / "base_images.py").is_file()
-    assert "class BaseRuntimeImage" in (root / "deploy" / "models.py").read_text()
+    assert "class BaseRuntimeImage" in (root / "deploy" / "models" / "base_images.py").read_text()
     assert "ensure_base_images" in (root / "deploy" / "base_images.py").read_text()
     assert "BaseRuntimeImage" in (root / "deploy" / "admin.py").read_text()
     assert "build_base_runtime_image" in (root / "deployments" / "celery" / "tasks.py").read_text()

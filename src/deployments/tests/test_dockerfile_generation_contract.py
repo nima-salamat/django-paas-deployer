@@ -102,3 +102,20 @@ def test_django_template_includes_mysqlclient_build_prerequisites():
 
     assert "pkg-config" in apt_install
     assert "default-libmysqlclient-dev" in apt_install
+
+
+def test_dockerfile_strategy_families_follow_registered_platform_plugins():
+    from deployments.core.dockerfile_strategies import (
+        GenericDockerfileStrategy,
+        NodeDockerfileStrategy,
+        PHPDockerfileStrategy,
+        PythonDockerfileStrategy,
+        strategy_for_platform,
+    )
+
+    assert isinstance(strategy_for_platform("django"), PythonDockerfileStrategy)
+    assert isinstance(strategy_for_platform("fastapi"), PythonDockerfileStrategy)
+    assert isinstance(strategy_for_platform("nextjs"), NodeDockerfileStrategy)
+    assert isinstance(strategy_for_platform("spa"), NodeDockerfileStrategy)
+    assert isinstance(strategy_for_platform("laravel"), PHPDockerfileStrategy)
+    assert isinstance(strategy_for_platform("generic"), GenericDockerfileStrategy)

@@ -96,5 +96,25 @@ class PlatformRegistry:
         return best_inst, best_res, cfg
 
     @classmethod
+    def dockerfile_family_for(cls, platform: str) -> str:
+        """Resolve a renderer family from registered plugin metadata.
+
+        The caller has already selected a platform. This method deliberately
+        does not inspect files or call ``detect`` a second time.
+        """
+        from . import loader as _registered_plugins  # noqa: F401
+
+        requested = str(platform or "").strip().lower()
+        for plugin in cls.all_plugins():
+            keys = {str(plugin.name or "").strip().lower()}
+            keys.update(
+                str(alias or "").strip().lower()
+                for alias in getattr(plugin, "dockerfile_aliases", ())
+            )
+            if requested in keys:
+                return str(getattr(plugin, "dockerfile_family", "generic") or "generic")
+        return "generic"
+
+    @classmethod
     def list_platforms(cls) -> list[str]:
         return [p.name for p in cls.all_plugins()]

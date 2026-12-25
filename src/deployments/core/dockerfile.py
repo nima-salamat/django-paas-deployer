@@ -3646,30 +3646,18 @@ class DockerfileGenerator:
         check_package_json(tar_stream, platform=platform)
         platform = (platform or "").lower().strip()
 
-        if platform == "django":
-            rendered = _render_django(dockerfile_template, tar_stream, config, logger)
-        elif platform in ("flask", "python", "fastapi"):
-            rendered = _render_flask_or_python(
-                platform,
-                dockerfile_template, tar_stream, config, logger,
+        from .dockerfile_strategies import DockerfileRenderContext, strategy_for_platform
+
+        strategy = strategy_for_platform(platform)
+        rendered = strategy.render(
+            DockerfileRenderContext(
+                platform=platform,
+                template=dockerfile_template,
+                archive=tar_stream,
+                config=config,
+                logger=logger,
             )
-        elif platform in (
-            "nodejs", "nextjs", "react", "vuejs", "vue", "angular",
-            "vite", "express",
-        ):
-            rendered = _render_node_family(
-                platform, dockerfile_template, tar_stream, config, logger,
-            )
-        elif platform in ("php", "laravel", "lumen", "symfony", "codeigniter"):
-            # Keep original platform name on config so _render_php can force
-            # Laravel DocumentRoot=public + composer + artisan migrate.
-            rendered = _render_php(dockerfile_template, tar_stream, config, logger)
-        elif platform == "go":
-            rendered = _render_generic(platform, dockerfile_template, tar_stream, config, logger)
-        else:
-            rendered = _render_generic(
-                platform, dockerfile_template, tar_stream, config, logger,
-            )
+        )
 
         # Final pass: resolve any leftover {port} from Config templates.
         port = None

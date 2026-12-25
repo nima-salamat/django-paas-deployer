@@ -726,7 +726,7 @@ def test_non_swarm_stale_recovery_requires_lock_and_current_lifecycle_authority(
     schedules = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
     recovery = schedules.split(
         "def _recover_stale_running_deploys(policies)", 1
-    )[1].split("def _expected_swarm_process_replicas", 1)[0]
+    )[1].split("def _recover_stale_swarm_worker_without_ready_runtime", 1)[0]
 
     assert "with acquire_service_deployment_lock(deploy.service_id):" in recovery
     assert "locked.expected_lifecycle_generation" in recovery

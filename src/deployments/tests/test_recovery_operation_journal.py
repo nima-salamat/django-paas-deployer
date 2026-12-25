@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class TestRecoveryOperationJournal(unittest.TestCase):
     def test_deploy_model_contains_minimal_recovery_metadata(self):
-        source = (ROOT / "deploy" / "models.py").read_text()
+        source = (ROOT / "deploy" / "models" / "deployment.py").read_text()
         tree = ast.parse(source)
         names = {node.targets[0].id for node in ast.walk(tree) if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)}
         # Fields are class attributes, so inspect source directly for the explicit names.
@@ -22,7 +22,7 @@ class TestRecoveryOperationJournal(unittest.TestCase):
             self.assertIn(field, source)
 
     def test_recovery_metadata_has_explicit_operation_fields(self):
-        model_source = (ROOT / "deploy" / "models.py").read_text()
+        model_source = (ROOT / "deploy" / "models" / "deployment.py").read_text()
         for field in (
             "operation",
             "operation_started_at",

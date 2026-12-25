@@ -8,6 +8,9 @@ from deployments.celery.schedules import (
     _swarm_has_terminal_runtime_failure,
     _swarm_process_group_health,
 )
+from deployments.celery.monitoring.runtime_observation import (
+    _swarm_process_group_health as observe_swarm_process_group,
+)
 
 
 class SwarmMonitorSemanticsTests(unittest.TestCase):
@@ -143,6 +146,9 @@ class SwarmMonitorSemanticsTests(unittest.TestCase):
         self.assertTrue(ready)
         self.assertFalse(failed)
         self.assertEqual(len(observations), 2)
+
+    def test_schedule_compatibility_export_uses_runtime_observation_module(self):
+        self.assertIs(_swarm_process_group_health, observe_swarm_process_group)
 
     def test_process_group_healthcheck_requires_healthy_replicas(self):
         class Runtime:

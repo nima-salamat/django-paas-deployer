@@ -22,7 +22,7 @@ def test_force_cancel_releases_base_leases_and_preserves_running_service():
 
 
 def test_base_runtime_image_has_build_task_ownership_fields():
-    models = (ROOT / "deploy/models.py").read_text(encoding="utf-8")
+    models = (ROOT / "deploy/models/base_images.py").read_text(encoding="utf-8")
     migration_task = (ROOT / "deploy/migrations/0012_base_runtime_build_task.py").read_text(encoding="utf-8")
     migration_owner = (ROOT / "deploy/migrations/0013_base_runtime_build_owner.py").read_text(encoding="utf-8")
     assert "build_task_id = models.CharField" in models
@@ -129,8 +129,8 @@ def test_deployment_base_image_dispatch_pins_task_to_dedicated_queue_and_logs_pu
 
 
 def test_base_image_worker_logs_task_receipt_and_execution_boundary():
-    source = (ROOT / "deployments" / "celery" / "tasks.py").read_text(encoding="utf-8")
-    block = source.split("def build_base_runtime_image", 1)[1].split("@shared_task", 1)[0]
+    source = (ROOT / "deployments" / "celery" / "task_handlers" / "base_images.py").read_text(encoding="utf-8")
+    block = source.split("def handle_build_base_runtime_image", 1)[1]
     assert "Base-image worker accepted task" in block
     assert "Base-image worker starting registered build" in block
     assert "Base-image worker completed task" in block

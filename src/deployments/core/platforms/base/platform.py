@@ -93,6 +93,8 @@ class BasePlatform(ABC):
 
     # Human-readable name, e.g. "django", "nextjs"
     name: str = "base"
+    dockerfile_family: str = "generic"
+    dockerfile_aliases: tuple[str, ...] = ()
 
     # Higher priority platforms are tried first when confidence is equal
     priority: int = 50

@@ -83,10 +83,7 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
         self.assertNotIn("objects.filter(pk=deploy_item.service_id).update(desired_state=\"running\")", self.service)
 
     def test_native_swarm_plan_preserves_service_read_only_policy(self):
-        native = self.service.split("def _compile_native_plan", 1)[1].split(
-            "# ------------------------------------------------------------------\n    # Volume resolution",
-            1,
-        )[0]
+        native = (ROOT / "deployments/celery/services/native_plan.py").read_text()
         self.assertIn("runtime_options.setdefault(", native)
         self.assertIn('"read_only"', native)
         self.assertIn('bool(getattr(service, "read_only", True))', native)

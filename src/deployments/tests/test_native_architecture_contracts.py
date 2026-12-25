@@ -13,6 +13,21 @@ def _tree(*parts: str) -> ast.Module:
     return ast.parse(_source(*parts))
 
 
+def _deploy_models_source() -> str:
+    """Concatenate the ``deploy.models`` package modules.
+
+    The deploy models were split from a single module into a package grouped by
+    responsibility. Source-inspection contracts read the whole package so they
+    stay layout-independent.
+    """
+    package = ROOT.parent / "deploy" / "models"
+    return "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted(package.glob("*.py"))
+        if path.name != "__init__.py"
+    )
+
+
 def test_swarm_adapter_has_native_plan_boundary_without_legacy_config():
     source = _source("runtime", "swarm", "adapter.py")
     assert "DeploymentConfig" not in source
@@ -88,8 +103,17 @@ def test_swarm_capability_matches_supported_replica_range():
     assert "1 <= replicas <= 8" in swarm or "0 <= replicas <= 8" in swarm
 
 
+def test_swarm_process_graph_application_is_owned_by_a_facade_collaborator():
+    facade = _source("core", "swarm.py")
+    collaborator = _source("core", "swarm_components", "processes.py")
+
+    assert "return self.process_orchestrator.apply_processes(" in facade
+    assert "class SwarmProcessOrchestrator" in collaborator
+    assert "runtime._last_apply_recovery = recovery" in collaborator
+
+
 def test_build_artifact_immutability_uses_django_adding_state_for_uuid_primary_keys():
-    models = ast.parse(_source("..", "deploy", "models.py"))
+    models = ast.parse(_source("..", "deploy", "models", "artifacts.py"))
     artifact = next(
         node for node in models.body
         if isinstance(node, ast.ClassDef) and node.name == "BuildArtifact"
@@ -104,7 +128,7 @@ def test_build_artifact_immutability_uses_django_adding_state_for_uuid_primary_k
 
 
 def test_release_and_artifact_are_separate_from_cache_artifacts():
-    models = _source("..", "deploy", "models.py")
+    models = _deploy_models_source()
     assert "class BuildArtifact(" in models
     assert "class Release(" in models
     assert "class BuildCacheArtifact(" in models
@@ -113,7 +137,7 @@ def test_release_and_artifact_are_separate_from_cache_artifacts():
 
 
 def test_release_fingerprint_is_content_deterministic():
-    models = ast.parse(_source("..", "deploy", "models.py"))
+    models = ast.parse(_source("..", "deploy", "models", "release.py"))
     release = next(node for node in models.body if isinstance(node, ast.ClassDef) and node.name == "Release")
     fingerprint = next(
         node for node in release.body

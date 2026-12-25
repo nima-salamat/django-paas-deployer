@@ -305,3 +305,7 @@ Image existence is necessary but not sufficient for deployment success. Runtime 
 - `src/deployments/core/dockerfile.py`
 - `src/deployments/core/manager/image_manager.py`
 - `src/deployments/common/resource_policy.py`
+
+## Dockerfile renderer strategies
+
+`DockerfileGenerator` remains the stable entrypoint. It resolves the selected platform's rendering family from `PlatformRegistry` plugin metadata and dispatches through `dockerfile_strategies.py`. The renderer does not re-scan the source archive: platform selection has already happened in the platform bridge. Python/Django/Flask/FastAPI, Node/React/Next/Vite/Vue/Angular/SPA, PHP/Laravel, and generic projects route to their family strategy. Existing rendering helpers and the final base-image, mirror, health-check, and placeholder passes retain their output behavior.

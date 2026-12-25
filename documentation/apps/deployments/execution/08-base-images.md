@@ -1,5 +1,15 @@
 # 08 — Base runtime images
 
+## Specification and build ownership
+
+`deploy.base_images` remains the compatibility and persistence entrypoint for
+base-image requests, registry records, leases, and worker coordination.
+Operator-owned image definitions, normalized version/host identity, and
+definition fingerprints live in `deployments.build.base_image_specs`. The
+build coordinator consumes these immutable specifications; moving their
+implementation does not create a second build lifecycle or change the
+`BaseRuntimeImage` registry.
+
 ## Purpose
 
 A BaseRuntimeImage is **operator-owned reusable runtime infrastructure**.
@@ -301,3 +311,5 @@ Do not:
 - `src/deployments/celery/schedules.py`
 - `src/deployments/common/resource_policy.py`
 - `src/deployments/core/orchestrator.py`
+
+Deployment lease acquisition, release, stale-lease recovery, and optional unretained-image cleanup live in `deployments.build.base_image_leases`. Registry and lease models remain in `deploy`.

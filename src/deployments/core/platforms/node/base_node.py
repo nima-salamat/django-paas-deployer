@@ -14,6 +14,8 @@ from ..registry import PlatformRegistry
 @PlatformRegistry.register
 class NodePlatform(BasePlatform):
     name = "nodejs"
+    dockerfile_family = "node"
+    dockerfile_aliases = ("node", "vue", "spa")
     priority = 40
     marker_files = ["package.json"]
 

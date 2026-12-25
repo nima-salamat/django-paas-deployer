@@ -11,7 +11,8 @@ from deployments.core.swarm import SwarmRuntime
 from deployments.core.manager.volume_manager import Volume as DockerVolume
 from deployments.core.manager.image_manager import Image
 from deployments.core.manager.network_manager import Network
-from core.global_settings.config import PlanTypeChoices, SERVICE_STATUS_CHOICES
+from core.global_settings.config import PlanTypeChoices
+from .deletion import ServiceDeletionConflict, ServiceDeletionCoordinator
 
 logger = logging.getLogger(__name__)
 
@@ -230,12 +231,6 @@ def delete_service_row_after_cleanup(service: Service) -> None:
     service.delete()
 
 
-class ServiceDeletionConflict(RuntimeError):
-    """A Service changed to a state in which deletion must not proceed."""
-
-    code = "service_deletion_conflict"
-
-
 def delete_service_with_runtime_cleanup(service_id) -> None:
     """Delete a normal Service only after safe cleanup, before Django collects cascades.
 
@@ -245,42 +240,10 @@ def delete_service_with_runtime_cleanup(service_id) -> None:
     operation performs the owned-resource cleanup (including Release deletion)
     under the lifecycle transaction lock, then deletes the now-unblocked row.
     """
-    from django.db import transaction
-    from deployments.core.state.locks import acquire_service_deployment_transaction_lock
-    from services.lifecycle import bump_lifecycle
-
-    blocked_statuses = {
-        str(SERVICE_STATUS_CHOICES.QUEUED).lower(),
-        str(SERVICE_STATUS_CHOICES.DEPLOYING).lower(),
-        str(SERVICE_STATUS_CHOICES.STOPPING).lower(),
-        str(SERVICE_STATUS_CHOICES.RUNNING).lower(),
-        "queued",
-        "deploying",
-        "stopping",
-        "running",
-    }
-
-    with transaction.atomic():
-        with acquire_service_deployment_transaction_lock(service_id):
-            # Lock only the Service row. selected_deploy is nullable, so
-            # joining it into SELECT FOR UPDATE can fail on PostgreSQL's
-            # nullable-outer-join restriction.
-            service = Service.objects.select_for_update().get(pk=service_id)
-            status_now = str(getattr(service, "status", "") or "").strip().lower()
-            if status_now in blocked_statuses:
-                raise ServiceDeletionConflict(
-                    f"Service is '{status_now}'. Stop it before deleting the service."
-                )
-
-            generation = bump_lifecycle(service.pk, desired_state="deleted")
-            service.lifecycle_generation = generation
-            service.desired_state = "deleted"
-
-            # This must finish before service.delete() starts Django's
-            # deletion Collector; _cleanup_service_releases() removes the
-            # Release rows that protect the ServiceRevision cascade.
-            cleanup_service_resources(service)
-            delete_service_row_after_cleanup(service)
+    ServiceDeletionCoordinator(
+        cleanup_resources=cleanup_service_resources,
+        delete_row=delete_service_row_after_cleanup,
+    ).delete(service_id)
 
 
 

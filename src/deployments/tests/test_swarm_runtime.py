@@ -212,6 +212,20 @@ class ContainerRuntimeEnvironmentTests(unittest.TestCase):
 
 
 class SwarmRuntimeCompilerTests(unittest.TestCase):
+    def test_compiler_reexport_preserves_contract_after_extraction(self):
+        from deployments.core import swarm_compiler
+
+        self.assertIs(compile_compose_service, swarm_compiler.compile_compose_service)
+        spec = compile_compose_service(_config(), image_ref="demo:r1")
+        service = spec["services"]["demo"]
+        self.assertEqual(service["deploy"]["resources"]["limits"], {
+            "cpus": "1.0",
+            "memory": "512M",
+        })
+        self.assertEqual(service["deploy"]["placement"]["constraints"], [
+            "node.labels.region == eu",
+        ])
+
     def test_compiles_one_replica_stack_shape(self):
         spec = compile_compose_service(_config(), image_ref="demo:r1")
         service = spec["services"]["demo"]

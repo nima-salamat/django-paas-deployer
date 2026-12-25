@@ -57,6 +57,35 @@ def test_swarm_task_state_preserves_exit_code_and_resource_limits():
     assert task.nano_cpus == 1000000000
 
 
+def test_runtime_diagnostics_facade_inspects_task_container_state():
+    runtime = object.__new__(SwarmRuntime)
+    runtime.client = MagicMock()
+    container = MagicMock()
+    container.attrs = {
+        "State": {"Status": "exited", "ExitCode": 127, "Error": "missing executable"},
+        "Config": {"Image": "demo:r1"},
+        "HostConfig": {"Memory": 536870912, "NanoCpus": 1000000000},
+    }
+    runtime.client.containers.get.return_value = container
+    task = SimpleNamespace(
+        task_id="task-127",
+        container_id="container-127",
+        health_status=None,
+        exit_code=127,
+        memory_limit_bytes=None,
+        nano_cpus=None,
+    )
+
+    diagnostics = runtime._task_container_diagnostics(task)
+
+    assert diagnostics["container_status"] == "exited"
+    assert diagnostics["exit_code"] == 127
+    assert diagnostics["memory_limit_bytes"] == 536870912
+    assert diagnostics["nano_cpus"] == 1000000000
+    assert runtime.diagnostics.client is runtime.client
+    container.reload.assert_called_once_with()
+
+
 def test_exit_137_is_classified_as_oom_only_when_docker_confirms_it():
     runtime = object.__new__(SwarmRuntime)
     failure = runtime._startup_process_failure(

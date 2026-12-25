@@ -29,6 +29,39 @@ core.swarm.SwarmRuntime
 Docker Engine / Swarm
 ```
 
+`core.swarm.SwarmRuntime` remains the stable runtime facade. Its
+configuration-to-service-spec boundary lives in `core.swarm_compiler`: that
+module validates replica and placement inputs, translates the execution
+contract, and compiles labels, networks, resources, health checks, and ports.
+The facade re-exports the compiler entrypoints so existing callers and tests
+continue to use `deployments.core.swarm.compile_compose_service`.
+
+`SwarmRuntime` composes focused collaborators under `core/swarm_components/`:
+
+| Collaborator | Responsibility |
+|---|---|
+| `task_inspector.py` | Convert Docker service/task observations into the stable state records. |
+| `readiness.py` | Enforce the existing readiness, cancellation, image, and runtime-contract checks. |
+| `diagnostics.py` | Collect task/container and persisted log evidence and classify startup failures. |
+| `image_operations.py` | Publish multi-node images, validate executable artifacts, and pin local volumes safely. |
+| `service_manager.py` | Translate service specs to Docker SDK arguments and create/update ordinary or external-image services. |
+| `processes.py` | Apply each enabled process in a runtime graph and record the mutation recovery journal. |
+| `lifecycle.py` | Scale, roll back, stop, drain, restart, and inspect service groups. |
+| `networking.py` | Provision owned overlay networks and repair public routes using explicit facade callbacks. |
+| `cleanup.py` | Enforce ownership checks while removing services and task containers. |
+| `statistics.py` | Calculate CPU and memory observations from Docker stats samples. |
+
+The facade keeps the existing method signatures and lazily creates collaborators
+from its Docker client. That also preserves lightweight test adapters that
+construct a runtime without calling its initializer. Readiness receives the
+inspection, diagnostics, and clock callbacks explicitly; the lifecycle owner
+and its cancellation decisions remain in the caller.
+
+Service creation/update, lifecycle, and cleanup collaborators use explicit
+runtime callbacks for the small operations they coordinate. The process
+orchestrator owns the multi-service apply workflow and its recovery journal;
+`SwarmRuntime.apply_processes()` remains the stable facade entry point.
+
 ## RuntimeSelection
 
 **Path:** `runtime/registry.py`, `runtime/contract.py`
@@ -382,7 +415,7 @@ The production readiness check is implemented by `SwarmRuntimeAdapter.wait_ready
 
 - The desired replica count must be non-zero and match the number of running tasks.
 - If the compiled Swarm `ContainerSpec` contains a Docker HEALTHCHECK, each desired replica must report `healthy`; a merely running task is not sufficient.
-- A process-level healthcheck is normalized and compiled into the Swarm service task specification by `core/swarm.py`.
+- A process-level healthcheck is normalized and compiled into the Swarm service task specification by `core/swarm_compiler.py`.
 - An endpoint's `healthcheck_path`, when present, is also translated into Traefik load-balancer healthcheck labels. This routing check is distinct from the lifecycle's Swarm task-readiness observation.
 
 Without a configured Docker HEALTHCHECK, readiness is based on the desired/running task invariant. The standalone `DockerHealthChecker` helper is not the active DeployService/RuntimeContract readiness implementation.

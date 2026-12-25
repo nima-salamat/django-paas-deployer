@@ -12,6 +12,8 @@ from ..registry import PlatformRegistry
 @PlatformRegistry.register
 class PHPPlatform(BasePlatform):
     name = "php"
+    dockerfile_family = "php"
+    dockerfile_aliases = ("lumen", "symfony", "codeigniter")
     priority = 40
     marker_files = ["composer.json", "index.php"]
 
