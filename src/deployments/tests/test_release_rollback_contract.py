@@ -35,10 +35,10 @@ def test_rollback_activation_is_fenced_and_committed_with_deployment_success():
 
 def test_rollback_recovery_requires_recorded_generation_and_active_revision():
     scheduler = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
-    requeue = scheduler.split("def _retry_orphaned_queued_deploys", 1)[1].split(
+    requeue = _recovery_source().split("def _retry_orphaned_queued_deploys", 1)[1].split(
         "def _recover_stale_running_deploys", 1
     )[0]
-    stale = scheduler.split("def _recover_stale_running_deploys_swarm", 1)[1].split(
+    stale = _recovery_source().split("def _recover_stale_running_deploys_swarm", 1)[1].split(
         "def _reconcile_active_deploy", 1
     )[0]
 
@@ -83,3 +83,12 @@ def test_service_runtime_reconciliation_repairs_worker_process_drift():
     assert "_swarm_process_group_health(" in reconcile
     assert "RuntimeObservedStatus.DEGRADED" in reconcile
     assert "ReconciliationPlanner().decide(desired, observed, selection)" in reconcile
+
+
+def _recovery_source():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    return (root / "deployments" / "celery" / "monitoring" / "recovery.py").read_text(
+        encoding="utf-8"
+    )
