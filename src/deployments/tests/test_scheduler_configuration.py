@@ -524,10 +524,10 @@ def test_compose_workers_isolate_base_image_queue_from_deployment_workers():
 
 
 def test_mariadb_readiness_uses_image_compatible_admin_client_with_fallback():
-    source = (ROOT / "src" / "deployments" / "core" / "db_deployer.py").read_text(encoding="utf-8")
+    source = (ROOT / "src" / "deployments" / "database" / "mysql.py").read_text(encoding="utf-8")
 
     helper = source.split("def _mysql_admin_ping(", 1)[1].split(
-        "def _mysql_wait_until_ready(", 1
+        "def _mysql_logs_show_final_server_without_temp(", 1
     )[0]
     assert '"mariadb-admin", "mysqladmin"' in helper
     assert '"mysqladmin", "mariadb-admin"' in helper
