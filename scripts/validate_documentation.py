@@ -118,8 +118,10 @@ def main():
                     if {"Model","ModelBase","BaseModel","Page"} & bases:
                         if not re.search(rf"\b{re.escape(node.name)}\b",docs[app]):
                             errors.append(f"model undocumented: {app}.{node.name}")
-                        # Field references are maintained from each app canonical models.py.
-                        if path == SRC / app / "models.py":
+                        # Field references are maintained from each app's canonical
+                        # model source: either a single ``models.py`` module or a
+                        # ``models/`` package (one module per cohesive group).
+                        if path == SRC / app / "models.py" or path.parent == SRC / app / "models":
                             field_reference = DOC / "apps" / app / "field-reference.md"
                             if field_reference.exists():
                                 reference_text = field_reference.read_text(encoding="utf-8")

@@ -24,8 +24,13 @@ def source_models():
     for app in APPS:
         base=SRC/app
         if not base.exists(): continue
-        for p in base.rglob("models.py"):
+        candidates = list(base.rglob("models.py"))
+        for pkg in base.rglob("models"):
+            if pkg.is_dir():
+                candidates.extend(pkg.glob("*.py"))
+        for p in sorted(set(candidates)):
             if any(x in {"tests","migrations","__pycache__"} for x in p.parts): continue
+            if p.name == "__init__.py": continue
             for c in tree(p).body:
                 if not isinstance(c,ast.ClassDef) or not any(n(b) in BASES for b in c.bases): continue
                 models.add((app,rel(p),c.name))

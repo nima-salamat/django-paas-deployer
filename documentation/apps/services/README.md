@@ -52,6 +52,7 @@ active_revision is current release authority; selected_deploy is compatibility s
 ## Security
 
 Owner access and effective ServiceShare rules are rechecked server-side. Secret values are encrypted and versioned; normal APIs expose references/metadata, not plaintext.
+Shell command parsing, authorization, path confinement, SSRF checks, and audit decisions remain in `services.shell`. The `services.shell_runtime` adapter owns Swarm task-to-container selection and Docker exec calls; `services.shell` re-exports its stable helper names for existing callers.
 
 ## Invariants
 

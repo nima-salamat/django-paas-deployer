@@ -34,7 +34,7 @@ def test_model_lookup_returns_documentation_and_live_source_symbol():
     assert any(
         item["source"]
         and item["title"] == "ServiceRevision"
-        and item["path"] == "src/services/models.py"
+        and item["path"] == "src/services/models/revision.py"
         and item["line"] > 0
         and "service" in item["summary"].casefold()
         for item in results

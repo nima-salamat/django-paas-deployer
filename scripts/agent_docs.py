@@ -146,12 +146,35 @@ def is_abstract_model(node: ast.ClassDef) -> bool:
     return False
 
 
+def model_source_paths() -> list[Path]:
+    """Return every module that may declare Django models.
+
+    Apps historically declared models in a single ``models.py``. Apps that have
+    been modularised declare them in a ``models/`` package (one module per
+    cohesive group). Both layouts are indexed so the live-source lookup keeps
+    resolving model symbols regardless of which layout an app uses.
+    """
+    paths: set[Path] = set()
+    for path in SRC.rglob("models.py"):
+        if "migrations" in path.parts or "wagtail_admin" in path.parts:
+            continue
+        paths.add(path)
+    for package in SRC.rglob("models"):
+        if not package.is_dir():
+            continue
+        if "migrations" in package.parts or "wagtail_admin" in package.parts:
+            continue
+        for module in package.glob("*.py"):
+            if module.name == "__init__.py":
+                continue
+            paths.add(module)
+    return sorted(paths)
+
+
 def model_inventory() -> tuple[list[dict], dict[str, list[dict]]]:
     all_models = []
     per_app: dict[str, list[dict]] = defaultdict(list)
-    for path in sorted(SRC.rglob("models.py")):
-        if "migrations" in path.parts or "wagtail_admin" in path.parts:
-            continue
+    for path in model_source_paths():
         try:
             tree = ast.parse(read(path), filename=rel(path))
         except SyntaxError:
