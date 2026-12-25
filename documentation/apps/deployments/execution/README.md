@@ -77,12 +77,19 @@ composed by `infrastructure/rebuild_teardown.py`. This keeps Docker binding
 outside the HTTP presentation module while preserving the existing teardown
 ownership and retry policy.
 
-The concrete source-to-runtime stage implementation is isolated in
-`celery/services/deployment_pipeline.py`. `DeployService` retains compatible
-method signatures and delegates to a lazily-created
-`DeploymentExecutionPipeline`; the pipeline does not own a second lifecycle.
-`DeploymentLifecycleExecutor` remains the only owner of plan/apply/readiness/
-activation sequencing.
+The compatible coordinator lives in `celery/services/deployment_pipeline.py`.
+Its focused stages live under `celery/services/pipeline/`:
+
+- `source_processing.py` resolves the immutable revision and prepares source execution;
+- `swarm_deployment.py` assembles the selected revision, runtime graph and plan inputs;
+- `native_lifecycle.py` composes the build callback and native lifecycle ports;
+- `volumes.py` owns application volume materialization;
+- `helpers.py` holds pure deployment identity/configuration transformations.
+
+`DeployService` retains compatible method signatures and delegates to a lazily
+created `DeploymentExecutionPipeline`. The stage modules do not own a second
+lifecycle: `DeploymentLifecycleExecutor` remains the only owner of
+plan/apply/readiness/activation sequencing.
 
 A transient DeploymentConfig may still be created for the Dockerfile generator
 and build subsystem. It is not the runtime contract and is never passed to
