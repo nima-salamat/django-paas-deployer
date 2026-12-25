@@ -495,7 +495,8 @@ def test_pending_cancelled_deployments_have_a_terminal_recovery_path():
     schedules = (ROOT / "src" / "deployments" / "celery" / "schedules.py").read_text(encoding="utf-8")
     state_machine = (ROOT / "src" / "deployments" / "common" / "state_machine.py").read_text(encoding="utf-8")
 
-    assert "def _finalize_pending_cancellations() -> None:" in schedules
+    recovery = _recovery_source()
+    assert "def _finalize_pending_cancellations() -> None:" in recovery
     assert "status=DeploymentStatusChoices.PENDING," in schedules
     assert "cancel_requested=True," in schedules
     assert 'DeploymentStatusChoices.CANCELLED' in schedules
@@ -717,3 +718,12 @@ def test_scheduler_keeps_compatibility_exports_for_reconciliation_helpers():
     ):
         assert f"    {name}," in schedules
         assert f"def {name}(" in reconciliation
+
+
+def _recovery_source():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    return (root / "deployments" / "celery" / "monitoring" / "recovery.py").read_text(
+        encoding="utf-8"
+    )
