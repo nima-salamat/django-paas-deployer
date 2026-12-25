@@ -84,14 +84,14 @@ logger = logging.getLogger(__name__)
 
 
 class DeployService:
+    """Orchestrates deployment execution flows coupled with state logging."""
+
     def _deployment_pipeline(self) -> DeploymentExecutionPipeline:
         pipeline = getattr(self, "_deployment_pipeline_instance", None)
         if pipeline is None:
             pipeline = DeploymentExecutionPipeline()
             self._deployment_pipeline_instance = pipeline
         return pipeline
-
-    """Orchestrates deployment execution flows coupled with state logging."""
 
     def execute(
         self,

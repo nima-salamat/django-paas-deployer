@@ -4,13 +4,6 @@ This component owns the source-to-runtime execution stages and their volume
 materialization helpers. DeployService remains the compatible public
 coordinator; the authoritative lifecycle remains DeploymentLifecycleExecutor.
 """
-"""Django application boundary for Swarm-only deployment execution.
-
-The application boundary composes immutable revision state into a native
-DeploymentPlan and delegates sequencing to DeploymentLifecycleExecutor and
-RuntimeContract. There is no standalone Docker deployment fallback.
-"""
-
 from __future__ import annotations
 
 import logging
