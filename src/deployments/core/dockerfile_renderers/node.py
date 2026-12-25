@@ -150,6 +150,43 @@ def _resolve_spa_build_dir(
     tar_stream=None,
     *,
     user_build_dir: str | None = None,
+) -> str:
+    """
+    Pick the directory that ``npm run build`` actually produces.
+
+    Priority (highest first)
+    ------------------------
+    1. Explicit user override (Deploy.config["build_dir"])
+    2. Evidence from the deployment archive (vite vs react-scripts)
+    3. ProjectConfig from platforms/ detector (inspect wins over defaults)
+    4. Framework / platform heuristics (Vite/Vue/Angular → dist, CRA → build)
+    """
+    # 1. User override
+    if user_build_dir and str(user_build_dir).strip():
+        return str(user_build_dir).strip().lstrip("./").rstrip("/")
+
+    # 2. Archive signals – most reliable for the actual zip being built
+    tar_signal = _detect_build_dir_from_tar(tar_stream)
+    if tar_signal:
+        return tar_signal
+
+    # 3. Detector ProjectConfig (only trust non-default-ish values when framework known)
+    if project_cfg is not None:
+        fw = (getattr(project_cfg, "framework", None) or "").lower()
+        for attr in ("build_dir", "output_dir", "static_dir", "publish_dir"):
+            val = getattr(project_cfg, attr, None)
+            if val and str(val).strip():
+                d = str(val).strip().lstrip("./").rstrip("/")
+                # If detector says vite-* never keep CRA "build"
+                if fw in ("vite-react", "vite", "vite-vue", "vue", "angular") and d == "build":
+                    return "dist"
+                if fw in ("cra", "create-react-app") and d == "dist":
+                    return "build"
+                return d
+        return _default_spa_build_dir(platform, fw or (info or {}).get("framework"))
+
+    fw = (info or {}).get("framework")
+    return _default_spa_build_dir(platform, fw)
 
 def _detect_build_dir_from_tar(tar_stream) -> str | None:
     """Return 'dist' / 'build' / custom outDir based on files inside the tar."""

@@ -75,6 +75,55 @@ def _fastapi_uvicorn_command(
     workers: int,
     source_root: str = "",
     profile: dict | None = None,
+) -> str:
+    """Build a production-safe Uvicorn command from detected/runtime settings."""
+    profile = dict(profile or {})
+    explicit_target = str(profile.get("entrypoint") or "").strip()
+    if explicit_target and ":" in explicit_target:
+        module, callable_name = explicit_target.rsplit(":", 1)
+
+    target = f"{module}:{callable_name}"
+    args = [
+        "uvicorn",
+        target,
+        "--host", "0.0.0.0",
+        "--port", str(int(port or 8000)),
+        "--workers", str(max(1, int(workers or 1))),
+    ]
+
+    app_dir = str(profile.get("app_dir") or "").strip().strip("/")
+    if app_dir:
+        args.extend(["--app-dir", f"/app/{app_dir}"])
+    elif source_root:
+        args.extend(["--app-dir", f"/app/{source_root}"])
+
+    if bool(profile.get("proxy_headers", False)):
+        args.append("--proxy-headers")
+    if profile.get("forwarded_allow_ips") not in (None, ""):
+        args.extend(["--forwarded-allow-ips", str(profile["forwarded_allow_ips"])])
+    if profile.get("root_path") not in (None, ""):
+        args.extend(["--root-path", str(profile["root_path"])])
+    if profile.get("log_level") not in (None, ""):
+        args.extend(["--log-level", str(profile["log_level"])])
+    if profile.get("access_log") is False:
+        args.append("--no-access-log")
+    if profile.get("factory") is True:
+        args.append("--factory")
+
+    for key, flag in (
+        ("limit_concurrency", "--limit-concurrency"),
+        ("limit_max_requests", "--limit-max-requests"),
+        ("limit_max_requests_jitter", "--limit-max-requests-jitter"),
+        ("backlog", "--backlog"),
+        ("timeout_keep_alive", "--timeout-keep-alive"),
+        ("timeout_graceful_shutdown", "--timeout-graceful-shutdown"),
+        ("timeout_worker_healthcheck", "--timeout-worker-healthcheck"),
+    ):
+        value = profile.get(key)
+        if value not in (None, ""):
+            args.extend([flag, str(value)])
+
+    return " ".join(_shell_quote(part) for part in args)
 
 def _worker_count_from_config(config) -> int:
     """Always at least 1; read DeploymentConfig.worker_count when present."""
@@ -105,6 +154,20 @@ def _django_web_command(
     server_type: str,
     workers: int = 1,
     source_root: str = "",
+) -> str:
+    workers = max(1, int(workers or 1))
+    app_dir = f"/app/{source_root}" if source_root else ""
+    if server_type == "asgi":
+        app_dir_arg = f" --app-dir {app_dir}" if app_dir else ""
+        return (
+            f"uvicorn {module}:application "
+            f"--host 0.0.0.0 --port 8000 --workers {workers}{app_dir_arg}"
+        )
+    chdir_arg = f" --chdir {app_dir}" if app_dir else ""
+    return (
+        f"gunicorn {module}:application "
+        f"--bind 0.0.0.0:8000 --workers {workers} --timeout 60{chdir_arg}"
+    )
 
 def _flask_web_command(
     module: str,
@@ -112,6 +175,20 @@ def _flask_web_command(
     server_type: str,
     workers: int = 1,
     source_root: str = "",
+) -> str:
+    workers = max(1, int(workers or 1))
+    target = f"{module}:{callable_name.rstrip('()')}"
+    chdir_arg = f" --chdir /app/{source_root}" if source_root else ""
+    if server_type == "asgi" or "fastapi" in module.lower():
+        return (
+            f"gunicorn {target} "
+            f"--worker-class uvicorn.workers.UvicornWorker "
+            f"--bind 0.0.0.0:8000 --workers {workers} --timeout 60{chdir_arg}"
+        )
+    return (
+        f"gunicorn {target} --bind 0.0.0.0:8000 "
+        f"--workers {workers} --timeout 60{chdir_arg}"
+    )
 
 def _celery_app_name(module: str, override: str | None = None) -> str:
     if override and str(override).strip():
@@ -147,6 +224,30 @@ def _runtime_pip_packages(
     use_celery: bool,
     use_beat: bool,
     web_cmd: str = "",
+) -> list[str]:
+    packages: list[str] = []
+    platform = (platform or "").lower()
+
+    if platform in ("django", "flask", "python"):
+        packages.append("gunicorn")
+
+    st = (server_type or "").lower()
+    if st == "asgi" or "uvicorn" in (web_cmd or "").lower():
+        packages.append("uvicorn[standard]")
+
+    if use_celery:
+        packages.extend(["celery", "supervisor"])
+        if use_beat:
+            packages.append("django-celery-beat")
+
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for p in packages:
+        key = p.lower()
+        if key not in seen:
+            seen.add(key)
+            ordered.append(p)
+    return ordered
 
 def _inject_pip_install(dockerfile: str, packages: list[str]) -> str:
     if not packages:
@@ -170,6 +271,34 @@ def _build_supervisor_addon(
     celery_beat: bool,
     *,
     concurrency: int = 1,
+) -> str:
+    concurrency = max(1, int(concurrency or 1))
+    beat_section = (
+        _SUPERVISOR_BEAT_SECTION.format(celery_app=celery_app) if celery_beat else ""
+    )
+    supervisor_conf = _SUPERVISOR_CONF_TEMPLATE.format(
+        web_cmd=web_cmd,
+        celery_app=celery_app,
+        beat_section=beat_section,
+        concurrency=concurrency,
+    ).strip() + "\n"
+
+    b64 = base64.b64encode(supervisor_conf.encode("utf-8")).decode("ascii")
+
+    lines = [
+        "",
+        "# --- Supervisor process manager (injected by deployer) ---",
+        "RUN mkdir -p /etc/supervisor/conf.d /var/log/supervisor",
+        f"RUN echo '{b64}' | base64 -d > /etc/supervisor/conf.d/app.conf",
+        "",
+        'CMD ["supervisord", "-c", "/etc/supervisor/conf.d/app.conf"]',
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Platform renderers
+# ---------------------------------------------------------------------------
 
 def _render_django(dockerfile_template, tar_stream, config, logger):
     server_type_override = entry_point_override = None

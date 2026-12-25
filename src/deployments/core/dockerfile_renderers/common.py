@@ -25,6 +25,44 @@ def _inject_npm_registry_into_dockerfile(
     *,
     package_manager: str = "npm",
     config=None,
+) -> str:
+    """
+    Ensure the first package-manager install step uses the configured npm
+    registry mirror (``MIRROR_NPM`` / SystemSetting ``mirror.npm``).
+
+    Prepends ``npm|pnpm|yarn config set registry <mirror>`` to the first
+    matching ``RUN … install`` line when the resolved registry differs from
+    the public default. Safe to call multiple times (idempotent).
+    """
+    if "config set registry" in dockerfile:
+        return dockerfile
+    registry = _resolve_frontend_npm_registry(config)
+    line = _registry_config_line(package_manager or "npm", registry)
+    if not line:
+        return dockerfile
+
+    # Match common install RUN forms used by global Node/SPA templates and
+    # the Laravel frontend injector.
+    install_re = re.compile(
+        r"^(RUN\s+)((?:corepack enable &&\s+)?"
+        r"(?:npm ci(?:\s+--omit=dev)?|npm install(?:\s+--omit=dev)?|"
+        r"pnpm install(?:\s+--frozen-lockfile)?|"
+        r"yarn install(?:\s+--frozen-lockfile)?|"
+        r"bun install)"
+        r"[^\n]*)$",
+        re.MULTILINE,
+    )
+
+    def _prepend(m: re.Match) -> str:
+        return f"{m.group(1)}{line} && {m.group(2)}"
+
+    new_df, n = install_re.subn(_prepend, dockerfile, count=1)
+    return new_df if n else dockerfile
+
+
+# ---------------------------------------------------------------------------
+# Supervisor (web + celery worker [+ beat])
+# ---------------------------------------------------------------------------
 
 def _resolve_frontend_npm_registry(config) -> str:
     """Return the npm registry mirror to use for any npm/pnpm/yarn install.
