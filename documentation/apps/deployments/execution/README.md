@@ -468,3 +468,15 @@ The old private helper names (`_lock_for_db_deploy`,
 exports. The handler receives the existing Celery Task object, so it uses
 the original request ID, retry count, and `self.retry()` policy; it does not
 create a replacement task or alter worker ownership.
+
+
+## Scheduler recovery
+
+Recovery functions are implemented in
+`celery/monitoring/recovery.py`: pending cancellation finalization, orphaned
+queued-deploy retry, stale worker detection, stale running deployment recovery,
+Swarm task/worker repair, and active-deployment runtime reconciliation.
+`celery/schedules.py` keeps the Beat/Celery entrypoint, distributed scheduler
+lease, and the orchestration order. It re-exports the existing private recovery
+helper names for compatibility; the recovery module does not import the
+scheduler or acquire a second lease.
