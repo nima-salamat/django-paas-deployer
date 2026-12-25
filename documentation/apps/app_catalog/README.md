@@ -78,3 +78,18 @@ For installation and Ready App specifics, also read [ready-apps.md](ready-apps.m
 ## Detailed contracts
 
 - [Detailed API reference](api-reference.md)
+
+
+## Ready App installation workflow
+
+Installation is separated into two cohesive modules:
+
+- `installation_planning.py` resolves catalog variants, validates the
+  installation request, derives child-service plans, and computes resource
+  summaries.
+- `materializer.py` writes the installation archive and materializes
+  ApplicationInstance children, environment/secrets, volumes, endpoints and
+  Deploy rows.
+
+`app_catalog.services` remains the compatibility facade and re-exports the
+previous public and private helper names used by existing callers.
