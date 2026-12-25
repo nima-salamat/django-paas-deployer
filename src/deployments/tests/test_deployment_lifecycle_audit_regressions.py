@@ -686,7 +686,7 @@ def test_force_cancel_cleanup_rechecks_generation_before_runtime_and_projection(
 
 
 def test_stale_worker_recovery_retires_journaled_resources_already_absent_from_swarm():
-    schedules = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
+    schedules = (ROOT / "deployments/celery/monitoring/recovery.py").read_text(encoding="utf-8")
     recovery = schedules.split(
         "def _recover_stale_swarm_worker_without_ready_runtime", 1
     )[1].split("def _recover_stale_running_deploys_swarm", 1)[0]
@@ -699,7 +699,7 @@ def test_stale_worker_recovery_retires_journaled_resources_already_absent_from_s
 
 
 def test_stale_worker_cleanup_is_fenced_by_current_generation_and_task_owner():
-    schedules = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
+    schedules = (ROOT / "deployments/celery/monitoring/recovery.py").read_text(encoding="utf-8")
     recovery = schedules.split(
         "def _recover_stale_swarm_worker_without_ready_runtime", 1
     )[1].split("def _recover_stale_running_deploys_swarm", 1)[0]
@@ -723,7 +723,7 @@ def test_stale_worker_cleanup_is_fenced_by_current_generation_and_task_owner():
 
 
 def test_non_swarm_stale_recovery_requires_lock_and_current_lifecycle_authority():
-    schedules = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
+    schedules = (ROOT / "deployments/celery/monitoring/recovery.py").read_text(encoding="utf-8")
     recovery = schedules.split(
         "def _recover_stale_running_deploys(policies)", 1
     )[1].split("def _recover_stale_swarm_worker_without_ready_runtime", 1)[0]
