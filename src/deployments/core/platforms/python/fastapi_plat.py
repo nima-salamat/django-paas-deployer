@@ -34,6 +34,7 @@ _APP_ASSIGNMENT_RE = re.compile(
 
 @PlatformRegistry.register
 class FastAPIPlatform(PythonPlatform):
+    dockerfile_family = "fastapi"
     name = "fastapi"
     priority = 82
 

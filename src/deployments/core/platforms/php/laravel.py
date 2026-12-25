@@ -11,6 +11,7 @@ from .base_php import PHPPlatform
 
 @PlatformRegistry.register
 class LaravelPlatform(PHPPlatform):
+    dockerfile_family = "laravel"
     name = "laravel"
     priority = 85
 
