@@ -6,10 +6,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_service_cleanup_covers_external_logs_and_revision_artifacts():
-    source = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    signals = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    service_cleanup = (ROOT / "services" / "cleanup" / "service.py").read_text(encoding="utf-8")
+    resource_cleanup = (ROOT / "services" / "cleanup" / "resources.py").read_text(encoding="utf-8")
 
-    assert "@receiver(post_delete, sender=Service)" in source
-    assert "_cleanup_service_log_records(instance.pk)" in source
+    assert "@receiver(post_delete, sender=Service)" in signals
+    assert "_cleanup_service_log_records(instance.pk)" in signals
     for model_name in (
         "DeployLog",
         "ServiceLogEntry",
@@ -17,34 +19,40 @@ def test_service_cleanup_covers_external_logs_and_revision_artifacts():
         "ServiceLogUsage",
         "LogUsageDaily",
     ):
-        assert model_name in source
+        assert model_name in service_cleanup
 
-    assert "@receiver(pre_delete, sender=ServiceRevision)" in source
-    assert "artifact.delete(save=False)" in source
-
+    assert "@receiver(pre_delete, sender=ServiceRevision)" in signals
+    assert "artifact.delete(save=False)" in resource_cleanup
 
 def test_service_runtime_cleanup_fails_closed_for_owned_resources():
-    source = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    signals = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    service_cleanup = (ROOT / "services" / "cleanup" / "service.py").read_text(encoding="utf-8")
 
-    assert "Failed to remove Swarm runtime for service" in source
-    assert "Refusing to delete service" in source
-    assert "Failed to remove application image(s)" in source
-    assert "list_images(all=True)" in source
-    assert "owned_by_label = label_owner == owner_id" in source
-    assert "other_deployment_ids" in source
-    assert "other_swarm_service_ids" in source
-    assert "raise" in source.split("def delete_deploy_before_delete_service", 1)[1].split(
-        "def _cleanup_service_volumes", 1
+    for required in (
+        "Failed to remove Swarm runtime for service",
+        "Refusing to delete service",
+        "Failed to remove application image(s)",
+        "list_images(all=True)",
+        "owned_by_label = label_owner == owner_id",
+        "other_deployment_ids",
+        "other_swarm_service_ids",
+    ):
+        assert required in service_cleanup
+
+    signal = signals.split("def delete_deploy_before_delete_service", 1)[1].split(
+        "@receiver(pre_delete, sender=Volume)", 1
     )[0]
-
+    assert "cleanup_service_resources(instance)" in signal
+    # The receiver intentionally has no catch block: failed ownership/cleanup
+    # checks must propagate so Django cannot silently delete the Service row.
+    assert "except " not in signal
 
 def test_private_network_cleanup_checks_explicit_service_attachments():
-    source = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    source = (ROOT / "services" / "cleanup" / "resources.py").read_text(encoding="utf-8")
 
     assert "ServiceNetworkAttachment.objects.filter(network_id=instance.pk)" in source
     assert "Cannot delete private network" in source
     assert 'labels.get("managed-by") != "django-paas-deployer"' in source
-
 
 def test_user_signal_does_not_bypass_private_network_ownership_cleanup():
     source = (ROOT / "users" / "signals.py").read_text(encoding="utf-8")
@@ -79,9 +87,8 @@ def test_service_api_delete_runs_cleanup_before_django_collects_protected_revisi
     )
     assert "acquire_service_deployment_transaction_lock" in coordinator
 
-
 def test_service_delete_reclaims_only_unshared_application_cache_images():
-    source = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    source = (ROOT / "services" / "cleanup" / "service.py").read_text(encoding="utf-8")
     build_cache = (ROOT / "deploy" / "build_cache.py").read_text(encoding="utf-8")
 
     assert "def _cleanup_service_cache_images(service: Service, *, image_repository:" in source
@@ -91,7 +98,6 @@ def test_service_delete_reclaims_only_unshared_application_cache_images():
     assert "image_ids - protected_ids" in source
     assert "release_application_image_references" in source
     assert "client.images.remove(ref, force=False)" in build_cache
-
 
 def test_cache_cleanup_reads_container_image_id_without_inspecting_image():
     from types import SimpleNamespace
@@ -138,16 +144,12 @@ def test_cache_cleanup_reads_container_image_id_without_inspecting_image():
 
 
 def test_service_swarm_cleanup_uses_pre_delete_instance():
-    source = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    signal_source = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    service_source = (ROOT / "services" / "cleanup" / "service.py").read_text(encoding="utf-8")
 
-    helper = source.split("def cleanup_service_resources", 1)[1].split(
-        "@receiver(pre_delete, sender=Service)", 1
-    )[0]
-
-    assert "SwarmRuntime().remove_service_group(str(service.pk))" in helper
-    assert "def delete_deploy_before_delete_service" in source
-    assert "cleanup_service_resources(instance)" in source
-
+    assert "SwarmRuntime().remove_service_group(str(service.pk))" in service_source
+    assert "def delete_deploy_before_delete_service" in signal_source
+    assert "cleanup_service_resources(instance)" in signal_source
 
 def test_service_swarm_cleanup_executes_with_signal_instance():
     from contextlib import nullcontext
@@ -155,6 +157,7 @@ def test_service_swarm_cleanup_executes_with_signal_instance():
     from unittest.mock import patch
 
     from services import signals
+    from services.cleanup import service as service_cleanup
 
     service_id = "3bd97fea-22a7-4c8f-beae-7b7405ad2c74"
     instance = SimpleNamespace(
@@ -166,13 +169,13 @@ def test_service_swarm_cleanup_executes_with_signal_instance():
     )
 
     with (
-        patch.object(signals, "_cancel_active_deployments_for_service"),
-        patch.object(signals, "SwarmRuntime") as runtime_class,
-        patch.object(signals, "Container") as container_class,
-        patch.object(signals, "Image"),
-        patch.object(signals, "_cleanup_service_cache_images"),
-        patch.object(signals, "_cleanup_service_volumes"),
-        patch.object(signals, "_cleanup_service_releases"),
+        patch.object(service_cleanup, "_cancel_active_deployments_for_service"),
+        patch.object(service_cleanup, "SwarmRuntime") as runtime_class,
+        patch.object(service_cleanup, "Container") as container_class,
+        patch.object(service_cleanup, "Image"),
+        patch.object(service_cleanup, "_cleanup_service_cache_images"),
+        patch.object(service_cleanup, "_cleanup_service_volumes"),
+        patch.object(service_cleanup, "_cleanup_service_releases"),
         patch(
             "deployments.core.state.locks.acquire_service_deployment_transaction_lock",
             return_value=nullcontext(),
@@ -185,17 +188,14 @@ def test_service_swarm_cleanup_executes_with_signal_instance():
 
     runtime_class.return_value.remove_service_group.assert_called_once_with(service_id)
 
-
-
 def test_service_cleanup_recovers_owned_stale_volume_attachments():
-    source = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    source = (ROOT / "services" / "cleanup" / "service.py").read_text(encoding="utf-8")
     assert "volume is in use" in source
     assert 'client.containers.list(all=True, filters={"volume": docker_name})' in source
     assert 'labels.get("passdeployer.service")' in source
     assert "raw.remove(force=True)" in source
     assert "require_managed=True" in source
     assert "never force-delete an attached volume" in source or "never force-delete an attached volume" in source.lower()
-
 
 def test_ready_app_delete_preflights_all_child_resources_before_deleting_rows():
     source = (ROOT / "app_catalog" / "executor.py").read_text(encoding="utf-8")
@@ -218,6 +218,7 @@ def test_legacy_catalog_volume_wins_over_stale_unowned_canonical_shadow():
     from unittest.mock import MagicMock, patch
 
     from services import signals
+    from services.cleanup import service as service_cleanup
 
     service_id = "8e572596-a3d4-4025-9d0e-16e938395c52"
     legacy_name = "cat-8e572596-wordpress-files"
@@ -258,8 +259,8 @@ def test_legacy_catalog_volume_wins_over_stale_unowned_canonical_shadow():
 
     with (
         patch.object(signals.Volume.objects, "filter", return_value=volumes_qs),
-        patch.object(signals, "DockerVolume", side_effect=docker_volume),
-        patch.object(signals, "_remove_owned_docker_volume") as remove_owned,
+        patch.object(service_cleanup, "DockerVolume", side_effect=docker_volume),
+        patch.object(service_cleanup, "_remove_owned_docker_volume") as remove_owned,
     ):
         signals._cleanup_service_volumes(service)
 
@@ -274,12 +275,12 @@ def test_legacy_catalog_volume_wins_over_stale_unowned_canonical_shadow():
     }
     registry_volume.delete.assert_called_once_with()
 
-
 def test_legacy_catalog_volume_preserves_unlabeled_canonical_volume_when_legacy_is_absent():
     from types import SimpleNamespace
     from unittest.mock import MagicMock, patch
 
     from services import signals
+    from services.cleanup import service as service_cleanup
 
     service_id = "8e572596-a3d4-4025-9d0e-16e938395c52"
     legacy_name = "cat-8e572596-wordpress-files"
@@ -315,8 +316,8 @@ def test_legacy_catalog_volume_preserves_unlabeled_canonical_volume_when_legacy_
 
     with (
         patch.object(signals.Volume.objects, "filter", return_value=volumes_qs),
-        patch.object(signals, "DockerVolume", side_effect=docker_volume),
-        patch.object(signals, "_remove_owned_docker_volume") as remove_owned,
+        patch.object(service_cleanup, "DockerVolume", side_effect=docker_volume),
+        patch.object(service_cleanup, "_remove_owned_docker_volume") as remove_owned,
     ):
         with __import__("pytest").raises(RuntimeError, match="ownership labels must match"):
             signals._cleanup_service_volumes(service)
@@ -324,23 +325,22 @@ def test_legacy_catalog_volume_preserves_unlabeled_canonical_volume_when_legacy_
     remove_owned.assert_not_called()
     registry_volume.delete.assert_not_called()
 
-
 def test_volume_pre_delete_skips_when_parent_cleanup_already_removed_docker_volume():
     from types import SimpleNamespace
     from unittest.mock import patch
 
     from services import signals
+    from services.cleanup import resources as resource_cleanup
 
     instance = SimpleNamespace(
         name="cat-8e572596-wordpress-files",
         _docker_cleanup_completed=True,
     )
 
-    with patch.object(signals, "DockerVolume") as docker_volume:
+    with patch.object(resource_cleanup, "DockerVolume") as docker_volume:
         signals.cleanup_volume_on_delete(None, instance)
 
     docker_volume.assert_not_called()
-
 
 def test_volume_pre_delete_refuses_generic_managed_label_without_registry_identity():
     from types import SimpleNamespace
@@ -348,6 +348,7 @@ def test_volume_pre_delete_refuses_generic_managed_label_without_registry_identi
     import pytest
 
     from services import signals
+    from services.cleanup import resources as resource_cleanup
 
     raw = SimpleNamespace(attrs={"Labels": {"managed-by": "django-paas-deployer"}})
     docker_volume = SimpleNamespace(
@@ -360,10 +361,9 @@ def test_volume_pre_delete_refuses_generic_managed_label_without_registry_identi
         service_id="service-1",
         get_docker_volume_name=lambda: "vol-1234-tenant-data",
     )
-    with patch.object(signals, "DockerVolume", return_value=docker_volume):
+    with patch.object(resource_cleanup, "DockerVolume", return_value=docker_volume):
         with pytest.raises(RuntimeError, match="ownership labels must match"):
             signals.cleanup_volume_on_delete(None, instance)
-
 
 def test_in_use_managed_volume_cleanup_removes_owned_task_container_then_retries():
     from types import SimpleNamespace
@@ -597,19 +597,18 @@ def test_release_application_image_rejects_unknown_shared_reference_ownership():
 
 
 def test_service_cleanup_deletes_release_rows_before_protected_revisions():
-    source = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    source = (ROOT / "services" / "cleanup" / "service.py").read_text(encoding="utf-8")
 
     helper = source.split("def _cleanup_service_releases", 1)[1].split(
         "def cleanup_service_resources", 1
     )[0]
     cleanup = source.split("def cleanup_service_resources", 1)[1].split(
-        "def delete_service_row_after_cleanup", 1
+        "def _cleanup_service_cache_images", 1
     )[0]
 
     assert 'Release.objects.filter(service_id=service.pk)' in helper
     assert "release.delete()" in helper
     assert "_cleanup_service_releases(service)" in cleanup
-
 
 def test_release_deletion_does_not_relax_revision_protection():
     from deploy.models import Release
@@ -625,11 +624,9 @@ def test_precleaned_service_delete_skips_duplicate_runtime_cleanup():
     assert "def delete_service_row_after_cleanup(service: Service)" in source
     assert 'setattr(service, "_docker_cleanup_completed", True)' in source
     signal = source.split("@receiver(pre_delete, sender=Service)", 1)[1].split(
-        "def _cleanup_service_volumes", 1
+        "@receiver(pre_delete, sender=Volume)", 1
     )[0]
     assert 'getattr(instance, "_docker_cleanup_completed", False)' in signal
-
-
 
 def test_remove_runtime_reclaims_versioned_owned_images_after_swarm_task_drain():
     common = (ROOT / "services" / "api" / "common.py").read_text(encoding="utf-8")
@@ -838,3 +835,28 @@ def test_database_runtime_purge_uses_dbdeployer_owner_validation():
     )
     assert report["runtime_converged"] is True
     assert report["container"] == "removed"
+
+
+
+def test_service_signals_are_thin_compatibility_wrappers():
+    signals = (ROOT / "services" / "signals.py").read_text(encoding="utf-8")
+    service_cleanup = (ROOT / "services" / "cleanup" / "service.py").read_text(encoding="utf-8")
+    resource_cleanup = (ROOT / "services" / "cleanup" / "resources.py").read_text(encoding="utf-8")
+
+    assert "def cleanup_service_resources(" not in signals
+    assert "def _cleanup_service_cache_images(" not in signals
+    assert "def _cleanup_service_volumes(" not in signals
+    assert "def _cleanup_service_releases(" not in signals
+    assert "cleanup_service_resources" in signals
+    assert "def cleanup_service_resources(" in service_cleanup
+    assert "def _cleanup_service_cache_images(" in service_cleanup
+    assert "def _cleanup_service_volumes(" in service_cleanup
+    assert "def _cleanup_service_releases(" in service_cleanup
+    assert "def _cleanup_volume_on_delete(" in resource_cleanup
+    assert "def _cleanup_network_on_delete(" in resource_cleanup
+    assert "def _cleanup_revision_artifact_on_delete(" in resource_cleanup
+    assert "@receiver(pre_delete, sender=Service)" in signals
+    assert "@receiver(pre_delete, sender=Volume)" in signals
+    assert "@receiver(post_delete, sender=PrivateNetwork)" in signals
+    assert "@receiver(pre_delete, sender=ServiceRevision)" in signals
+    assert "@receiver(post_delete, sender=Service)" in signals

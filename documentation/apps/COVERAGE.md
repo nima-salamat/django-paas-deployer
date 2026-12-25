@@ -31,7 +31,7 @@ Every production source surface must be mapped to its owning canonical document 
 | `agent` | 39 | [agent](./agent/README.md) |
 | `users` | 17 | [users](./users/README.md) |
 | `auth_users` | 24 | [auth_users](./auth_users/README.md) |
-| `services` | 34 | [services](./services/README.md) |
+| `services` | 37 | [services](./services/README.md) |
 | `plans` | 11 | [plans](./plans/README.md) |
 | `deploy` | 22 | [deploy](./deploy/README.md) |
 | `deployments` | 105 | [deployments](./deployments/README.md) |
@@ -43,7 +43,7 @@ Every production source surface must be mapped to its owning canonical document 
 | `docs` | 6 | [docs](./docs/README.md) |
 | `core` | 27 | [core](./core/README.md) |
 | `cms` | 8 | [cms](./cms/README.md) |
-| **Total** | **387** | **15 app boundaries** |
+| **Total** | **390** | **15 app boundaries** |
 
 ### Module-level inventory
 
@@ -159,6 +159,9 @@ Every production source surface must be mapped to its owning canonical document 
 - `src/services/models/database.py` → [services](./services/README.md)
 - `src/services/models/environment.py` → [services](./services/README.md)
 - `src/services/models/networking.py` → [services](./services/README.md)
+- `src/services/cleanup/__init__.py` → [services](./services/README.md)
+- `src/services/cleanup/resources.py` → [services](./services/README.md)
+- `src/services/cleanup/service.py` → [services](./services/README.md)
 - `src/services/models/revision.py` → [services](./services/README.md)
 - `src/services/models/secrets.py` → [services](./services/README.md)
 - `src/services/models/service.py` → [services](./services/README.md)

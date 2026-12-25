@@ -54,6 +54,28 @@ active_revision is current release authority; selected_deploy is compatibility s
 Owner access and effective ServiceShare rules are rechecked server-side. Secret values are encrypted and versioned; normal APIs expose references/metadata, not plaintext.
 Shell command parsing, authorization, path confinement, SSRF checks, and audit decisions remain in `services.shell`. The `services.shell_runtime` adapter owns Swarm task-to-container selection and Docker exec calls; `services.shell` re-exports its stable helper names for existing callers.
 
+## Deletion and external-resource cleanup
+
+Django receivers remain registered in `services.signals`, but they are thin
+compatibility entrypoints rather than the implementation owner.
+
+- `services.deletion.ServiceDeletionCoordinator` owns the lifecycle lock,
+  deletion fence, protected-release ordering, cleanup-before-row-delete contract.
+- `services.cleanup.service` owns service-wide Swarm/container, application
+  image, volume and external-log cleanup.
+- `services.cleanup.resources` owns Volume, PrivateNetwork and
+  ServiceRevision-artifact cleanup.
+- `services.signals` registers the receivers and re-exports the historical
+  cleanup helper names so existing callers remain compatible.
+
+The ownership checks remain fail-closed. A cleanup failure that historically
+prevented deletion still propagates from the corresponding pre-delete path;
+post-delete external-log cleanup remains best-effort because the primary row
+has already been removed. Service deletion still cancels active deployments,
+drains the Swarm group before touching volumes/images, proves registry/resource
+ownership, and deletes Release rows before protected revision cascades.
+
+
 ## Invariants
 
 1. Service desired state is durable.
