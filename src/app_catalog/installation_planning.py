@@ -108,6 +108,19 @@ def _find_plan(*, base_plan: Plan, platform: str, plan_type: str) -> Plan:
     raise CatalogValidationError(f"Unsupported catalog plan type: {plan_type}")
 
 
+def _display_catalog_component_name(value: str) -> str:
+    text = str(value or "").replace("_", " ").replace("-", " ").strip()
+    return text.title() or "Managed component"
+
+
+def _render_volume_size(value, *, config: dict, secrets: dict) -> int:
+    rendered = _render_service_value(str(value or 1024), config=config, secrets=secrets, service_hosts={})
+    try:
+        return max(1, int(rendered))
+    except (TypeError, ValueError) as exc:
+        raise CatalogValidationError(f"Invalid catalog volume size: {value!r}") from exc
+
+
 def _resolve_service_plans(
     resolved: dict,
     *,
