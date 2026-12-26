@@ -31,6 +31,14 @@ _NAME_RE = re.compile(r"[^a-z0-9-]+")
 
 
 @dataclass(frozen=True)
+class InstalledApplicationPlan:
+    instance: ApplicationInstance
+    definition: object
+    resolved: dict
+
+
+_PLATFORM_PUBLIC_HOST_TOKEN = "__PASSDEPLOYER_PUBLIC_HOST__"
+
 
 def safe_slug(value: str) -> str:
     s = slugify(value or "app")[:42].strip("-") or "app"
