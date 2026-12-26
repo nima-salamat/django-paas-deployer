@@ -59,3 +59,16 @@ def test_ready_app_plan_lookup_is_owned_by_planner_and_reexported_by_materialize
     assert "    _find_plan," in materializer
     assert "def _find_plan(" not in materializer
     assert "    _find_plan," in facade
+
+
+
+def test_ready_app_planner_owns_resource_summary_rendering_helpers():
+    planner = _source("app_catalog", "installation_planning.py")
+    materializer = _source("app_catalog", "materializer.py")
+    facade = _source("app_catalog", "services.py")
+
+    assert "def _display_catalog_component_name(" in planner
+    assert "def _render_volume_size(" in planner
+    assert "    _display_catalog_component_name," in materializer
+    assert "    _render_volume_size," in materializer
+    assert "    _render_volume_size," in facade
