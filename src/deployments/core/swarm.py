@@ -155,7 +155,7 @@ class SwarmRuntime:
     def cleanup(self) -> SwarmCleanup:
         collaborator = getattr(self, "_cleanup", None)
         if collaborator is None:
-            collaborator = SwarmCleanup(self.client, self.service_names_for_service)
+            collaborator = SwarmCleanup(getattr(self, "client", None), self.service_names_for_service, remove_service=self.remove)
             self._cleanup = collaborator
         return collaborator
 
@@ -163,7 +163,7 @@ class SwarmRuntime:
     def diagnostics(self) -> SwarmDiagnostics:
         collaborator = getattr(self, "_diagnostics", None)
         if collaborator is None:
-            collaborator = SwarmDiagnostics(self.client)
+            collaborator = SwarmDiagnostics(getattr(self, "client", None))
             self._diagnostics = collaborator
         return collaborator
 
@@ -179,7 +179,10 @@ class SwarmRuntime:
     def image_operations(self) -> SwarmImageOperations:
         collaborator = getattr(self, "_image_operations", None)
         if collaborator is None:
-            collaborator = SwarmImageOperations(self.client)
+            collaborator = SwarmImageOperations(
+                getattr(self, "client", None),
+                local_manager_node_id=self._local_manager_node_id,
+            )
             self._image_operations = collaborator
         return collaborator
 
@@ -187,7 +190,7 @@ class SwarmRuntime:
     def task_inspector(self) -> SwarmTaskInspector:
         collaborator = getattr(self, "_task_inspector", None)
         if collaborator is None:
-            collaborator = SwarmTaskInspector(self.client)
+            collaborator = SwarmTaskInspector(getattr(self, "client", None))
             self._task_inspector = collaborator
         return collaborator
 
@@ -196,7 +199,7 @@ class SwarmRuntime:
         collaborator = getattr(self, "_networking", None)
         if collaborator is None:
             collaborator = SwarmNetworking(
-                self.client,
+                getattr(self, "client", None),
                 assert_active=self.assert_active,
                 assert_service_owned=self._assert_service_owned,
                 ensure_network=self.ensure_network,
@@ -586,7 +589,7 @@ class SwarmRuntime:
 
     def _service_manager(self) -> SwarmServiceManager:
         return SwarmServiceManager(
-            self.client,
+            getattr(self, "client", None),
             assert_active=self.assert_active,
             apply_local_volume_pin=self._apply_local_volume_pin,
             assert_service_owned=self._assert_service_owned,
