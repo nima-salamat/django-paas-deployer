@@ -204,6 +204,98 @@ class SwarmRuntime:
             self._networking = collaborator
         return collaborator
 
+    # Compatibility facade: keep the pre-component SwarmRuntime method
+    # surface available to existing callers and test adapters.
+    def _local_manager_node_id(self) -> str | None:
+        return self.image_operations._local_manager_node_id()
+
+    def prepare_image(self, local_image_ref: str, service_name: str, tag: str) -> str:
+        return self.image_operations.prepare_image(local_image_ref, service_name, tag)
+
+    def _validate_image_artifact(
+        self,
+        image_ref: str,
+        *,
+        contract: RuntimeExecutionContract,
+        provenance: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self.image_operations._validate_image_artifact(
+            image_ref, contract=contract, provenance=provenance
+        )
+
+    def _apply_local_volume_pin(self, config, constraints: list[str]) -> list[str]:
+        return self.image_operations._apply_local_volume_pin(config, constraints)
+
+    def _container_health_status(self, container_id: str) -> str | None:
+        return self.task_inspector._container_health_status(container_id)
+
+    def _task_states(
+        self,
+        service,
+        *,
+        inspect_missing_health: bool = False,
+    ) -> tuple[SwarmTaskState, ...]:
+        return self.task_inspector._task_states(
+            service, inspect_missing_health=inspect_missing_health
+        )
+
+    def inspect_service(self, name: str) -> SwarmServiceState | None:
+        return self.task_inspector.inspect_service(name)
+
+    def _service_logs_for_failure(self, name: str, *, tail: int = 200) -> str:
+        return self.diagnostics._service_logs_for_failure(name, tail=tail)
+
+    def _task_logs_for_failure(self, task: SwarmTaskState, *, tail: int = 200) -> str:
+        return self.diagnostics._task_logs_for_failure(task, tail=tail)
+
+    def _task_container_diagnostics(self, task: SwarmTaskState) -> dict[str, Any]:
+        return self.diagnostics._task_container_diagnostics(task)
+
+    def _service_container_spec(self, name: str) -> dict[str, Any]:
+        return self.diagnostics._service_container_spec(name)
+
+    def _runtime_contract_failure(
+        self,
+        name: str,
+        *,
+        contract: RuntimeExecutionContract | None,
+        expected_image: str | None,
+        provenance: Mapping[str, Any] | None = None,
+    ) -> DeploymentError | None:
+        return self.diagnostics._runtime_contract_failure(
+            name,
+            contract=contract,
+            expected_image=expected_image,
+            provenance=provenance,
+        )
+
+    def _startup_process_failure(
+        self,
+        *,
+        service_name: str,
+        task_id: str,
+        exit_code: int | None,
+        task_diagnostics: Mapping[str, Any],
+        service_logs: str,
+        expected_image: str | None,
+        task_error: str = "",
+        task_message: str = "",
+        task_logs: str = "",
+        provenance: Mapping[str, Any] | None = None,
+    ) -> DeploymentError | None:
+        return self.diagnostics._startup_process_failure(
+            service_name=service_name,
+            task_id=task_id,
+            exit_code=exit_code,
+            task_diagnostics=task_diagnostics,
+            service_logs=service_logs,
+            expected_image=expected_image,
+            task_error=task_error,
+            task_message=task_message,
+            task_logs=task_logs,
+            provenance=provenance,
+        )
+
     def assert_active(self) -> dict[str, Any]:
         try:
             info = self.client.info()
@@ -359,7 +451,7 @@ class SwarmRuntime:
 
     def _lifecycle(self) -> SwarmLifecycle:
         return SwarmLifecycle(
-            self.client,
+            getattr(self, "client", None),
             assert_active=self.assert_active,
             assert_service_owned=self._assert_service_owned,
             inspect_service=self.inspect_service,
