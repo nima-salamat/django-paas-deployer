@@ -38,11 +38,11 @@ from .installation_planning import (
     safe_slug,
     _service_public_host,
     _find_plan,
+    _display_catalog_component_name,
+    _render_volume_size,
 )
 
-def _display_catalog_component_name(value: str) -> str:
-    text = str(value or "").replace("_", " ").replace("-", " ").strip()
-    return text.title() or "Managed component"
+
 
 def _catalog_service_name(user, application_slug: str, service_key: str, platform: str) -> str:
     """Build a readable, application-owned service name with platform suffix.
@@ -73,12 +73,7 @@ def _catalog_service_name(user, application_slug: str, service_key: str, platfor
         ordinal += 1
     return candidate
 
-def _render_volume_size(value, *, config: dict, secrets: dict) -> int:
-    rendered = _render_service_value(str(value or 1024), config=config, secrets=secrets, service_hosts={})
-    try:
-        return max(1, int(rendered))
-    except (TypeError, ValueError) as exc:
-        raise CatalogValidationError(f"Invalid catalog volume size: {value!r}") from exc
+
 
 
 
