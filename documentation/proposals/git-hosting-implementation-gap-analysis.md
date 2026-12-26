@@ -30,7 +30,7 @@ The findings are grounded in the following source paths:
 
 | Surface | What the inspected code does today |
 |---|---|
-| [Service model](../../src/services/models.py#L80-L112) | `Service.SourceKind` includes `git`; source/build/runtime configuration is stored in JSON fields. |
+| [Service model](../../src/services/models/service.py#L20-L96) | `Service.SourceKind` includes `git`; source/build/runtime configuration is stored in JSON fields. |
 | [Service configuration API](../../src/services/api/configuration.py#L130-L220) | The generic PATCH blocks `source_kind`/`source_config` only for catalog-managed Services; the general path accepts and saves these fields for other Services. |
 | [Revision creation](../../src/services/revisioning.py#L720-L895) | `ensure_revision_for_deploy` compiles Service configuration and copies `Deploy.zip_file` into the revision's artifact file. |
 | [Deploy create API](../../src/deploy/apis.py#L285-L445) | Permission checks, daily deploy allowance, config/platform normalization and serializer create are joined in the HTTP method. |
@@ -486,7 +486,7 @@ Must additionally have:
 ## 8. References
 
 ### PaaS source of truth
-- [Service model](../../src/services/models.py)
+- [Service model](../../src/services/models/service.py)
 - [Service configuration API](../../src/services/api/configuration.py)
 - [Revision creation](../../src/services/revisioning.py)
 - [Deploy API](../../src/deploy/apis.py)

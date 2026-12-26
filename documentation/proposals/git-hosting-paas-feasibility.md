@@ -43,7 +43,7 @@ This is based on source inspection, not on an assumption that a model choice imp
 
 ### Backend: useful foundations already exist
 
-- src/services/models.py already defines Service.source_kind, including the value git, plus source_config, build_config and runtime_config. The source kind is a discriminator, not evidence that source resolution, provider authorization or a Git deploy path exists.
+- src/services/models/service.py already defines Service.source_kind, including the value git, plus source_config, build_config and runtime_config. The source kind is a discriminator, not evidence that source resolution, provider authorization or a Git deploy path exists.
 - ServiceRevision already freezes source_snapshot, build_snapshot, runtime_snapshot and the other executable layers. Its artifact_file owns a revision's deployable source archive. This remains the right execution boundary.
 - src/services/revisioning.py currently compiles Service.source_config/build_config/runtime_config, sets the revision source snapshot from the redacted Service.source_config, and copies Deploy.zip_file into ServiceRevision.artifact_file. It does not currently resolve a Git ref or inject a per-attempt resolved commit/archive digest into source_snapshot. Git integration therefore needs an explicit revisioning/provenance bridge; storing a SHA only in mutable Service configuration would be incorrect.
 - src/deploy/models.py already has Deploy.source_revision, BuildArtifact.source_digest/build_definition_digest/provenance, Release.provenance and an immutable ServiceRevision reference. Reuse these concepts. Do not invent a second runtime, image, release or deployment state machine.
@@ -795,7 +795,7 @@ The implementation should start only after the Phase 0 exit gate, authentication
 
 ## References
 
-- [Current PaaS Service model](../../src/services/models.py)
+- [Current PaaS Service model](../../src/services/models/service.py)
 - [Current Deploy API](../../src/deploy/apis.py)
 - [Current Deploy serializer](../../src/deploy/serializers.py)
 - [Current DeployService build path](../../src/deployments/celery/services/deploy_service.py)

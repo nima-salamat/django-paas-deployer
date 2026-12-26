@@ -3,6 +3,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, MaxValueValidator
 from core.base.BaseModel import BaseModel
 from services.models import Service
+from .deployment import ReleaseStatusChoices
 from django.utils.translation import gettext_lazy as _
 from django.utils import timezone
 import uuid
