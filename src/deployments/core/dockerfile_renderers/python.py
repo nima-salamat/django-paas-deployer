@@ -551,6 +551,31 @@ def _prepare_python_dependency_install(dockerfile: str, tar_stream, install_cmd:
                 "RUN pip install --no-cache-dir poetry \
 "
                 "    && poetry config virtualenvs.create false \
+"
+                "    && poetry install --only main --no-interaction --no-ansi\n"
+            )
+        else:
+            block = (
+                "\n# --- PEP 517 dependency install ---\n"
+                "WORKDIR /app\n"
+                "COPY pyproject.toml /app/\n"
+            )
+            non_poetry_install = True
+
+    m=re.search(r"^COPY\s+\.\s+/app/?\s*$", dockerfile, flags=re.MULTILINE)
+    if m:
+        dockerfile=dockerfile[:m.start()]+block.rstrip()+"\n"+dockerfile[m.start():]
+        if 'non_poetry_install' in locals():
+            insert_at = m.start() + len(block.rstrip()) + 1 + len("COPY . /app")
+            # Avoid relying on the exact source COPY spelling by inserting after the first matched COPY line.
+            source_end = dockerfile.find("\n", m.start() + len(block.rstrip()) + 1)
+            if source_end != -1:
+                dockerfile = dockerfile[:source_end+1] + "RUN pip install --no-cache-dir .\n" + dockerfile[source_end+1:]
+    else:
+        dockerfile=dockerfile.rstrip()+"\n"+block
+        if 'non_poetry_install' in locals():
+            dockerfile += "RUN pip install --no-cache-dir .\n"
+    return dockerfile
 
 def _render_flask_or_python(platform, dockerfile_template, tar_stream, config, logger):
     server_type_override = entry_point_override = None

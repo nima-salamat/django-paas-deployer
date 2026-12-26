@@ -28,18 +28,9 @@ _NAME_RE = re.compile(r"[^a-z0-9-]+")
 
 
 
-class ApplicationNameConflict(CatalogValidationError):
-    """Raised when a user concurrently claims an existing application slug."""
 
-    def __init__(self, message: str, existing_installation_id: str | None = None):
-        super().__init__(message)
-        self.existing_installation_id = existing_installation_id
 
 @dataclass(frozen=True)
-class InstalledApplicationPlan:
-    instance: ApplicationInstance
-    definition: object
-    resolved: dict
 
 def safe_slug(value: str) -> str:
     s = slugify(value or "app")[:42].strip("-") or "app"
