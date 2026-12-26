@@ -67,6 +67,7 @@ from deployments.core.swarm_compiler import (
     _resource_spec,
     _service_labels,
     _validate_service_name,
+    _validate_replicas,
     compile_compose_service,
     compose_yaml,
 )
