@@ -538,6 +538,19 @@ def _prepare_python_dependency_install(dockerfile: str, tar_stream, install_cmd:
             "WORKDIR /app\n"
             "COPY Pipfile /app/\n" + lock +
             "RUN pip install --no-cache-dir pipenv \
+"
+            "    && pipenv install --deploy --system\n"
+        )
+    else:
+        lock = "COPY poetry.lock /app/\n" if any(n == "poetry.lock" or n.endswith("/poetry.lock") for n in _archive_names(tar_stream)) else ""
+        if "poetry" in (install_cmd or "").lower() or lock:
+            block = (
+                "\n# --- Poetry dependency install ---\n"
+                "WORKDIR /app\n"
+                "COPY pyproject.toml /app/\n" + lock +
+                "RUN pip install --no-cache-dir poetry \
+"
+                "    && poetry config virtualenvs.create false \
 
 def _render_flask_or_python(platform, dockerfile_template, tar_stream, config, logger):
     server_type_override = entry_point_override = None

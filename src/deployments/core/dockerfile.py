@@ -42,19 +42,6 @@ from deployments.common.security import (
 
 
 "
-            "    && pipenv install --deploy --system\n"
-        )
-    else:
-        lock = "COPY poetry.lock /app/\n" if any(n == "poetry.lock" or n.endswith("/poetry.lock") for n in _archive_names(tar_stream)) else ""
-        if "poetry" in (install_cmd or "").lower() or lock:
-            block = (
-                "\n# --- Poetry dependency install ---\n"
-                "WORKDIR /app\n"
-                "COPY pyproject.toml /app/\n" + lock +
-                "RUN pip install --no-cache-dir poetry \
-"
-                "    && poetry config virtualenvs.create false \
-"
                 "    && poetry install --only main --no-interaction --no-ansi\n"
             )
         else:

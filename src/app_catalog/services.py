@@ -13,7 +13,6 @@ from .installation_planning import (
     _resolve_service_plans,
     resource_summary_for_resolved,
     application_services_for_cleanup,
-    validate_install_request,
 )
 from .materializer import (
     _display_catalog_component_name,
@@ -26,6 +25,7 @@ from .materializer import (
     _database_runtime_config,
     _write_archive,
     _dockerfile_healthcheck,
+    validate_install_request,
     _create_application_installation,
     create_application_installation,
 )
@@ -39,7 +39,6 @@ __all__ = [
     "_resolve_service_plans",
     "resource_summary_for_resolved",
     "application_services_for_cleanup",
-    "validate_install_request",
     "_display_catalog_component_name",
     "_catalog_service_name",
     "_render_volume_size",
@@ -50,6 +49,7 @@ __all__ = [
     "_database_runtime_config",
     "_write_archive",
     "_dockerfile_healthcheck",
+    "validate_install_request",
     "_create_application_installation",
     "create_application_installation",
 ]

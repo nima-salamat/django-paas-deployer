@@ -35,6 +35,7 @@ class ApplicationNameConflict(CatalogValidationError):
         super().__init__(message)
         self.existing_installation_id = existing_installation_id
 
+@dataclass(frozen=True)
 class InstalledApplicationPlan:
     instance: ApplicationInstance
     definition: object
@@ -86,6 +87,78 @@ def _resolve_service_plans(
     *,
     base_plan: Plan | None = None,
     service_plan_ids: dict | None = None,
+) -> dict[str, Plan]:
+    """Resolve one server-validated resource Plan for each immutable child service."""
+    application_plan = plan_from_resolved(resolved)
+    selected = service_plan_ids or {}
+    if not isinstance(selected, dict):
+        raise CatalogValidationError("service_plan_ids must be an object keyed by service key.")
+
+    service_keys = {str(spec.key) for spec in application_plan.services}
+    selected_keys = {str(key) for key in selected}
+    if selected and selected_keys != service_keys:
+        missing = sorted(service_keys - selected_keys)
+        extra = sorted(selected_keys - service_keys)
+        details = []
+        if missing:
+            details.append("missing: " + ", ".join(missing))
+        if extra:
+            details.append("unknown: " + ", ".join(extra))
+        raise CatalogValidationError(
+            "Choose a resource plan for every application service (" + "; ".join(details) + ")."
+        )
+    if service_plan_ids is not None and any(
+        selected.get(key) in (None, "") for key in service_keys
+    ):
+        raise CatalogValidationError("Choose a resource plan for every application service.")
+
+    plans: dict[str, Plan] = {}
+    for spec in application_plan.services:
+        key = str(spec.key)
+        selected_id = selected.get(key)
+        if selected_id not in (None, ""):
+            assigned = Plan.objects.filter(pk=selected_id).first()
+            if assigned is None:
+                raise CatalogValidationError(
+                    f"Selected resource plan for service {key!r} was not found."
+                )
+            expected_platform = str(spec.platform or "docker").strip().lower()
+            actual_platform = str(assigned.platform or "").strip().lower()
+            expected_type = str(spec.plan_type or PlanTypeChoices.APP)
+            allowed_types = (
+                {str(PlanTypeChoices.APP), str(PlanTypeChoices.READY)}
+                if expected_type in {str(PlanTypeChoices.APP), str(PlanTypeChoices.READY)}
+                else {expected_type}
+            )
+            if actual_platform != expected_platform or str(assigned.plan_type) not in allowed_types:
+                raise CatalogValidationError(
+                    f"The selected plan for service {key!r} must match "
+                    f"platform={expected_platform} and plan_type={expected_type}."
+                )
+        elif base_plan is not None:
+            assigned = _find_plan(
+                base_plan=base_plan,
+                platform=spec.platform,
+                plan_type=spec.plan_type,
+            )
+        else:
+            expected_type = str(spec.plan_type or PlanTypeChoices.APP)
+            allowed_types = (
+                (PlanTypeChoices.APP, PlanTypeChoices.READY)
+                if expected_type in {str(PlanTypeChoices.APP), str(PlanTypeChoices.READY)}
+                else (expected_type,)
+            )
+            assigned = Plan.objects.filter(
+                platform=str(spec.platform or "docker").lower(),
+                plan_type__in=allowed_types,
+            ).order_by("id").first()
+            if assigned is None:
+                raise CatalogValidationError(
+                    f"No resource plan is available for service {key!r} "
+                    f"({spec.platform}/{expected_type})."
+                )
+        plans[key] = assigned
+    return plans
 
 def resource_summary_for_resolved(
     resolved: dict,
@@ -93,6 +166,67 @@ def resource_summary_for_resolved(
     *,
     service_plan_ids: dict | None = None,
     service_plans: dict[str, Plan] | None = None,
+) -> dict:
+    """Validate every child allocation and return a server-authoritative preview."""
+    application_plan = plan_from_resolved(resolved)
+    assigned_plans = service_plans or _resolve_service_plans(
+        resolved,
+        base_plan=base_plan,
+        service_plan_ids=service_plan_ids,
+    )
+    services = []
+    total_storage = 0
+    total_cpu = 0.0
+    total_ram = 0.0
+    total_price = 0.0
+
+    for spec in application_plan.services:
+        assigned = assigned_plans[str(spec.key)]
+        storage_mb = sum(
+            _render_volume_size(volume.size_mb, config=resolved.get("config") or {}, secrets=resolved.get("secrets") or {})
+            for volume in spec.volumes
+        )
+        limit_mb = int(float(assigned.max_storage or 0) * 1024)
+        if storage_mb > limit_mb:
+            raise CatalogValidationError(
+                f"Service {spec.key!r} requires {storage_mb} MB of persistent storage, "
+                f"but its selected plan allows {limit_mb} MB."
+            )
+        total_storage += storage_mb
+        replicas = max(1, int(spec.replicas or 1))
+        total_cpu += float(assigned.max_cpu or 0) * replicas
+        total_ram += float(assigned.max_ram or 0) * replicas
+        total_price += float(assigned.price_per_hour or 0) * replicas
+        services.append({
+            "key": str(spec.key),
+            "name": _display_catalog_component_name(spec.key),
+            "role": "database" if spec.role == "database" or spec.plan_type == str(PlanTypeChoices.DB) else "application",
+            "platform": spec.platform,
+            "replicas": int(spec.replicas or 1),
+            "plan_id": str(assigned.pk),
+            "plan": {
+                "name": str(assigned.name),
+                "plan_type": str(assigned.plan_type),
+                "platform": str(assigned.platform),
+                "storage_type": str(assigned.storage_type),
+            },
+            "cpu_vcpu": float(assigned.max_cpu or 0),
+            "ram_mb": float(assigned.max_ram or 0),
+            "storage_mb": storage_mb,
+            "storage_limit_mb": limit_mb,
+            "volume_count": len(spec.volumes),
+        })
+
+    return {
+        "service_count": len(services),
+        "volume_count": sum(item["volume_count"] for item in services),
+        "storage_mb": total_storage,
+        "cpu_vcpu": total_cpu,
+        "ram_mb": total_ram,
+        "hourly_price": total_price,
+        "services": services,
+        "allocation_kind": "plan_limits",
+    }
 
 def application_services_for_cleanup(instance: ApplicationInstance):
     """Return application-owned Services and any unexpected network attachments.
@@ -165,12 +299,6 @@ def application_services_for_cleanup(instance: ApplicationInstance):
 
     return bindings, owned, unexpected
 
-def validate_install_request(
-    user,
-    payload: dict,
-    *,
-    require_public: bool = False,
-
 __all__ = [
     "ApplicationNameConflict",
     "InstalledApplicationPlan",
@@ -180,5 +308,4 @@ __all__ = [
     "_resolve_service_plans",
     "resource_summary_for_resolved",
     "application_services_for_cleanup",
-    "validate_install_request",
 ]
