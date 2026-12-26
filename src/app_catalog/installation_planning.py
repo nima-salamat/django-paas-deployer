@@ -27,6 +27,14 @@ import shlex
 _NAME_RE = re.compile(r"[^a-z0-9-]+")
 
 
+class ApplicationNameConflict(CatalogValidationError):
+    """Raised when a user concurrently claims an existing application slug."""
+
+    def __init__(self, message: str, existing_installation_id: str | None = None):
+        super().__init__(message)
+        self.existing_installation_id = existing_installation_id
+
+
 
 
 
