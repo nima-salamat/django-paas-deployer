@@ -89,6 +89,25 @@ def prepare_application_resolution(definition, variant_id: str, name: str, confi
         resolved["config"]["https"] = True
     return resolved
 
+def _find_plan(*, base_plan: Plan, platform: str, plan_type: str) -> Plan:
+    plan_type = str(plan_type or PlanTypeChoices.APP)
+    platform = str(platform or "docker").lower().strip()
+    if plan_type in {str(PlanTypeChoices.APP), str(PlanTypeChoices.READY)}:
+        if str(base_plan.platform) != "docker" or str(base_plan.plan_type) not in {
+            str(PlanTypeChoices.APP), str(PlanTypeChoices.READY)
+        }:
+            raise CatalogValidationError("Choose an application plan that supports Docker/ready-made applications.")
+        return base_plan
+    if plan_type == str(PlanTypeChoices.DB):
+        if platform == "docker":
+            raise CatalogValidationError("Database catalog services must declare a database platform.")
+        db_plan = Plan.objects.filter(platform=platform, plan_type=PlanTypeChoices.DB).order_by("id").first()
+        if db_plan is None:
+            raise CatalogValidationError(f"No database plan is configured for catalog database platform {platform!r}.")
+        return db_plan
+    raise CatalogValidationError(f"Unsupported catalog plan type: {plan_type}")
+
+
 def _resolve_service_plans(
     resolved: dict,
     *,
