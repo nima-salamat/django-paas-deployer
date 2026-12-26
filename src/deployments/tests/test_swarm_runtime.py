@@ -1692,6 +1692,8 @@ class SwarmExternalImageTimeoutTests(unittest.TestCase):
                 container_spec = service.attrs["Spec"]["TaskTemplate"]["ContainerSpec"]
                 container_spec["Image"] = kwargs["image"]
                 container_spec["Env"] = ["MARIADB_ROOT_PASSWORD=secret"]
+                task_template = service.attrs["Spec"]["TaskTemplate"]
+                task_template["UpdateConfig"] = dict(kwargs.get("update_config") or {})
                 service.attrs["Spec"]["Labels"] = dict(labels)
                 raise docker.errors.APIError(
                     "rpc error: code = DeadlineExceeded desc = context deadline exceeded"
@@ -1725,6 +1727,8 @@ class SwarmExternalImageTimeoutTests(unittest.TestCase):
                 container_spec = service.attrs["Spec"]["TaskTemplate"]["ContainerSpec"]
                 container_spec["Image"] = kwargs["image"]
                 container_spec["Env"] = ["MARIADB_ROOT_PASSWORD=secret"]
+                task_template = service.attrs["Spec"]["TaskTemplate"]
+                task_template["UpdateConfig"] = dict(kwargs.get("update_config") or {})
                 service.attrs["Spec"]["Labels"] = dict(labels)
             return update
 
