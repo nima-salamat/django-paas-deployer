@@ -35,6 +35,11 @@ from .monitoring.actions import (
     mark_rollback_failed,
 )
 
+from .monitoring.runtime_observation import (
+    _expected_swarm_process_replicas,
+    _swarm_has_terminal_runtime_failure,
+    _swarm_process_group_health,
+)
 from .monitoring.lease import _monitor_lease_loss, _monitor_lease_lost
 from .monitoring.recovery import (
     _swarm_failure_details,
