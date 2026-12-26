@@ -20,9 +20,16 @@ class SwarmCleanup:
     """Remove only resources positively owned by the requested Service."""
 
 
-    def __init__(self, client, service_names_for_service: Callable[[str], list[str]]):
+    def __init__(
+        self,
+        client,
+        service_names_for_service: Callable[[str], list[str]],
+        *,
+        remove_service: Callable[..., None] | None = None,
+    ):
         self.client = client
         self.service_names_for_service = service_names_for_service
+        self.remove_service = remove_service
 
 
     def cleanup_stale_process_services(
@@ -398,7 +405,10 @@ class SwarmCleanup:
         task_container_ids.update(_local_owned_task_container_ids())
 
         for name in names:
-            self.remove(name, service_id=expected_service_id)
+            if self.remove_service is not None:
+                self.remove_service(name, service_id=expected_service_id)
+            else:
+                self.remove(name, service_id=expected_service_id)
 
         deadline = time.monotonic() + max(float(timeout), 1.0)
         active_statuses = {"created", "running", "restarting", "paused"}
