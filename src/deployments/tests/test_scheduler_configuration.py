@@ -495,7 +495,8 @@ def test_pending_cancelled_deployments_have_a_terminal_recovery_path():
     schedules = (ROOT / "src" / "deployments" / "celery" / "schedules.py").read_text(encoding="utf-8")
     state_machine = (ROOT / "src" / "deployments" / "common" / "state_machine.py").read_text(encoding="utf-8")
 
-    assert "def _finalize_pending_cancellations() -> None:" in schedules
+    recovery = _recovery_source()
+    assert "def _finalize_pending_cancellations() -> None:" in recovery
     assert "status=DeploymentStatusChoices.PENDING," in schedules
     assert "cancel_requested=True," in schedules
     assert 'DeploymentStatusChoices.CANCELLED' in schedules
@@ -524,10 +525,10 @@ def test_compose_workers_isolate_base_image_queue_from_deployment_workers():
 
 
 def test_mariadb_readiness_uses_image_compatible_admin_client_with_fallback():
-    source = (ROOT / "src" / "deployments" / "core" / "db_deployer.py").read_text(encoding="utf-8")
+    source = (ROOT / "src" / "deployments" / "database" / "mysql.py").read_text(encoding="utf-8")
 
     helper = source.split("def _mysql_admin_ping(", 1)[1].split(
-        "def _mysql_wait_until_ready(", 1
+        "def _mysql_logs_show_final_server_without_temp(", 1
     )[0]
     assert '"mariadb-admin", "mysqladmin"' in helper
     assert '"mysqladmin", "mariadb-admin"' in helper
@@ -686,3 +687,43 @@ def test_event_outbox_does_not_lock_nullable_deployment_outer_join():
     assert ".select_for_update()" in locked_query
     assert "select_related" not in locked_query
 
+
+
+
+def test_reconciliation_uses_the_same_context_local_monitor_lease_as_scheduler():
+    root = ROOT / "src" / "deployments" / "celery"
+    schedules = (root / "schedules.py").read_text(encoding="utf-8")
+    reconciliation = (root / "monitoring" / "reconciliation.py").read_text(encoding="utf-8")
+    lease = (root / "monitoring" / "lease.py").read_text(encoding="utf-8")
+
+    assert "from .monitoring.lease import _monitor_lease_loss, _monitor_lease_lost" in schedules
+    assert "from .lease import _monitor_lease_lost" in reconciliation
+    assert "_monitor_lease_loss: ContextVar[threading.Event | None]" in lease
+    assert "lease_context = _monitor_lease_loss.set(lease_lost)" in schedules
+    assert "_monitor_lease_loss.reset(lease_context)" in schedules
+
+
+def test_scheduler_keeps_compatibility_exports_for_reconciliation_helpers():
+    root = ROOT / "src" / "deployments" / "celery"
+    schedules = (root / "schedules.py").read_text(encoding="utf-8")
+    reconciliation = (root / "monitoring" / "reconciliation.py").read_text(encoding="utf-8")
+
+    for name in (
+        "_reconcile_desired_state",
+        "_reconcile_service_runtime",
+        "_native_reconciliation_plan",
+        "_service_has_active_native_deployment",
+        "_reconcile_service_runtime_swarm",
+        "_reconcile_base_runtime_builds",
+    ):
+        assert f"    {name}," in schedules
+        assert f"def {name}(" in reconciliation
+
+
+def _recovery_source():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    return (root / "deployments" / "celery" / "monitoring" / "recovery.py").read_text(
+        encoding="utf-8"
+    )

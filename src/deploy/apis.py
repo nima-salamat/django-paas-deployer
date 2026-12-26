@@ -36,18 +36,12 @@ from core.global_settings.config import SERVICE_STATUS_CHOICES
 from deployments.celery.tasks import deploy as deploy_task
 from deployments.celery.tasks import stop as stop_service
 from deployments.celery.tasks import run_db_deploy  # DB platforms — NOT deploy.tasks
-from deployments.core.swarm import SwarmRuntime
 from deployments.core.db_deployer import (
     DB_PLATFORMS,
-    DBDeployer,
     MUTABLE_DB_CONFIG_KEYS,
     validate_db_config,
 )
-from deployments.core.manager.client_manager import Client
-from deployments.core.manager.container_manager import Container
-from deployments.core.manager.image_manager import Image
-from deployments.common.docker_identity import canonical_image_ref
-from docker.errors import APIError, NotFound as DockerNotFound
+from deployments.infrastructure.rebuild_teardown import create_rebuild_runtime_teardown
 
 from .models import Deploy, DeployLog, DeploymentStatusChoices
 from .api_config import (
@@ -59,7 +53,6 @@ from .api_config import (
 )
 from deployments.common.config import sanitize_tenant_config
 from deployments.application.cancel import CancelDeploymentUseCase
-from deployments.application.rebuild_teardown import RebuildRuntimeTeardown
 from deployments.infrastructure.django_cancellation import (
     DjangoDeploymentCancellationGateway,
 )
@@ -967,11 +960,7 @@ class DeployViewSet(ModelViewSet):
             )
 
         container_name = service.get_docker_service_name()
-        teardown_error = RebuildRuntimeTeardown(
-            database_deployer_factory=DBDeployer,
-            runtime_factory=SwarmRuntime,
-            remove_image=Image.remove_by_name,
-            canonical_image_ref=canonical_image_ref,
+        teardown_error = create_rebuild_runtime_teardown(
             logger=logger,
         ).execute(
             service=service,

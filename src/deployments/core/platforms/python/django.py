@@ -13,6 +13,7 @@ from ...entrypoints import resolve_python_runtime_context
 
 @PlatformRegistry.register
 class DjangoPlatform(PythonPlatform):
+    dockerfile_family = "python"
     name = "django"
     priority = 90
 

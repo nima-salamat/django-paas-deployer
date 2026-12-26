@@ -71,6 +71,26 @@ DeployService remains the Django/application integration boundary. The native
 lifecycle executor owns the sequencing of planning, runtime application,
 readiness, activation and terminal error handling.
 
+The rebuild API view does not instantiate Docker managers. It delegates to
+`RebuildRuntimeTeardown`; the concrete Swarm, database and image adapters are
+composed by `infrastructure/rebuild_teardown.py`. This keeps Docker binding
+outside the HTTP presentation module while preserving the existing teardown
+ownership and retry policy.
+
+The compatible coordinator lives in `celery/services/deployment_pipeline.py`.
+Its focused stages live under `celery/services/pipeline/`:
+
+- `source_processing.py` resolves the immutable revision and prepares source execution;
+- `swarm_deployment.py` assembles the selected revision, runtime graph and plan inputs;
+- `native_lifecycle.py` composes the build callback and native lifecycle ports;
+- `volumes.py` owns application volume materialization;
+- `helpers.py` holds pure deployment identity/configuration transformations.
+
+`DeployService` retains compatible method signatures and delegates to a lazily
+created `DeploymentExecutionPipeline`. The stage modules do not own a second
+lifecycle: `DeploymentLifecycleExecutor` remains the only owner of
+plan/apply/readiness/activation sequencing.
+
 A transient DeploymentConfig may still be created for the Dockerfile generator
 and build subsystem. It is not the runtime contract and is never passed to
 SwarmRuntimeAdapter.
@@ -173,6 +193,28 @@ Use this package when changing **asynchronous ownership**: queue selection, retr
 **Produces:** asynchronous invocation of the lower lifecycle/runtime layers.
 
 **Must not:** duplicate the deployment state machine or make queue delivery itself authoritative runtime state.
+
+The source-to-runtime implementation stages live in
+`celery/services/deployment_pipeline.py`; keep `DeployService` as the
+compatibility/application coordinator and preserve its established signatures.
+
+The scheduled monitor is split by responsibility:
+
+- `celery/schedules.py` retains the decorated Celery task, distributed lease
+  acquisition/renewal, worker recovery phases, and stable compatibility exports.
+- `celery/monitoring/lease.py` owns the shared context-local lease-loss signal.
+  Both the scheduler wrapper and reconciliation functions import the same
+  ContextVar; reconciliation must stop before starting another mutation after
+  lease loss.
+- `celery/monitoring/reconciliation.py` owns desired-state dispatch,
+  DeploymentPlan reconstruction from the current promoted Release, runtime
+  reconciliation, ownership/generation fencing, and stale base-image recovery.
+
+The old private helper names remain importable from `celery.schedules`. The
+reconciliation module does not own Celery task registration or acquire a
+second scheduler lease; it receives the active lease context from the
+scheduler call chain.
+
 
 ### `common/`
 
@@ -409,3 +451,32 @@ Before modifying any deployment component, answer:
 ## Ready-to-Deploy integration boundary
 
 `app_catalog` supplies installation intent and materialized Services/Deploys; it does not execute them. Catalog DB children use the normal `Deploy` path and are routed by `deployments.celery.tasks.run_db_deploy` to `DBDeployer`. Application-level DAG state is owned by `ApplicationInstance`; child execution state remains owned by `Deploy`.
+
+
+## Database Celery task handler
+
+The decorated `run_db_deploy` task remains registered in
+`celery/tasks.py` with its existing task name, positional arguments, retry
+budget, delay, and queue behavior. The worker's database-specific claim,
+same-owner retry, cancellation/fencing, DBDeployer execution, event logging,
+and terminal state transitions live in
+`celery/task_handlers/database.py`.
+
+The old private helper names (`_lock_for_db_deploy`,
+`_run_db_deploy_locked`, `_mark_success`, `_mark_failure`, and
+`_create_deploy_log`) are imported into `celery/tasks.py` as compatibility
+exports. The handler receives the existing Celery Task object, so it uses
+the original request ID, retry count, and `self.retry()` policy; it does not
+create a replacement task or alter worker ownership.
+
+
+## Scheduler recovery
+
+Recovery functions are implemented in
+`celery/monitoring/recovery.py`: pending cancellation finalization, orphaned
+queued-deploy retry, stale worker detection, stale running deployment recovery,
+Swarm task/worker repair, and active-deployment runtime reconciliation.
+`celery/schedules.py` keeps the Beat/Celery entrypoint, distributed scheduler
+lease, and the orchestration order. It re-exports the existing private recovery
+helper names for compatibility; the recovery module does not import the
+scheduler or acquire a second lease.

@@ -13,6 +13,7 @@ class DeploymentHotfixRegressionTests(unittest.TestCase):
         cls.manager = (ROOT / "deployments/core/state/manager.py").read_text(encoding="utf-8")
         cls.swarm = (ROOT / "deployments/core/swarm.py").read_text(encoding="utf-8")
         cls.schedules = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
+        cls.reconciliation = (ROOT / "deployments/celery/monitoring/reconciliation.py").read_text(encoding="utf-8")
 
     def test_terminal_cancellation_transition_imports_service_model(self):
         method = self.manager.split("def transition_deploy_system_terminal", 1)[1].split(
@@ -29,11 +30,11 @@ class DeploymentHotfixRegressionTests(unittest.TestCase):
         self.assertNotIn('if key != "name"', method)
 
     def test_desired_state_database_restart_uses_database_worker(self):
-        helper = self.schedules.split("def _queue_desired_state_deployment", 1)[1].split(
+        helper = self.reconciliation.split("def _queue_desired_state_deployment", 1)[1].split(
             "def _reconcile_desired_state", 1
         )[0]
         self.assertIn("run_db_deploy if platform in DB_PLATFORMS else app_deploy", helper)
-        desired = self.schedules.split("def _reconcile_desired_state", 1)[1].split(
+        desired = self.reconciliation.split("def _reconcile_desired_state", 1)[1].split(
             "def _reconcile_service_runtime", 1
         )[0]
         self.assertGreaterEqual(
@@ -42,17 +43,17 @@ class DeploymentHotfixRegressionTests(unittest.TestCase):
         )
 
     def test_database_services_are_excluded_from_generic_swarm_reconciliation(self):
-        helper = self.schedules.split("def _is_database_service", 1)[1].split(
+        helper = self.reconciliation.split("def _is_database_service", 1)[1].split(
             "def _queue_desired_state_deployment", 1
         )[0]
         self.assertIn("DB_PLATFORMS", helper)
-        reconcile = self.schedules.split("def _reconcile_service_runtime_swarm", 1)[1].split(
+        reconcile = self.reconciliation.split("def _reconcile_service_runtime_swarm", 1)[1].split(
             "def _reconcile_base_runtime_builds", 1
         )[0]
         self.assertIn("_is_database_service(service, db_deploy)", reconcile)
 
     def test_planless_create_is_skipped_before_execution(self):
-        reconcile = self.schedules.split("def _reconcile_service_runtime_swarm", 1)[1].split(
+        reconcile = self.reconciliation.split("def _reconcile_service_runtime_swarm", 1)[1].split(
             "def _reconcile_base_runtime_builds", 1
         )[0]
         self.assertIn("decision.action in {", reconcile)

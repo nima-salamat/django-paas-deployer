@@ -415,7 +415,7 @@ def test_stop_failure_preserves_runtime_truth_and_monitor_supports_replica_sets(
         src_root / "deployments" / "celery" / "services" / "stop_service.py"
     ).read_text(encoding="utf-8")
     scheduler = (
-        src_root / "deployments" / "celery" / "schedules.py"
+        src_root / "deployments" / "celery" / "monitoring" / "reconciliation.py"
     ).read_text(encoding="utf-8")
     state_machine = (
         src_root / "deployments" / "common" / "state_machine.py"

@@ -31,19 +31,19 @@ Every production source surface must be mapped to its owning canonical document 
 | `agent` | 39 | [agent](./agent/README.md) |
 | `users` | 17 | [users](./users/README.md) |
 | `auth_users` | 24 | [auth_users](./auth_users/README.md) |
-| `services` | 34 | [services](./services/README.md) |
+| `services` | 37 | [services](./services/README.md) |
 | `plans` | 11 | [plans](./plans/README.md) |
 | `deploy` | 22 | [deploy](./deploy/README.md) |
-| `deployments` | 105 | [deployments](./deployments/README.md) |
+| `deployments` | 111 | [deployments](./deployments/README.md) |
 | `logs` | 13 | [logs](./logs/README.md) |
-| `app_catalog` | 20 | [app_catalog](./app_catalog/README.md) |
+| `app_catalog` | 22 | [app_catalog](./app_catalog/README.md) |
 | `messenger` | 33 | [messenger](./messenger/README.md) |
 | `tickets` | 18 | [tickets](./tickets/README.md) |
 | `custom_emails` | 10 | [custom_emails](./custom_emails/README.md) |
 | `docs` | 6 | [docs](./docs/README.md) |
 | `core` | 27 | [core](./core/README.md) |
 | `cms` | 8 | [cms](./cms/README.md) |
-| **Total** | **387** | **15 app boundaries** |
+| **Total** | **398** | **15 app boundaries** |
 
 ### Module-level inventory
 
@@ -159,6 +159,9 @@ Every production source surface must be mapped to its owning canonical document 
 - `src/services/models/database.py` → [services](./services/README.md)
 - `src/services/models/environment.py` → [services](./services/README.md)
 - `src/services/models/networking.py` → [services](./services/README.md)
+- `src/services/cleanup/__init__.py` → [services](./services/README.md)
+- `src/services/cleanup/resources.py` → [services](./services/README.md)
+- `src/services/cleanup/service.py` → [services](./services/README.md)
 - `src/services/models/revision.py` → [services](./services/README.md)
 - `src/services/models/secrets.py` → [services](./services/README.md)
 - `src/services/models/service.py` → [services](./services/README.md)
@@ -240,14 +243,21 @@ Every production source surface must be mapped to its owning canonical document 
 - `src/deployments/database/__init__.py` → [deployments](./deployments/README.md)
 - `src/deployments/database/configuration.py` → [deployments](./deployments/README.md)
 - `src/deployments/database/engines.py` → [deployments](./deployments/README.md)
+- `src/deployments/database/execution.py` → [deployments](./deployments/README.md)
+- `src/deployments/database/mysql.py` → [deployments](./deployments/README.md)
 - `src/deployments/apps.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/exceptions.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/helpers.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/monitoring/actions.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/monitoring/policies.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/monitoring/runtime_observation.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/monitoring/lease.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/monitoring/reconciliation.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/monitoring/recovery.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/db_deploy_config.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/task_handlers/base_images.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/task_handlers/database.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/task_handlers/lifecycle.py` → [deployments](./deployments/README.md)
 - `src/deploy/api_config.py` → [deploy](./deploy/README.md)
 - `src/deployments/application/rebuild_teardown.py` → [deployments](./deployments/README.md)
 - `src/services/deletion.py` → [services](./services/README.md)
@@ -256,6 +266,13 @@ Every production source surface must be mapped to its owning canonical document 
 - `src/deployments/celery/schedules.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/service_status.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/services/deploy_service.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/services/deployment_pipeline.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/services/pipeline/helpers.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/services/pipeline/source_processing.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/services/pipeline/swarm_deployment.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/services/pipeline/native_lifecycle.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/services/pipeline/volumes.py` → [deployments](./deployments/README.md)
+- `src/deployments/infrastructure/rebuild_teardown.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/services/native_plan.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/services/rollback_service.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/services/stop_service.py` → [deployments](./deployments/README.md)
@@ -282,6 +299,12 @@ Every production source surface must be mapped to its owning canonical document 
 - `src/deployments/core/deployment_logger.py` → [deployments](./deployments/README.md)
 - `src/deployments/core/docker_source.py` → [deployments](./deployments/README.md)
 - `src/deployments/core/dockerfile.py` → [deployments](./deployments/README.md)
+- `src/deployments/core/dockerfile_strategies.py` → [build and platforms](./deployments/execution/04-build-and-platforms.md)
+- `src/deployments/core/dockerfile_renderers/common.py` → [build and platforms](./deployments/execution/04-build-and-platforms.md)
+- `src/deployments/core/dockerfile_renderers/python.py` → [build and platforms](./deployments/execution/04-build-and-platforms.md)
+- `src/deployments/core/dockerfile_renderers/node.py` → [build and platforms](./deployments/execution/04-build-and-platforms.md)
+- `src/deployments/core/dockerfile_renderers/php.py` → [build and platforms](./deployments/execution/04-build-and-platforms.md)
+- `src/deployments/core/dockerfile_renderers/generic.py` → [build and platforms](./deployments/execution/04-build-and-platforms.md)
 - `src/deployments/core/dockerfile_strategies.py` → [deployments](./deployments/README.md)
 - `src/deployments/core/entrypoints.py` → [deployments](./deployments/README.md)
 - `src/deployments/core/exceptions.py` → [deployments](./deployments/README.md)
@@ -394,6 +417,8 @@ Every production source surface must be mapped to its owning canonical document 
 - `src/app_catalog/plan.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/serializers.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/services.py` → [app_catalog](./app_catalog/README.md)
+- `src/app_catalog/installation_planning.py` → [app_catalog](./app_catalog/README.md)
+- `src/app_catalog/materializer.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/source_loader.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/tasks.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/urls.py` → [app_catalog](./app_catalog/README.md)

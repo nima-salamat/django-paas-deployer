@@ -788,7 +788,7 @@ def test_alternative_runtime_start_paths_enforce_prepaid_credit_before_mutation(
     worker_start = rollback_worker.split("def execute(", 1)[1]
     worker_start = worker_start.split("generation =", 1)[0]
 
-    monitor = (source_root / "deployments" / "celery" / "schedules.py").read_text("utf-8")
+    monitor = (source_root / "deployments" / "celery" / "monitoring" / "reconciliation.py").read_text("utf-8")
     monitor_runtime = monitor.split("def _reconcile_service_runtime_swarm", 1)[1].split(
         "def _reconcile_base_runtime_builds", 1
     )[0]

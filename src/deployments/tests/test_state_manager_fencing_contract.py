@@ -101,7 +101,7 @@ def test_deploy_runtime_routing_fails_closed_instead_of_running_app_path():
 
 
 def test_db_success_uses_same_activation_fence_as_native_lifecycle():
-    source = (ROOT / "deployments/celery/tasks.py").read_text(encoding="utf-8")
+    source = (ROOT / "deployments/celery/task_handlers/database.py").read_text(encoding="utf-8")
     method = source.split("def _mark_success", 1)[1].split(
         "def _mark_failure", 1
     )[0]
@@ -113,7 +113,7 @@ def test_db_success_uses_same_activation_fence_as_native_lifecycle():
 
 
 def test_db_cancellation_uses_cancelled_deploy_state():
-    source = (ROOT / "deployments/celery/tasks.py").read_text(encoding="utf-8")
+    source = (ROOT / "deployments/celery/task_handlers/database.py").read_text(encoding="utf-8")
     method = source.split("def _mark_failure", 1)[1].split(
         "def ", 1
     )[0]

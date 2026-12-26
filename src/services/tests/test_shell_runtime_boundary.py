@@ -1,4 +1,9 @@
+from pathlib import Path
+
 from services import shell
+
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class _ExecResult:
@@ -29,3 +34,11 @@ def test_shell_facade_keeps_container_execution_compatibility():
             {"workdir": "/app", "stdout": True, "stderr": True, "demux": True, "tty": False},
         )
     ]
+
+
+def test_shell_runtime_resolves_a_local_running_task_through_swarm_facade():
+    source = (ROOT / "services" / "shell_runtime.py").read_text(encoding="utf-8")
+
+    assert "runtime.primary_task_container(name)" in source
+    assert 'docker_service.tasks(filters={"desired-state": "running"})' not in source
+    assert "runtime.client.info()" not in source

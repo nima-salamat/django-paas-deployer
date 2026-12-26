@@ -37,19 +37,40 @@ def test_swarm_adapter_has_native_plan_boundary_without_legacy_config():
 
 
 def test_native_deploy_service_uses_lifecycle_executor_for_swarm():
-    source = _source("celery", "services", "deploy_service.py")
-    assert "def _execute_native_swarm_lifecycle(" in source
-    assert "return self._execute_native_swarm_lifecycle(" in source
-    assert "DeploymentLifecycleExecutor(store).execute(" in source
-    assert "CallbackDeploymentStrategy(build_plan=build_plan)" in source
-    assert "DeployFacade" not in source
-    assert "swarm_enabled" not in source
-    assert "def _execute_swarm_deployment(" in source
-    assert "return self._execute_native_swarm_lifecycle(" in source
+    facade = _source("celery", "services", "deploy_service.py")
+    pipeline = _source("celery", "services", "deployment_pipeline.py")
+    source_stage = _source("celery", "services", "pipeline", "source_processing.py")
+    swarm_stage = _source("celery", "services", "pipeline", "swarm_deployment.py")
+    native_stage = _source("celery", "services", "pipeline", "native_lifecycle.py")
+    assert "def _execute_native_swarm_lifecycle(" in facade
+    assert "return self._deployment_pipeline()._execute_native_swarm_lifecycle(" in facade
+    assert "DeploymentLifecycleExecutor(store).execute(" in native_stage
+    assert "CallbackDeploymentStrategy(build_plan=build_plan)" in native_stage
+    assert "DeployFacade" not in native_stage
+    assert "swarm_enabled" not in native_stage
+    assert "def _execute_swarm_deployment(" in facade
+    assert "return execute_native_swarm_lifecycle(" in pipeline
+    assert "pipeline._execute_native_swarm_lifecycle(" in swarm_stage
+    assert "pipeline._execute_swarm_deployment(" in source_stage
+
+
+def test_deploy_service_execution_methods_are_compatibility_facades():
+    facade = _source("celery", "services", "deploy_service.py")
+    pipeline = _source("celery", "services", "deployment_pipeline.py")
+    assert "def _deployment_pipeline(self)" in facade
+    for name in (
+        "_process_deployment",
+        "_execute_swarm_deployment",
+        "_execute_native_swarm_lifecycle",
+    ):
+        assert f"return self._deployment_pipeline().{name}(" in facade
+        assert f"def {name}(" in pipeline
+    assert "class DeploymentVolumeResolver" in _source("celery", "services", "pipeline", "volumes.py")
+    assert "DeploymentExecutionPipeline." not in _source("celery", "services", "pipeline", "volumes.py")
 
 
 def test_native_build_resolves_base_images_without_shadowing_outer_config():
-    source = _source("celery", "services", "deploy_service.py")
+    source = _source("celery", "services", "pipeline", "native_lifecycle.py")
     assert "resolved_build_config = replace(" in source
     assert 'base_images=dict(resolved_bases or {})' in source
     assert "build_config.base_images =" not in source
@@ -59,7 +80,7 @@ def test_native_build_resolves_base_images_without_shadowing_outer_config():
         node
         for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef)
-        and node.name == "_execute_native_swarm_lifecycle"
+        and node.name == "execute_native_swarm_lifecycle"
     )
     build_plan = next(
         node
@@ -165,7 +186,7 @@ def test_swarm_artifact_reference_is_portable_after_publish():
     source = _source("runtime", "artifacts.py")
     assert "SWARM_IMAGE_REGISTRY" in source
     assert 'image_ref.startswith(registry + "/")' in source
-    deploy_source = _source("celery", "services", "deploy_service.py")
+    deploy_source = _source("celery", "services", "pipeline", "native_lifecycle.py")
     assert "published_image_ref = str(published.image_ref)" in deploy_source
 
 

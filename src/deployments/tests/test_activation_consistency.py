@@ -18,6 +18,7 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
         self.container = (ROOT / "deployments/core/manager/container_manager.py").read_text()
         self.service = (ROOT / "deployments/celery/services/deploy_service.py").read_text()
         self.scheduler = (ROOT / "deployments/celery/schedules.py").read_text()
+        self.reconciliation = (ROOT / "deployments/celery/monitoring/reconciliation.py").read_text()
         self.api = (ROOT / "deploy/apis.py").read_text()
 
     def test_new_deploy_is_not_marked_selected_when_queued(self):
@@ -117,7 +118,7 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
         self.assertIn("Service lifecycle changed while this deployment was preparing to activate.", self.service)
 
     def test_swarm_monitor_compares_runtime_release_to_reusable_release_reference(self):
-        active_deploy = self.scheduler.split("def _reconcile_active_deploy_swarm", 1)[1].split(
+        active_deploy = self._recovery_source().split("def _reconcile_active_deploy_swarm", 1)[1].split(
             "def _reconcile_desired_state", 1
         )[0]
         self.assertIn("release_reference_id", active_deploy)
@@ -125,10 +126,10 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
         self.assertIn("historical per-attempt UUID", self.scheduler)
 
     def test_swarm_service_reconciliation_does_not_race_active_deployment(self):
-        helper = self.scheduler.split("def _service_has_active_native_deployment", 1)[1].split(
+        helper = self.reconciliation.split("def _service_has_active_native_deployment", 1)[1].split(
             "def _reconcile_service_runtime_swarm", 1
         )[0]
-        reconcile = self.scheduler.split("def _reconcile_service_runtime_swarm", 1)[1].split(
+        reconcile = self.reconciliation.split("def _reconcile_service_runtime_swarm", 1)[1].split(
             "def _native_reconciliation_plan", 1
         )[0]
         self.assertIn("ACTIVE_DEPLOY_STATUSES", helper)
@@ -138,7 +139,7 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
         self.assertIn("with acquire_service_deployment_lock(service.pk):", reconcile)
 
     def test_scheduler_stop_carries_lifecycle_generation(self):
-        desired = self.scheduler.split("def _reconcile_desired_state", 1)[1].split(
+        desired = self.reconciliation.split("def _reconcile_desired_state", 1)[1].split(
             "def _reconcile_service_runtime", 1
         )[0]
         self.assertIn("expected_lifecycle_generation", desired)
@@ -150,7 +151,7 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
         self.assertIn("Skipping stale stop", stop_service)
 
     def test_swarm_service_reconciliation_does_not_execute_without_plan(self):
-        reconcile = self.scheduler.split("def _reconcile_service_runtime_swarm", 1)[1].split(
+        reconcile = self.reconciliation.split("def _reconcile_service_runtime_swarm", 1)[1].split(
             "def _native_reconciliation_plan", 1
         )[0]
         self.assertIn("if plan is not None:", reconcile)
@@ -166,13 +167,13 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
 
     def test_swarm_recovery_uses_authoritative_deployment_pointer(self):
         self.assertIn("get_authoritative_deploy", self.scheduler)
-        recovery = self.scheduler.split("def _recover_stale_running_deploys_swarm", 1)[1].split(
+        recovery = self._recovery_source().split("def _recover_stale_running_deploys_swarm", 1)[1].split(
             "def _reconcile_active_deploy", 1
         )[0]
         self.assertNotIn("get_active_deploy(", recovery)
 
     def test_swarm_recovery_respects_current_desired_state(self):
-        recovery = self.scheduler.split("def _recover_stale_running_deploys_swarm", 1)[1].split(
+        recovery = self._recovery_source().split("def _recover_stale_running_deploys_swarm", 1)[1].split(
             "def _reconcile_active_deploy", 1
         )[0]
         self.assertIn('desired_state", "stopped")', recovery)
@@ -228,3 +229,12 @@ class DeploymentActivationConsistencyContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _recovery_source():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    return (root / "deployments" / "celery" / "monitoring" / "recovery.py").read_text(
+        encoding="utf-8"
+    )

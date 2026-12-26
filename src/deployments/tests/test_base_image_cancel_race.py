@@ -114,7 +114,7 @@ def test_base_image_wait_detects_terminal_celery_task_state():
 
 
 def test_base_image_monitor_revokes_task_after_fencing_it():
-    source = (ROOT / "deployments" / "celery" / "schedules.py").read_text(encoding="utf-8")
+    source = (ROOT / "deployments" / "celery" / "monitoring" / "reconciliation.py").read_text(encoding="utf-8")
     reconcile = source.split("def _reconcile_base_runtime_builds", 1)[1]
     assert 'current_app.control.revoke(previous_task_id, terminate=False)' in reconcile
 

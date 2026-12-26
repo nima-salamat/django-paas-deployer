@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import shlex
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import docker
 from django.conf import settings
@@ -43,8 +43,14 @@ class SwarmImageOperations:
     """Own image preparation and artifact checks before service mutation."""
 
 
-    def __init__(self, client):
+    def __init__(
+        self,
+        client,
+        *,
+        local_manager_node_id: Callable[[], str | None] | None = None,
+    ):
         self.client = client
+        self._local_manager_node_id_callback = local_manager_node_id
 
 
     def _local_manager_node_id(self) -> str | None:
@@ -357,7 +363,11 @@ class SwarmImageOperations:
         if len(self.client.nodes.list()) <= 1:
             return constraints
 
-        node_id = self._local_manager_node_id()
+        node_id = (
+            self._local_manager_node_id_callback()
+            if self._local_manager_node_id_callback is not None
+            else self._local_manager_node_id()
+        )
         explicit_ids = [
             item for item in constraints if item.startswith("node.id ")
         ]

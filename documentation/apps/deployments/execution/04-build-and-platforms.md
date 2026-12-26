@@ -309,3 +309,25 @@ Image existence is necessary but not sufficient for deployment success. Runtime 
 ## Dockerfile renderer strategies
 
 `DockerfileGenerator` remains the stable entrypoint. It resolves the selected platform's rendering family from `PlatformRegistry` plugin metadata and dispatches through `dockerfile_strategies.py`. The renderer does not re-scan the source archive: platform selection has already happened in the platform bridge. Python/Django/Flask/FastAPI, Node/React/Next/Vite/Vue/Angular/SPA, PHP/Laravel, and generic projects route to their family strategy. Existing rendering helpers and the final base-image, mirror, health-check, and placeholder passes retain their output behavior.
+
+
+## Framework renderer strategies
+
+**Implementation paths:**
+
+- `core/dockerfile_strategies.py` resolves a strategy from registered
+  `PlatformRegistry` metadata.
+- `core/dockerfile_renderers/python.py` owns Django, Flask, FastAPI and
+  generic Python rendering.
+- `core/dockerfile_renderers/node.py` owns Node, React, Next.js, Vite, Vue,
+  Angular and SPA rendering.
+- `core/dockerfile_renderers/php.py` owns PHP and Laravel rendering,
+  including document-root and Laravel frontend build handling.
+- `core/dockerfile_renderers/generic.py` owns the custom/generic fallback.
+- `core/dockerfile_renderers/common.py` contains framework-independent
+  Dockerfile text transformations.
+
+The `DockerfileGenerator` remains the stable entrypoint and retains its
+final validation, healthcheck normalization, base-image resolution and
+operator mirror passes. The old private renderer names are compatibility
+re-exports only; implementation code belongs to the renderer modules.

@@ -30,3 +30,13 @@ Database volumes are persistent and registry-backed. force_reinit is an explicit
 - src/deployments/common/state_machine.py
 - documentation/apps/services/
 - documentation/apps/deploy/
+
+
+## MySQL/MariaDB execution helpers
+
+MySQL-specific readiness probes, SQL client selection, transport checks, and
+credential reconciliation live in `deployments/database/mysql.py`. The module
+depends on the shared `database/execution.py` cancellation and worker-ownership
+checkpoint. `DBDeployer` remains the stable deployment orchestrator and
+re-exports the existing private helper names for compatibility; it still owns
+Swarm mutation, persistent-volume handling, and failure recovery.

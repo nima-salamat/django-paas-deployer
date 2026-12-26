@@ -686,7 +686,7 @@ def test_force_cancel_cleanup_rechecks_generation_before_runtime_and_projection(
 
 
 def test_stale_worker_recovery_retires_journaled_resources_already_absent_from_swarm():
-    schedules = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
+    schedules = (ROOT / "deployments/celery/monitoring/recovery.py").read_text(encoding="utf-8")
     recovery = schedules.split(
         "def _recover_stale_swarm_worker_without_ready_runtime", 1
     )[1].split("def _recover_stale_running_deploys_swarm", 1)[0]
@@ -699,7 +699,7 @@ def test_stale_worker_recovery_retires_journaled_resources_already_absent_from_s
 
 
 def test_stale_worker_cleanup_is_fenced_by_current_generation_and_task_owner():
-    schedules = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
+    schedules = (ROOT / "deployments/celery/monitoring/recovery.py").read_text(encoding="utf-8")
     recovery = schedules.split(
         "def _recover_stale_swarm_worker_without_ready_runtime", 1
     )[1].split("def _recover_stale_running_deploys_swarm", 1)[0]
@@ -723,7 +723,7 @@ def test_stale_worker_cleanup_is_fenced_by_current_generation_and_task_owner():
 
 
 def test_non_swarm_stale_recovery_requires_lock_and_current_lifecycle_authority():
-    schedules = (ROOT / "deployments/celery/schedules.py").read_text(encoding="utf-8")
+    schedules = (ROOT / "deployments/celery/monitoring/recovery.py").read_text(encoding="utf-8")
     recovery = schedules.split(
         "def _recover_stale_running_deploys(policies)", 1
     )[1].split("def _recover_stale_swarm_worker_without_ready_runtime", 1)[0]
@@ -799,15 +799,15 @@ def test_release_selection_does_not_queue_or_change_runtime_authority():
 
 def test_database_deployment_holds_service_lock_before_claiming_rows():
     tasks = (ROOT / "deployments/celery/tasks.py").read_text(encoding="utf-8")
-    task = tasks.split("def run_db_deploy(", 1)[1].split(
-        "def _run_db_deploy_locked(", 1
-    )[0]
+    handler = (ROOT / "deployments/celery/task_handlers/database.py").read_text(encoding="utf-8")
+    task = tasks.split("def run_db_deploy(", 1)[1]
 
     assert task.index("acquire_service_deployment_lock(service_id)") < task.index(
         "_run_db_deploy_locked(self, deploy_id, force_reinit)"
     )
-    locked_body = tasks.split("def _run_db_deploy_locked(", 1)[1]
+    locked_body = handler.split("def _run_db_deploy_locked(", 1)[1]
     assert "_lock_for_db_deploy(" in locked_body
+    assert "allow_owned_retry" in locked_body
 
 
 def test_successful_automatic_rollback_restores_service_projection_with_cas():

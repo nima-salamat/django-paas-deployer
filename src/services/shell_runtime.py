@@ -20,27 +20,15 @@ def _resolve_container(service: Service):
     if state is None or int(state.replicas_running or 0) <= 0:
         raise ValidationError("The service does not currently have a running Swarm task.")
     try:
-        docker_service = runtime.client.services.get(name)
-        tasks = docker_service.tasks(filters={"desired-state": "running"}) or []
-        task = next(
-            (
-                row for row in tasks
-                if str((row.get("Status") or {}).get("State") or "").lower() == "running"
-            ),
-            None,
-        )
-        container_id = str(((task or {}).get("Status") or {}).get("ContainerStatus", {}).get("ContainerID") or "")
-        if not container_id:
-            raise ValidationError("The running Swarm task has no container ID yet.")
-        local_node_id = str((runtime.client.info() or {}).get("Swarm", {}).get("NodeID") or "")
-        task_node_id = str((task or {}).get("NodeID") or "")
-        if task_node_id and local_node_id and task_node_id != local_node_id:
+        # Swarm may return remote tasks before a local replica. Delegate task
+        # snapshot selection to the runtime facade so a remote first result
+        # cannot hide a healthy local task on this Docker node.
+        container = runtime.primary_task_container(name)
+        if container is None:
             raise ValidationError(
-                "Interactive shell is currently available only when the Swarm task is on the connected Docker node."
+                "A running Swarm task container is not available on the connected Docker node."
             )
-        container = runtime.client.containers.get(container_id)
-        container.reload()
-        if str(container.status) != "running":
+        if str(getattr(container, "status", "") or "").lower() != "running":
             raise ValidationError("The Swarm task container is no longer running.")
         return container
     except DockerNotFound as exc:

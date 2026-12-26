@@ -114,8 +114,11 @@ def test_dockerfile_strategy_families_follow_registered_platform_plugins():
     )
 
     assert isinstance(strategy_for_platform("django"), PythonDockerfileStrategy)
+    assert isinstance(strategy_for_platform("python"), PythonDockerfileStrategy)
+    assert isinstance(strategy_for_platform("flask"), PythonDockerfileStrategy)
     assert isinstance(strategy_for_platform("fastapi"), PythonDockerfileStrategy)
     assert isinstance(strategy_for_platform("nextjs"), NodeDockerfileStrategy)
     assert isinstance(strategy_for_platform("spa"), NodeDockerfileStrategy)
+    assert isinstance(strategy_for_platform("php"), PHPDockerfileStrategy)
     assert isinstance(strategy_for_platform("laravel"), PHPDockerfileStrategy)
     assert isinstance(strategy_for_platform("generic"), GenericDockerfileStrategy)

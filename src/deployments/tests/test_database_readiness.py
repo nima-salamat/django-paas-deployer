@@ -157,12 +157,12 @@ def test_db_deployer_reconciliation_has_no_direct_hardcoded_mysql_exec():
     from pathlib import Path
 
     source = (
-        Path(__file__).resolve().parents[1] / "core" / "db_deployer.py"
+        Path(__file__).resolve().parents[1] / "database" / "mysql.py"
     ).read_text(encoding="utf-8")
     reconciliation = source.split(
         "def _reconcile_mysql_credentials(", 1
     )[1].split(
-        "# ============================================================================",
+        "__all__ =",
         1,
     )[0]
     assert 'container.exec_run(' not in reconciliation
@@ -245,9 +245,9 @@ def test_mariadb_reconcile_uses_socket_auth_when_configured_password_is_rejected
 
 
 def test_mariadb_reconcile_does_not_use_admin_ping_as_password_proof():
-    source = __import__("pathlib").Path(__file__).resolve().parents[1].joinpath("core", "db_deployer.py").read_text(encoding="utf-8")
+    source = __import__("pathlib").Path(__file__).resolve().parents[1].joinpath("database", "mysql.py").read_text(encoding="utf-8")
     reconciliation = source.split("def _reconcile_mysql_credentials(", 1)[1].split(
-        "# ============================================================================",
+        "__all__ =",
         1,
     )[0]
     first_probe = reconciliation.split("if not root_password_works:", 1)[0]
@@ -403,3 +403,28 @@ def test_mysql_fresh_initialization_logs_do_not_look_like_final_server():
     assert not _mysql_logs_show_final_server_without_temp(
         "MySQL init process done. Ready for start up."
     )
+
+
+def test_mysql_helpers_are_implemented_in_database_module_and_reexported_by_db_deployer():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    facade = (root / "core" / "db_deployer.py").read_text(encoding="utf-8")
+    mysql = (root / "database" / "mysql.py").read_text(encoding="utf-8")
+    execution = (root / "database" / "execution.py").read_text(encoding="utf-8")
+
+    assert "from deployments.database.mysql import (" in facade
+    assert "from deployments.database.execution import _db_execution_checkpoint" in facade
+    for name in (
+        "_mysql_admin_ping",
+        "_mysql_wait_until_ready",
+        "_mysql_exec",
+        "_mysql_sql_transport_probe",
+        "_reconcile_mysql_credentials",
+    ):
+        assert f"    {name}," in facade
+        assert f"def {name}(" in mysql
+    assert "def _db_execution_checkpoint(" in execution
+    assert "_db_execution_checkpoint(" in mysql
+    assert "def _mysql_wait_until_ready(" not in facade
+    assert "def _reconcile_mysql_credentials(" not in facade
