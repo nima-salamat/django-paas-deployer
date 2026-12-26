@@ -257,6 +257,7 @@ Every production source surface must be mapped to its owning canonical document 
 - `src/deployments/celery/db_deploy_config.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/task_handlers/base_images.py` → [deployments](./deployments/README.md)
 - `src/deployments/celery/task_handlers/database.py` → [deployments](./deployments/README.md)
+- `src/deployments/celery/task_handlers/lifecycle.py` → [deployments](./deployments/README.md)
 - `src/deploy/api_config.py` → [deploy](./deploy/README.md)
 - `src/deployments/application/rebuild_teardown.py` → [deployments](./deployments/README.md)
 - `src/services/deletion.py` → [services](./services/README.md)
