@@ -48,3 +48,14 @@ def test_ready_app_materializer_consumes_resolved_installation_plan():
     assert "_resolve_service_plans(" in materializer
     assert "def validate_install_request(" in planner
     assert "def _create_application_installation(" in materializer
+
+
+def test_ready_app_plan_lookup_is_owned_by_planner_and_reexported_by_materializer():
+    planner = _source("app_catalog", "installation_planning.py")
+    materializer = _source("app_catalog", "materializer.py")
+    facade = _source("app_catalog", "services.py")
+
+    assert "def _find_plan(" in planner
+    assert "    _find_plan," in materializer
+    assert "def _find_plan(" not in materializer
+    assert "    _find_plan," in facade
