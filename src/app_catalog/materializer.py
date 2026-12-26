@@ -37,6 +37,7 @@ from .installation_planning import (
     resource_summary_for_resolved,
     safe_slug,
     _service_public_host,
+    _find_plan,
 )
 
 def _display_catalog_component_name(value: str) -> str:
@@ -79,23 +80,7 @@ def _render_volume_size(value, *, config: dict, secrets: dict) -> int:
     except (TypeError, ValueError) as exc:
         raise CatalogValidationError(f"Invalid catalog volume size: {value!r}") from exc
 
-def _find_plan(*, base_plan: Plan, platform: str, plan_type: str) -> Plan:
-    plan_type = str(plan_type or PlanTypeChoices.APP)
-    platform = str(platform or "docker").lower().strip()
-    if plan_type in {str(PlanTypeChoices.APP), str(PlanTypeChoices.READY)}:
-        if str(base_plan.platform) != "docker" or str(base_plan.plan_type) not in {
-            str(PlanTypeChoices.APP), str(PlanTypeChoices.READY)
-        }:
-            raise CatalogValidationError("Choose an application plan that supports Docker/ready-made applications.")
-        return base_plan
-    if plan_type == str(PlanTypeChoices.DB):
-        if platform == "docker":
-            raise CatalogValidationError("Database catalog services must declare a database platform.")
-        db_plan = Plan.objects.filter(platform=platform, plan_type=PlanTypeChoices.DB).order_by("id").first()
-        if db_plan is None:
-            raise CatalogValidationError(f"No database plan is configured for catalog database platform {platform!r}.")
-        return db_plan
-    raise CatalogValidationError(f"Unsupported catalog plan type: {plan_type}")
+
 
 def _render_service_value(value: str, *, config: dict, secrets: dict, service_hosts: dict) -> str:
     if not isinstance(value, str):
