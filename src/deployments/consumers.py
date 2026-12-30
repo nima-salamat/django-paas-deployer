@@ -18,7 +18,11 @@ logger = logging.getLogger(__name__)
 
 def _user_can_view_deploy_events(user, deploy) -> bool:
     """Match the deployment event socket to the REST deploy-log permission."""
-    if user is None or deploy is None:
+    if (
+        user is None
+        or deploy is None
+        or not getattr(user, "is_active", False)
+    ):
         return False
     if str(getattr(deploy.service, "user_id", None)) == str(user.id):
         return True
@@ -83,6 +87,12 @@ class DeploymentConsumer(AsyncJsonWebsocketConsumer):
         await self.channel_layer.group_add(self.group_name, self.channel_name)
         await self.accept()
 
+        # Recheck after joining the channel group: a share can be revoked
+        # between the initial authorization query and this first snapshot.
+        if not await self._is_still_authorized():
+            await self.close(code=4403)
+            return
+
         bootstrap = await self._bootstrap_snapshot()
         await self.send_json(
             {
@@ -109,6 +119,16 @@ class DeploymentConsumer(AsyncJsonWebsocketConsumer):
             except Exception:
                 logger.debug("group_discard failed", exc_info=True)
 
+    @database_sync_to_async
+    def _is_still_authorized(self) -> bool:
+        User = get_user_model()
+        try:
+            user = User.objects.get(pk=self.user_id, is_active=True)
+            deploy = Deploy.objects.select_related("service").get(pk=self.deploy_id)
+        except (User.DoesNotExist, Deploy.DoesNotExist):
+            return False
+        return _user_can_view_deploy_events(user, deploy)
+
     async def receive_json(self, content, **kwargs):
         if isinstance(content, dict) and content.get("type") == "ping":
             try:
@@ -119,11 +139,17 @@ class DeploymentConsumer(AsyncJsonWebsocketConsumer):
             except Exception:
                 await self.close(code=4401)
                 return
+            if not await self._is_still_authorized():
+                await self.close(code=4403)
+                return
             await self.send_json({"type": "pong"})
             return
 
     async def deployment_message(self, event):
         """Channel-layer handler: type = "deployment.message"."""
+        if not await self._is_still_authorized():
+            await self.close(code=4403)
+            return
         payload = event.get("payload") or {}
         event_id = str(payload.get("event_id") or "").strip()
         if event_id:
