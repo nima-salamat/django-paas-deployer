@@ -82,3 +82,23 @@ class DeploymentConsumerShareAuthorizationTests(TestCase):
 
         self.assertFalse(_user_can_view_deploy_events(self.recipient, self.deploy))
         self.assertFalse(_user_can_view_deploy_events(self.outsider, self.deploy))
+
+    def test_revoking_share_removes_access_from_an_existing_connection_check(self):
+        share = ServiceShare.objects.create(
+            service=self.service,
+            target_user=self.recipient,
+            shared_by=self.owner,
+            rules={"can_view": True, "can_view_deploy_logs": True},
+        )
+        self.assertTrue(_user_can_view_deploy_events(self.recipient, self.deploy))
+
+        share.is_active = False
+        share.save(update_fields=["is_active", "updated_at"])
+
+        self.assertFalse(_user_can_view_deploy_events(self.recipient, self.deploy))
+
+    def test_inactive_users_cannot_view_deploy_events_even_as_owners(self):
+        self.owner.is_active = False
+        self.owner.save(update_fields=["is_active"])
+
+        self.assertFalse(_user_can_view_deploy_events(self.owner, self.deploy))
