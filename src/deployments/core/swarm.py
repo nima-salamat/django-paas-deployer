@@ -642,12 +642,78 @@ class SwarmRuntime:
 
 
     def inspect_service(self, name: str) -> SwarmServiceState | None:
-        """Inspect one Swarm service through the task-inspection component.
-
-        Keep this facade method stable for DB deploys, monitoring, shell access
-        and the runtime adapter while the implementation lives in its component.
-        """
+        """Inspect one Swarm service through the task-inspection component."""
         return self.task_inspector.inspect_service(name)
+
+    def _local_manager_node_id(self) -> str | None:
+        return self.image_operations._local_manager_node_id()
+
+    def _apply_local_volume_pin(
+        self,
+        config,
+        constraints: list[str],
+    ) -> list[str]:
+        return self.image_operations._apply_local_volume_pin(
+            config,
+            constraints,
+            local_manager_node_id=self._local_manager_node_id,
+        )
+
+    def prepare_image(
+        self,
+        local_image_ref: str,
+        service_name: str,
+        tag: str,
+    ) -> str:
+        return self.image_operations.prepare_image(
+            local_image_ref,
+            service_name,
+            tag,
+        )
+
+    def _validate_image_artifact(
+        self,
+        image_ref: str,
+        *,
+        contract: RuntimeExecutionContract,
+        provenance: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self.image_operations._validate_image_artifact(
+            image_ref,
+            contract=contract,
+            provenance=provenance,
+        )
+
+    def _service_logs_for_failure(
+        self,
+        name: str,
+        *,
+        tail: int = 200,
+    ) -> str:
+        return self.diagnostics._service_logs_for_failure(name, tail=tail)
+
+    def _task_logs_for_failure(
+        self,
+        task: SwarmTaskState,
+        *,
+        tail: int = 200,
+    ) -> str:
+        return self.diagnostics._task_logs_for_failure(task, tail=tail)
+
+    def _task_container_diagnostics(
+        self,
+        task: SwarmTaskState,
+    ) -> dict[str, Any]:
+        return self.diagnostics._task_container_diagnostics(task)
+
+    def _service_container_spec(self, name: str) -> dict[str, Any]:
+        return self.diagnostics._service_container_spec(name)
+
+    def _runtime_contract_failure(self, name: str, **kwargs):
+        return self.diagnostics._runtime_contract_failure(name, **kwargs)
+
+    def _startup_process_failure(self, **kwargs):
+        return self.diagnostics._startup_process_failure(**kwargs)
 
     def primary_task_container(self, name: str):
         """Return the locally accessible running container from the inspected task snapshot.
