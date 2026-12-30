@@ -13,6 +13,13 @@ from tickets.models import Department, Ticket, TicketAttachment
 from users.models import Profile, User
 
 
+PNG_BYTES = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000001000000010804000000"
+    "b51c0c020000000b4944415478da6364f80f00010501012718e3660000"
+    "000049454e44ae426082"
+)
+
+
 class ProtectedMediaAuthorizationTests(TestCase):
     def setUp(self):
         self.media_dir = TemporaryDirectory()
@@ -36,7 +43,7 @@ class ProtectedMediaAuthorizationTests(TestCase):
 
         profile = Profile.objects.create(
             user=self.owner,
-            image=SimpleUploadedFile("query-token-avatar.jpg", b"private-image"),
+            image=SimpleUploadedFile("query-token-avatar.png", PNG_BYTES),
         )
         tokens = issue_tokens_for_user(self.owner)
         request = self.factory.get(
@@ -54,7 +61,7 @@ class ProtectedMediaAuthorizationTests(TestCase):
         ProfilePhotoPrivacy.objects.create(user=self.owner, scope=ProfilePhotoPrivacy.Scope.NOBODY)
         profile = Profile.objects.create(
             user=self.owner,
-            image=SimpleUploadedFile("private-avatar.jpg", b"private-image"),
+            image=SimpleUploadedFile("private-avatar.png", PNG_BYTES),
         )
         self.assertEqual(self.request_media(self.other, profile.image.name).status_code, 404)
         self.assertEqual(self.request_media(self.owner, profile.image.name).status_code, 200)
