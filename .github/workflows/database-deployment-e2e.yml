@@ -110,6 +110,9 @@ jobs:
           createdb -h 127.0.0.1 -U paas_ci test_deployment_logs
           DB_NAME=test_paas_ci python manage.py migrate --noinput
           DB_NAME=test_paas_ci DEPLOYMENT_LOG_DB_NAME=test_deployment_logs python manage.py migrate --database=deployment_logs --noinput
+      - name: Use deterministic public package mirrors for Docker E2E builds
+        run: |
+          python manage.py shell -c 'from core.models import CoreSettings; settings = CoreSettings.load(); settings.mirror_apt = "https://deb.debian.org/debian/"; settings.mirror_python = "https://pypi.org/simple"; settings.save(update_fields=["mirror_apt", "mirror_python"])'
       - name: Run real database Service lifecycle
         run: |
           set -euxo pipefail
