@@ -74,6 +74,8 @@ class PlanApplyAtomicityTests(TestCase):
         self.assertEqual(self.service.plan_id, self.new_plan.pk)
 
     def test_immediate_plan_apply_queues_a_fenced_deployment(self):
+        self.user.balance = 1000
+        self.user.save(update_fields=["balance"])
         deploy = Deploy.objects.create(
             name="active-revision",
             service=self.service,
