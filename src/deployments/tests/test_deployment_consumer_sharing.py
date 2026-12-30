@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from asgiref.sync import async_to_sync
 from django.test import TestCase
 
 from deploy.models import Deploy
-from deployments.consumers import _user_can_view_deploy_events
+from deployments.consumers import DeploymentConsumer, _user_can_view_deploy_events
 from plans.models import Plan
 from services.models import Service, ServiceShare
 from users.models import User
@@ -90,12 +91,16 @@ class DeploymentConsumerShareAuthorizationTests(TestCase):
             shared_by=self.owner,
             rules={"can_view": True, "can_view_deploy_logs": True},
         )
-        self.assertTrue(_user_can_view_deploy_events(self.recipient, self.deploy))
+        consumer = object.__new__(DeploymentConsumer)
+        consumer.user_id = self.recipient.pk
+        consumer.deploy_id = str(self.deploy.pk)
+
+        self.assertTrue(async_to_sync(consumer._is_still_authorized)())
 
         share.is_active = False
         share.save(update_fields=["is_active", "updated_at"])
 
-        self.assertFalse(_user_can_view_deploy_events(self.recipient, self.deploy))
+        self.assertFalse(async_to_sync(consumer._is_still_authorized)())
 
     def test_inactive_users_cannot_view_deploy_events_even_as_owners(self):
         self.owner.is_active = False
