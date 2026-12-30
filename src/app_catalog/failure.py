@@ -41,8 +41,9 @@ def request_application_failure_cleanup(
     """Fence child deployments and stop every child in reverse dependency order.
 
     The parent remains STOPPING until all child runtimes are confirmed stopped.
-    Its original failure is preserved; a stop failure leaves the parent
-    DEGRADED rather than falsely reporting a complete cleanup.
+    Its original failure is preserved. A child-stop failure keeps the durable
+    failure-cleanup operation retryable; an invalid dependency graph is
+    surfaced as DEGRADED rather than falsely reporting a complete cleanup.
     """
     with transaction.atomic():
         instance = (

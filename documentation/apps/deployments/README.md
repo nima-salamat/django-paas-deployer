@@ -123,3 +123,10 @@ Recent lifecycle hardening added these first-class production surfaces:
 - `src/deployments/planning/policies.py` — typed rollout, health and release-command policy value objects.
 - `src/deployments/reconciliation/executor.py` — generation-aware runtime repair executor with ownership fencing.
 - `src/deployments/runtime/artifacts.py` — runtime-neutral artifact identity/publication contract and Swarm adapter.
+
+
+## Docker storage preflight
+
+Managed local-volume creation checks free space on the Docker daemon host, not on the Django/Celery container filesystem. The worker runs the pinned `DOCKER_STORAGE_PROBE_IMAGE` on the daemon, mounts the configured `DOCKER_HOST_STORAGE_PATH` (or DockerRootDir) read-only, and executes a fixed `statvfs` probe with networking disabled and all Linux capabilities dropped. Unqualified helper-image references follow `DOCKER_MIRROR` and are pulled on demand when absent from the daemon.
+
+The helper runs as root only **inside that short-lived isolated container** because DockerRootDir is commonly not searchable by arbitrary non-root UIDs. It is not privileged, has no writable host mount, and does not share the host PID or network namespace. If a daemon/user-namespace/MAC policy still blocks the mount, the deployment event includes the original probe exception under `probe_error`; unknown host capacity remains fail-closed rather than silently allocating persistent data without a capacity check.
