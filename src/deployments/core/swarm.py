@@ -162,7 +162,7 @@ class SwarmRuntime:
     def diagnostics(self) -> SwarmDiagnostics:
         collaborator = getattr(self, "_diagnostics", None)
         if collaborator is None:
-            collaborator = SwarmDiagnostics(self.client)
+            collaborator = SwarmDiagnostics(getattr(self, "client", None))
             self._diagnostics = collaborator
         return collaborator
 
@@ -640,6 +640,20 @@ class SwarmRuntime:
             cancel_check=cancel_check,
         )
 
+
+    def _container_health_status(self, container_id: str) -> str | None:
+        return self.task_inspector._container_health_status(container_id)
+
+    def _task_states(
+        self,
+        service,
+        *,
+        inspect_missing_health: bool = False,
+    ):
+        return self.task_inspector._task_states(
+            service,
+            inspect_missing_health=inspect_missing_health,
+        )
 
     def inspect_service(self, name: str) -> SwarmServiceState | None:
         """Inspect one Swarm service through the task-inspection component."""
