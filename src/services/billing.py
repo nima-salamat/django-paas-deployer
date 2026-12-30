@@ -712,6 +712,16 @@ def _settle_batch(
                     "updated_at",
                 ],
             )
+        if owners_to_update:
+            def invalidate_admin_user_balance_cache():
+                try:
+                    from core.app_cache import invalidate_all_users_admin
+
+                    invalidate_all_users_admin()
+                except Exception:
+                    logger.exception("Could not invalidate admin user balance cache after billing.")
+
+            transaction.on_commit(invalidate_admin_user_balance_cache)
 
     return summary
 

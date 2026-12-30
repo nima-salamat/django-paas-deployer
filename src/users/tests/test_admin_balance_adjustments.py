@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIRequestFactory, force_authenticate
 
-from users.admin_apis import AdminUserBalanceAPIView
+from users.admin_apis import AdminUserBalanceAPIView, AdminUserDetailAPIView
 from users.models import AccountBalanceAdjustment, Rule, User
 
 
@@ -84,3 +84,36 @@ class AdminUserBalanceAPIViewTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertEqual(AccountBalanceAdjustment.objects.count(), 0)
+
+
+    def test_users_manage_can_change_username(self):
+        request = self.factory.patch(
+            f"/admin/users/{self.customer.pk}/",
+            {"username": "renamed-customer"},
+            format="json",
+        )
+        force_authenticate(request, user=self.admin)
+
+        response = AdminUserDetailAPIView.as_view()(request, pk=self.customer.pk)
+
+        self.assertEqual(response.status_code, 200)
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.username, "renamed-customer")
+
+    def test_users_manage_cannot_assign_an_existing_username(self):
+        other = User.objects.create_user(
+            username="existing-customer",
+            password="test-password",
+        )
+        request = self.factory.patch(
+            f"/admin/users/{self.customer.pk}/",
+            {"username": other.username},
+            format="json",
+        )
+        force_authenticate(request, user=self.admin)
+
+        response = AdminUserDetailAPIView.as_view()(request, pk=self.customer.pk)
+
+        self.assertEqual(response.status_code, 400)
+        self.customer.refresh_from_db()
+        self.assertEqual(self.customer.username, "credit-customer")
