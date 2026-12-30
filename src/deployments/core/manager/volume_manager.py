@@ -176,6 +176,21 @@ class Volume(Client):
             if not root or not image:
                 raise RuntimeError("Docker storage path or probe image is not configured.")
 
+            # Match the operator's Docker Hub mirror for unqualified image
+            # references. Database/app images already use DOCKER_MIRROR; the
+            # storage helper must not bypass that network path.
+            mirror = str(os.environ.get("DOCKER_MIRROR", "docker.io") or "docker.io").strip()
+            mirror = mirror.removeprefix("https://").removeprefix("http://").rstrip("/")
+            if mirror and mirror != "docker.io":
+                first_component = image.split("@", 1)[0].split("/", 1)[0]
+                if first_component in {"docker.io", "index.docker.io"}:
+                    image_path = image.split("/", 1)[1] if "/" in image else ""
+                    if image_path.startswith("library/"):
+                        image_path = image_path[len("library/"):]
+                    image = f"{mirror}/{image_path}"
+                elif not ("." in first_component or ":" in first_component or first_component == "localhost"):
+                    image = f"{mirror}/{image}"
+
             # Docker's create-container API does not pull a missing image.
             # Provision the configured helper on this same daemon first.
             try:

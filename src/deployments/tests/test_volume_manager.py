@@ -446,3 +446,43 @@ def test_check_host_space_pulls_missing_probe_image_before_container_create(monk
     assert (ok, free_mb) == (True, 2048)
     images.get.assert_called_once_with(image)
     images.pull.assert_called_once_with(image)
+
+
+def test_check_host_space_uses_configured_docker_mirror_for_official_probe_image(monkeypatch):
+    image = "python:3.11-slim@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    mirrored_image = (
+        "docker.arvancloud.ir/python:3.11-slim@"
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    )
+
+    class Probe:
+        def start(self):
+            return None
+
+        def wait(self, timeout):
+            return {"StatusCode": 0}
+
+        def logs(self, **kwargs):
+            return json.dumps({"free_bytes": 2 * 1024 * 1024 * 1024}).encode()
+
+        def remove(self, **kwargs):
+            return None
+
+    images = Mock()
+    images.get.side_effect = docker.errors.ImageNotFound("probe image missing")
+    images.pull.return_value = object()
+    client = SimpleNamespace(
+        info=lambda: {"DockerRootDir": "/var/lib/docker"},
+        images=images,
+        containers=SimpleNamespace(create=lambda **kwargs: Probe()),
+    )
+    monkeypatch.setattr(client_manager, "Client", lambda: SimpleNamespace(client=client))
+    monkeypatch.setenv("DOCKER_MIRROR", "docker.arvancloud.ir")
+    from django.conf import settings
+    monkeypatch.setattr(settings, "DOCKER_STORAGE_PROBE_IMAGE", image, raising=False)
+
+    ok, free_mb = volume_manager.Volume.check_host_space(required_mb=1024)
+
+    assert (ok, free_mb) == (True, 2048)
+    images.get.assert_called_once_with(mirrored_image)
+    images.pull.assert_called_once_with(mirrored_image)
