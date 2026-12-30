@@ -349,7 +349,13 @@ class SwarmImageOperations:
         )
         return diagnostics
 
-    def _apply_local_volume_pin(self, config, constraints: list[str]) -> list[str]:
+    def _apply_local_volume_pin(
+        self,
+        config,
+        constraints: list[str],
+        *,
+        local_manager_node_id: Callable[[], str | None] | None = None,
+    ) -> list[str]:
         if not config.volumes or not bool(
             getattr(settings, "SWARM_LOCAL_VOLUME_PIN", True)
         ):
