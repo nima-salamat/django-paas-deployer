@@ -428,6 +428,10 @@ def _safe_fk_label(instance, cfg: dict) -> str:
         "name", "username", "title", "subject", "public_id", "slug"
     )
     for field_path in candidates:
+        # Even configured/default display candidates must not expose a field
+        # marked sensitive by this model or by the related model registry.
+        if _resolve_search_field(type(instance), field_path, cfg) is None:
+            continue
         value = instance
         try:
             for part in str(field_path).split("__"):
