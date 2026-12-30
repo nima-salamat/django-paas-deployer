@@ -3,7 +3,8 @@ from __future__ import annotations
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from auth_users.models import AuthCode
+from auth_users.models import AuthCode, InviteLink, InviteUsage
+from users.admin_tables_api import _serialize_row
 from users.models import Rule, User
 
 
@@ -68,3 +69,19 @@ class AdminTableSecretExposureTests(TestCase):
             {"page_size": "not-a-number"},
         )
         self.assertEqual(response.status_code, 400)
+
+    def test_related_invite_label_never_uses_token_bearing_model_str(self):
+        invite = InviteLink.objects.create(
+            created_by=self.owner,
+            label="Beta testers batch 3",
+        )
+        usage = InviteUsage.objects.create(invite=invite, user=self.owner)
+
+        serialized = _serialize_row(usage, {})
+        invite_value = serialized["invite"]
+
+        self.assertEqual(invite_value, {
+            "pk": invite.pk,
+            "str": "Beta testers batch 3",
+        })
+        self.assertNotIn(invite.token, invite_value["str"])
