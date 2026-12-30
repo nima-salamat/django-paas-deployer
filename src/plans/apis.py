@@ -286,44 +286,108 @@ class PlanApplyAPIView(APIView):
         from core.global_settings.config import SERVICE_STATUS_CHOICES
         from django.db import transaction
 
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
         try:
             plan = Plan.objects.get(pk=planId)
-        except Plan.DoesNotExist:
+        except (Plan.DoesNotExist, DjangoValidationError, ValueError, TypeError):
             return Response({"error": _('Plan not found.')}, status=status.HTTP_404_NOT_FOUND)
 
         data = request.data or {}
         target_type = data.get('target_type')
         target_id = data.get('target_id')
-        apply_immediately = bool(data.get('applyImmediately'))
-
         if target_type != 'service' or not target_id:
             return Response({"error": _('Invalid target_type or missing target_id.')}, status=status.HTTP_400_BAD_REQUEST)
 
+        raw_apply_immediately = data.get("applyImmediately", False)
+        if isinstance(raw_apply_immediately, bool):
+            apply_immediately = raw_apply_immediately
+        elif isinstance(raw_apply_immediately, int) and raw_apply_immediately in (0, 1):
+            apply_immediately = bool(raw_apply_immediately)
+        elif isinstance(raw_apply_immediately, str) and raw_apply_immediately.strip().lower() in {"true", "false"}:
+            apply_immediately = raw_apply_immediately.strip().lower() == "true"
+        else:
+            return Response(
+                {"error": _('applyImmediately must be a boolean.')},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         try:
             with transaction.atomic():
-                service = Service.objects.select_for_update().get(pk=target_id, user=request.user)
-                # Assign the plan
-                service.plan = plan
-                service.save()
+                service = (
+                    Service.objects.select_for_update()
+                    .select_related("plan")
+                    .get(pk=target_id, user=request.user)
+                )
 
-                # Optionally trigger redeploy if requested and a deploy is selected
+                # ApplicationInstance owns every child Service's plan/network
+                # contract. Direct plan mutation would bypass aggregate orchestration.
+                if service.source_kind == Service.SourceKind.CATALOG:
+                    return Response(
+                        {
+                            "result": "error",
+                            "code": "catalog_service_plan_managed",
+                            "detail": _('This service plan is managed by its Ready App installation.'),
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+                current_plan = service.plan
+                if (
+                    current_plan.platform != plan.platform
+                    or current_plan.plan_type != plan.plan_type
+                ):
+                    return Response(
+                        {
+                            "result": "error",
+                            "code": "incompatible_plan",
+                            "detail": _('A service can only use a plan with the same platform and plan type.'),
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+                transitional = {
+                    SERVICE_STATUS_CHOICES.QUEUED,
+                    SERVICE_STATUS_CHOICES.DEPLOYING,
+                    SERVICE_STATUS_CHOICES.STOPPING,
+                }
+                if service.status in transitional:
+                    return Response(
+                        {
+                            "result": "error",
+                            "code": "service_transition_in_progress",
+                            "detail": _('Plan changes are unavailable while the service is transitioning.'),
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
+                # Validate the optional redeploy before changing the durable plan.
+                # Returning a 409 from inside atomic() commits, rather than rolls
+                # back, so all failure checks must precede the mutation.
+                deploy_item = None
                 if apply_immediately:
                     deploy_item = get_active_deploy(service)
                     if deploy_item is None or service.active_revision_id is None:
-                        return Response({"result": "error", "detail": _('Service has no active revision to apply.')}, status=status.HTTP_409_CONFLICT)
+                        return Response(
+                            {
+                                "result": "error",
+                                "code": "service_revision_missing",
+                                "detail": _('Service has no active revision to apply.'),
+                            },
+                            status=status.HTTP_409_CONFLICT,
+                        )
 
-                    if service.status in (
-                        SERVICE_STATUS_CHOICES.QUEUED,
-                        SERVICE_STATUS_CHOICES.DEPLOYING,
-                        SERVICE_STATUS_CHOICES.STOPPING,
-                    ):
-                        return Response({"result": "error", "detail": _('Service cannot be redeployed in its current status.')}, status=status.HTTP_409_CONFLICT)
-
+                service.plan = plan
+                if apply_immediately:
                     service.status = SERVICE_STATUS_CHOICES.QUEUED
-                    service.save()
-                    transaction.on_commit(lambda: start_service.delay(str(deploy_item.id)))
+                service.save()
 
-        except Service.DoesNotExist:
-            return Response({"error": _('Service not found or not owned by user.')}, status=status.HTTP_404_NOT_FOUND)
+                if apply_immediately:
+                    transaction.on_commit(
+                        lambda deploy_id=str(deploy_item.id): start_service.delay(deploy_id)
+                    )
+
+        except (Service.DoesNotExist, DjangoValidationError, ValueError, TypeError):
+            return Response({"error": _('Service not found or plan change is invalid.')}, status=status.HTTP_404_NOT_FOUND)
 
         return Response({"result": "success", "detail": _('Plan applied to target.')}, status=status.HTTP_202_ACCEPTED)
