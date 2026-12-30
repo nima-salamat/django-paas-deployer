@@ -94,13 +94,17 @@ def request_application_failure_cleanup(
                 "error_message", "cancel_requested", "updated_at",
             ])
 
+        # Lock Deploy + Service together, in the same join-lock shape used by
+        # deployment workers. Separate Deploy-then-Service locks can deadlock
+        # with workers that claim the pair in one SELECT FOR UPDATE statement.
         bindings = list(
             ApplicationInstanceService.objects
-            .select_for_update()
+            .select_related("deploy", "service")
+            .select_for_update(of=("deploy", "service"))
             .filter(instance_id=instance.pk)
         )
         for binding in bindings:
-            deploy = Deploy.objects.select_for_update().filter(pk=binding.deploy_id).first()
+            deploy = binding.deploy
             if deploy is not None:
                 failure_summary = str(instance.error_message or "A required Ready App service failed.").strip()
                 reason = (
@@ -147,11 +151,7 @@ def request_application_failure_cleanup(
                         "error_message", "updated_at",
                     ])
 
-            service = (
-                Service.objects.select_for_update()
-                .filter(pk=binding.service_id)
-                .first()
-            )
+            service = binding.service
             if service is None or already_cleaning:
                 continue
 

@@ -686,3 +686,17 @@ def test_event_outbox_does_not_lock_nullable_deployment_outer_join():
     assert ".select_for_update()" in locked_query
     assert "select_related" not in locked_query
 
+
+
+def test_ready_app_failure_cleanup_and_stop_callbacks_use_deployment_queue():
+    settings = (ROOT / "src" / "config" / "settings.py").read_text(encoding="utf-8")
+    tasks = (ROOT / "src" / "app_catalog" / "tasks.py").read_text(encoding="utf-8")
+
+    for task_name in (
+        "app_catalog.stop_failed_application_runtime",
+        "app_catalog.stop_application_runtime",
+        "app_catalog.advance_application_stop",
+        "app_catalog.application_stop_failed",
+    ):
+        assert f'"{task_name}": {{"queue": "deployments"}}' in settings
+        assert task_name in tasks

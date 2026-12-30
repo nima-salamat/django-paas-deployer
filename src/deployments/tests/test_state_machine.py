@@ -37,6 +37,12 @@ class TestServiceTransitions(unittest.TestCase):
     def test_deploying_to_failed(self):
         check_service_transition(SERVICE_DEPLOYING, SERVICE_FAILED)
 
+    def test_queued_to_stopping_for_failure_cleanup(self):
+        check_service_transition(SERVICE_QUEUED, SERVICE_STOPPING)
+
+    def test_deploying_to_stopping_for_failure_cleanup(self):
+        check_service_transition(SERVICE_DEPLOYING, SERVICE_STOPPING)
+
     def test_running_to_stopping(self):
         check_service_transition(SERVICE_RUNNING, SERVICE_STOPPING)
 
