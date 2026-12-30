@@ -130,3 +130,10 @@ Recent lifecycle hardening added these first-class production surfaces:
 Managed local-volume creation checks free space on the Docker daemon host, not on the Django/Celery container filesystem. The worker runs the pinned `DOCKER_STORAGE_PROBE_IMAGE` on the daemon, mounts the configured `DOCKER_HOST_STORAGE_PATH` (or DockerRootDir) read-only, and executes a fixed `statvfs` probe with networking disabled and all Linux capabilities dropped. Unqualified helper-image references follow `DOCKER_MIRROR` and are pulled on demand when absent from the daemon.
 
 The helper runs as root only **inside that short-lived isolated container** because DockerRootDir is commonly not searchable by arbitrary non-root UIDs. It is not privileged, has no writable host mount, and does not share the host PID or network namespace. If a daemon/user-namespace/MAC policy still blocks the mount, the deployment event includes the original probe exception under `probe_error`; unknown host capacity remains fail-closed rather than silently allocating persistent data without a capacity check.
+
+
+## Docker storage preflight
+
+Managed local-volume creation checks free capacity on the Docker daemon host, not inside the Django/Celery container. The worker runs the pinned `DOCKER_STORAGE_PROBE_IMAGE` on that daemon, read-only mounts DockerRootDir (or the operator-configured `DOCKER_HOST_STORAGE_PATH`), and executes a fixed `statvfs` probe. Unqualified helper image references follow `DOCKER_MIRROR` and are pulled on demand when missing.
+
+The helper runs as UID 0 **inside the short-lived isolated container** because DockerRootDir is commonly not searchable by an arbitrary non-root UID. It is not a privileged container: all Linux capabilities are dropped, it has no network, a read-only root filesystem, no-new-privileges, and no writable host mount. If user-namespace remapping or host MAC policy still blocks the mount, the deployment event includes the original probe exception under `probe_error`. Unknown capacity remains fail-closed rather than silently creating persistent storage without a verified host-space check.
