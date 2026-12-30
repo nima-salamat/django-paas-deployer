@@ -132,9 +132,10 @@ TABLE_REGISTRY: Dict[str, dict] = {
     "auth_users.Invite": {
         "label": "Invites",
         "deletable": True,
-        # Invite tokens are bearer capabilities; search by their label only.
+        # Invite tokens are bearer capabilities; search and display only labels.
         "search_fields": ["label"],
         "sensitive_fields": {"token"},
+        "fk_label_fields": ["label"],
         "per_page": 25,
     },
 
@@ -345,6 +346,20 @@ def _serialize_row(instance, cfg) -> dict:
                     display_values[field.name] = _(str(display_value)) if display_value is not None else None
             if _is_sensitive(field, cfg):
                 data[field.name] = "***REDACTED***" if value not in (None, "") else value
+            elif field.is_relation and not field.many_to_many and not field.one_to_many:
+                if value is None:
+                    data[field.name] = None
+                else:
+                    related_key = (
+                        f"{value._meta.app_label}.{value._meta.object_name}"
+                    )
+                    related_cfg = TABLE_REGISTRY.get(related_key, {})
+                    # Never serialize a related instance with its model's __str__:
+                    # that method may contain credentials, OTPs, or invite tokens.
+                    data[field.name] = {
+                        "pk": value.pk,
+                        "str": _safe_fk_label(value, related_cfg),
+                    }
             else:
                 data[field.name] = _serialize_value(value)
         except Exception as exc:
@@ -380,7 +395,16 @@ def _resolve_search_field(Model, field_path: str, cfg: dict):
             terminal_field = current_model._meta.get_field(part)
             if terminal_field.is_relation and terminal_field.related_model:
                 current_model = terminal_field.related_model
-        if terminal_field is None or _is_sensitive(terminal_field, cfg):
+        related_key = (
+            f"{current_model._meta.app_label}."
+            f"{current_model._meta.object_name}"
+        )
+        related_cfg = TABLE_REGISTRY.get(related_key, {})
+        if (
+            terminal_field is None
+            or _is_sensitive(terminal_field, cfg)
+            or _is_sensitive(terminal_field, related_cfg)
+        ):
             return None
         return terminal_field
     except Exception:
