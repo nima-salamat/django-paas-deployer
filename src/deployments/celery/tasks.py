@@ -1670,11 +1670,14 @@ def _run_db_deploy_locked(self, deploy_id: str | int, force_reinit: bool = False
             )
             raise self.retry(exc=exc)
 
+        exception_details = dict(getattr(exc, "details", {}) or {})
+        exception_details.setdefault("error", str(exc))
+        exception_details.setdefault("exception_type", type(exc).__name__)
         _mark_failure(
             deploy, service,
             str(exc) or "Unexpected error during database deployment.",
             stage=getattr(exc, "stage", "deployment_failed"),
-            details={"error": str(exc)}, tb=tb, task_id=str(self.request.id),
+            details=exception_details, tb=tb, task_id=str(self.request.id),
         )
         return
 

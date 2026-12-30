@@ -2,6 +2,7 @@ import logging
 import os
 import json
 import uuid
+import threading
 
 import docker
 
@@ -23,6 +24,9 @@ logger = logging.getLogger(__name__)
 # Minimum free space (MB) that must remain on the Docker root filesystem
 # after allocating a new volume. Prevents the host from filling up.
 _MIN_FREE_AFTER_MB = 512
+
+# Keep the latest probe failure per worker thread for structured deployment logs.
+_SPACE_CHECK_DIAGNOSTICS = threading.local()
 
 
 class Volume(Client):
@@ -154,7 +158,9 @@ class Volume(Client):
         daemon. The client process filesystem is never used as a proxy.
         """
         root = "<unresolved>"
+        image = "<unresolved>"
         probe = None
+        _SPACE_CHECK_DIAGNOSTICS.last_error = None
         try:
             from django.conf import settings
             from .client_manager import Client as _C
@@ -169,6 +175,14 @@ class Volume(Client):
             ).strip()
             if not root or not image:
                 raise RuntimeError("Docker storage path or probe image is not configured.")
+
+            # Docker's create-container API does not pull a missing image.
+            # Provision the configured helper on this same daemon first.
+            try:
+                client.images.get(image)
+            except docker.errors.ImageNotFound:
+                logger.info("Pulling Docker storage preflight image '%s'.", image)
+                client.images.pull(image)
 
             run_id = uuid.uuid4().hex
             probe = client.containers.create(
@@ -205,14 +219,23 @@ class Volume(Client):
             needed = int(required_mb) + _MIN_FREE_AFTER_MB
             return free_mb >= needed, free_mb
         except Exception as exc:
+            diagnostic = {
+                "exception_type": type(exc).__name__,
+                "error": str(exc)[:1000],
+                "docker_storage_path": root,
+                "probe_image": image,
+                "docker_host": str(os.environ.get("DOCKER_HOST") or "default"),
+                "configured_storage_path": bool(os.environ.get("DOCKER_HOST_STORAGE_PATH", "").strip()),
+            }
+            _SPACE_CHECK_DIAGNOSTICS.last_error = diagnostic
             logger.warning(
-                "Docker-daemon host disk-space check failed for path '%s': %s",
+                "Docker-daemon host disk-space check failed for path '%s' using probe image '%s': %s",
                 root,
+                image,
                 exc,
+                exc_info=True,
             )
-            # Storage safety cannot be proven when the Docker root filesystem
-            # cannot be inspected. Do not silently proceed with a persistent
-            # volume whose host capacity is unknown.
+            # Unknown capacity remains a fail-closed condition.
             return False, -1
         finally:
             if probe is not None:
@@ -235,7 +258,9 @@ class Volume(Client):
                 details={"volume": self.name},
             )
         opts = self._options()
-        # Pre-flight space check (non-fatal when size_mb is unknown)
+        # Unknown host capacity remains fail-closed, with the actual daemon
+        # probe error attached to the deployment event.
+        _SPACE_CHECK_DIAGNOSTICS.last_error = None
         ok, free_mb = self.check_host_space(self.size_mb)
         if not ok:
             if free_mb < 0:
@@ -248,6 +273,7 @@ class Volume(Client):
                         "min_reserve_mb": _MIN_FREE_AFTER_MB,
                         "check": "unavailable",
                         "filesystem": "docker-daemon-host",
+                        "probe_error": getattr(_SPACE_CHECK_DIAGNOSTICS, "last_error", None),
                     },
                 )
             raise VolumeError(

@@ -43,6 +43,7 @@ def test_check_host_space_probes_daemon_filesystem(monkeypatch, daemon_root, cli
 
     client = SimpleNamespace(
         info=lambda: {"DockerRootDir": daemon_root, "OperatingSystem": client_os},
+        images=SimpleNamespace(get=lambda image: object()),
         containers=Containers(),
     )
     monkeypatch.setattr(client_manager, "Client", lambda: SimpleNamespace(client=client))
@@ -66,12 +67,14 @@ def test_check_host_space_fails_closed_and_cleans_probe_when_measurement_fails(m
     probe.start.side_effect = RuntimeError("daemon mount denied")
     client = SimpleNamespace(
         info=lambda: {"DockerRootDir": "/var/lib/docker"},
+        images=SimpleNamespace(get=lambda image: object()),
         containers=SimpleNamespace(create=lambda **kwargs: probe),
     )
     monkeypatch.setattr(client_manager, "Client", lambda: SimpleNamespace(client=client))
 
     assert volume_manager.Volume.check_host_space(required_mb=1) == (False, -1)
     probe.remove.assert_called_once_with(force=True)
+    assert volume_manager._SPACE_CHECK_DIAGNOSTICS.last_error["error"] == "daemon mount denied"
 
 
 def test_volume_creation_labels_stable_owner_and_test_run(monkeypatch):
@@ -408,3 +411,38 @@ def test_compose_workers_do_not_pass_a_container_mountpoint_as_daemon_storage_pa
     # client.info() unless an operator explicitly configures a daemon path.
     assert "/var/lib/docker:/host-docker-root:ro" not in compose
     assert "DOCKER_HOST_STORAGE_PATH: /host-docker-root" not in compose
+
+
+def test_check_host_space_pulls_missing_probe_image_before_container_create(monkeypatch):
+    image = "registry.example.test/python:3.11-slim"
+
+    class Probe:
+        def start(self):
+            return None
+
+        def wait(self, timeout):
+            return {"StatusCode": 0}
+
+        def logs(self, **kwargs):
+            return json.dumps({"free_bytes": 2 * 1024 * 1024 * 1024}).encode()
+
+        def remove(self, **kwargs):
+            return None
+
+    images = Mock()
+    images.get.side_effect = docker.errors.ImageNotFound("probe image missing")
+    images.pull.return_value = object()
+    client = SimpleNamespace(
+        info=lambda: {"DockerRootDir": "/var/lib/docker"},
+        images=images,
+        containers=SimpleNamespace(create=lambda **kwargs: Probe()),
+    )
+    monkeypatch.setattr(client_manager, "Client", lambda: SimpleNamespace(client=client))
+    from django.conf import settings
+    monkeypatch.setattr(settings, "DOCKER_STORAGE_PROBE_IMAGE", image, raising=False)
+
+    ok, free_mb = volume_manager.Volume.check_host_space(required_mb=1024)
+
+    assert (ok, free_mb) == (True, 2048)
+    images.get.assert_called_once_with(image)
+    images.pull.assert_called_once_with(image)

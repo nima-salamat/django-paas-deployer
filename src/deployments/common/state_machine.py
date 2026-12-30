@@ -100,7 +100,10 @@ SERVICE_TRANSITIONS: FrozenSet[tuple[str | None, str]] = frozenset({
     (SERVICE_DEPLOYING, SERVICE_STOPPED),  # deploy failed but container cleaned
     (SERVICE_RUNNING, SERVICE_FAILED),     # runtime failure (OOM/exit) after activation
 
-    # Stop lifecycle
+    # Stop lifecycle. A cancelled in-flight deploy may already have created
+    # partial resources, so queued/deploying services must be stoppable too.
+    (SERVICE_QUEUED, SERVICE_STOPPING),
+    (SERVICE_DEPLOYING, SERVICE_STOPPING),
     (SERVICE_RUNNING, SERVICE_STOPPING),
     (SERVICE_FAILED, SERVICE_STOPPING),    # operator stops a failed service
     (SERVICE_STOPPING, SERVICE_STOPPED),

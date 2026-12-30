@@ -86,6 +86,8 @@ class ServiceStateManager:
             ) from exc
 
         allowed = (
+            SERVICE_STATUS_CHOICES.QUEUED,     # cancelled before worker execution
+            SERVICE_STATUS_CHOICES.DEPLOYING,  # partial runtime may already exist
             SERVICE_STATUS_CHOICES.RUNNING,
             SERVICE_STATUS_CHOICES.FAILED,
             SERVICE_STATUS_CHOICES.SUCCEEDED,  # legacy alias
