@@ -129,7 +129,7 @@ TABLE_REGISTRY: Dict[str, dict] = {
         "fk_label_fields": ["user__username", "purpose"],
         "per_page": 25,
     },
-    "auth_users.Invite": {
+    "auth_users.InviteLink": {
         "label": "Invites",
         "deletable": True,
         # Invite tokens are bearer capabilities; search and display only labels.
