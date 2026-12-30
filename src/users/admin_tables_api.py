@@ -509,9 +509,13 @@ class AdminTableRowsView(APIView):
         q = (request.query_params.get("q") or "").strip()
         qs = _apply_search(qs, cfg, q)
 
-        per_page = int(request.query_params.get("page_size") or cfg.get("per_page", 25))
+        raw_page_size = request.query_params.get("page_size")
+        try:
+            per_page = int(raw_page_size) if raw_page_size else int(cfg.get("per_page", 25))
+        except (TypeError, ValueError):
+            return err(_("page_size must be an integer."), status.HTTP_400_BAD_REQUEST)
         per_page = max(1, min(per_page, 100))
-        page_num = int(request.query_params.get("page") or 1)
+        page_num = request.query_params.get("page") or 1
 
         paginator = Paginator(qs, per_page)
         try:
