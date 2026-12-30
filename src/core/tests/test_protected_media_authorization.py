@@ -31,6 +31,25 @@ class ProtectedMediaAuthorizationTests(TestCase):
         force_authenticate(request, user=user)
         return ProtectedMediaView.as_view()(request, path=relative_path, media_prefix=prefix)
 
+    def test_invalid_authorization_header_falls_back_to_valid_query_token(self):
+        from auth_users.services import issue_tokens_for_user
+
+        profile = Profile.objects.create(
+            user=self.owner,
+            image=SimpleUploadedFile("query-token-avatar.jpg", b"private-image"),
+        )
+        tokens = issue_tokens_for_user(self.owner)
+        request = self.factory.get(
+            f"/media/{profile.image.name}?token={tokens['access']}",
+            HTTP_AUTHORIZATION="Bearer expired-or-malformed-token",
+        )
+        response = ProtectedMediaView.as_view()(
+            request,
+            path=profile.image.name.split("/", 1)[1],
+            media_prefix="images/",
+        )
+        self.assertEqual(response.status_code, 200)
+
     def test_profile_photo_respects_profile_privacy(self):
         ProfilePhotoPrivacy.objects.create(user=self.owner, scope=ProfilePhotoPrivacy.Scope.NOBODY)
         profile = Profile.objects.create(
