@@ -154,6 +154,7 @@ class ApplicationTaskDispatchTests(TestCase):
             lifecycle_generation=6,
             deploy_started=None,
             task_id="",
+            save=lambda **kwargs: None,
         )
         binding = SimpleNamespace(
             service=service,
