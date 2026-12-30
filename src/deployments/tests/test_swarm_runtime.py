@@ -12,8 +12,8 @@ from deployments.core.swarm import (
     _external_service_matches,
     compile_compose_service,
     _process_resource_limits,
-    _validate_replicas,
 )
+from deployments.core.swarm_compiler import _validate_replicas
 from deployments.core.types import DeploymentConfig, NetworkSpec, EndpointSpec, VolumeSpec
 
 
