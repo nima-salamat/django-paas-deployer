@@ -16,6 +16,25 @@ from auth_users.session_auth import resolve_session
 logger = logging.getLogger(__name__)
 
 
+def _user_can_view_deploy_events(user, deploy) -> bool:
+    """Match the deployment event socket to the REST deploy-log permission."""
+    if user is None or deploy is None:
+        return False
+    if str(getattr(deploy.service, "user_id", None)) == str(user.id):
+        return True
+    if getattr(user, "is_superuser", False):
+        return True
+
+    from services.api.sharing import user_can_access_service
+
+    allowed, _share = user_can_access_service(
+        deploy.service,
+        user,
+        action="can_view_deploy_logs",
+    )
+    return bool(allowed)
+
+
 class DeploymentConsumer(AsyncJsonWebsocketConsumer):
     """
     Live deployment events for one Deploy row.
@@ -133,16 +152,12 @@ class DeploymentConsumer(AsyncJsonWebsocketConsumer):
         except Exception:
             return False
 
-        owner_id = getattr(deploy.service, "user_id", None)
-        if owner_id is not None and int(owner_id) == int(user_id):
-            return True
-
         User = get_user_model()
         try:
             user = User.objects.get(pk=user_id)
-            return bool(getattr(user, "is_superuser", False))
         except User.DoesNotExist:
             return False
+        return _user_can_view_deploy_events(user, deploy)
 
     @database_sync_to_async
     def _bootstrap_snapshot(self) -> dict:
