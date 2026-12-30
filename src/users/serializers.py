@@ -80,7 +80,7 @@ class GetUserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ["id", "username", "email", "phone_number", "theme", "language", "email_verified", "phone_number_verified", "color", "birthdate", "has_password", "is_staff", "is_superuser"]
+        fields = ["id", "username", "email", "phone_number", "theme", "language", "email_verified", "phone_number_verified", "color", "birthdate", "balance", "has_password", "is_staff", "is_superuser"]
         extra_kwargs = {
             "id" : {"read_only": True},
             "username": {"read_only": True},
@@ -92,6 +92,7 @@ class GetUserSerializer(serializers.ModelSerializer):
             "email_verified": {"read_only": True},
             "email_verified": {"read_only": True},
             "birthdate": {"read_only": True},
+            "balance": {"read_only": True},
         }
 
     def get_has_password(self, obj):

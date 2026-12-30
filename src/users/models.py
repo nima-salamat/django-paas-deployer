@@ -106,6 +106,37 @@ class User(AbstractBaseUser, PermissionsMixin):
 
 
 
+class AccountBalanceAdjustment(models.Model):
+    """Auditable manual account-credit change performed by an administrator."""
+
+    user = models.ForeignKey(
+        "users.User",
+        related_name="balance_adjustments",
+        on_delete=models.CASCADE,
+    )
+    actor = models.ForeignKey(
+        "users.User",
+        related_name="balance_adjustments_performed",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+    )
+    delta = models.DecimalField(max_digits=14, decimal_places=3)
+    balance_before = models.DecimalField(max_digits=14, decimal_places=3)
+    balance_after = models.DecimalField(max_digits=14, decimal_places=3)
+    reason = models.CharField(max_length=500)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        indexes = [
+            models.Index(fields=("user", "created_at"), name="user_balance_adj_time_idx"),
+        ]
+
+    def __str__(self):
+        return f"Credit adjustment {self.delta} for user {self.user_id}"
+
+
 class Receipt(models.Model):
     user = models.ForeignKey(User, verbose_name=_("User Receipt"),on_delete=models.CASCADE, related_name="receipts", related_query_name="receipt")
     amount = models.DecimalField(_("Amount"), max_digits=11, decimal_places=3)

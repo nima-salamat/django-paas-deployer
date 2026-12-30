@@ -24,6 +24,8 @@ New permission codes
 from __future__ import annotations
 
 from django.contrib.auth import get_user_model
+from decimal import Decimal, InvalidOperation
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.translation import gettext as _
@@ -34,7 +36,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from auth_users.authentication import SessionJWTAuthentication as JWTAuthentication
 
-from .models import Rule, Profile
+from .models import Rule, Profile, AccountBalanceAdjustment
 from auth_users.models import LoginSettings, UserSession
 from auth_users.device_metadata import device_descriptor
 from auth_users.session_auth import invalidate_all_sessions, invalidate_session
@@ -429,6 +431,19 @@ class AdminUserDetailAPIView(APIView):
 
         # ─── Normal path (users.create / users.manage) ────────────────────────
 
+        # ---- Username: identity changes require full users.manage ----
+        if "username" in data:
+            if not can_manage:
+                return err("Missing permission users.manage to change username", status.HTTP_403_FORBIDDEN)
+            username = str(data.get("username") or "").strip()
+            if not username:
+                return err("username cannot be empty")
+            if len(username) > 32:
+                return err("username must be 32 characters or fewer")
+            if User.objects.filter(username__iexact=username).exclude(pk=u.pk).exists():
+                return err("username already exists")
+            u.username = username
+
         # ---- Fields everyone with users.create OR users.manage can edit ----
         if "email" in data:
             u.email = (data.get("email") or "").strip() or None
@@ -484,6 +499,11 @@ class AdminUserDetailAPIView(APIView):
             clean = [r for r in data["rules"] if r in KNOWN_PERMISSIONS]
             Rule.objects.update_or_create(user=u, defaults={"rules": clean})
 
+        try:
+            from core.app_cache import invalidate_all_users_admin
+            invalidate_all_users_admin()
+        except Exception:
+            pass
         return ok("Updated", data=serialize_user(u))
 
     def delete(self, request, pk):
@@ -916,3 +936,108 @@ class AdminProfileReorderAPIView(APIView):
 
         qs = Profile.objects.filter(user=u).order_by("order", "id")
         return ok("Reordered", data={"profiles": [_serialize_profile(p) for p in qs]})
+
+
+
+class AdminUserBalanceAPIView(APIView):
+    """
+    GET  /api/users/admin/users/<pk>/balance/  → current balance + recent adjustments
+    POST /api/users/admin/users/<pk>/balance/  → set an absolute balance with a reason
+
+    Balance mutations are serialized with runtime billing and payment top-ups by
+    locking the User row, and every actual change is recorded in an immutable ledger.
+    """
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated, HasAdminRule]
+    required_rule = "users.manage"
+
+    def _get_target(self, pk):
+        try:
+            return User.objects.get(pk=pk), None
+        except User.DoesNotExist:
+            return None, err("User not found", status.HTTP_404_NOT_FOUND)
+
+    def get(self, request, pk):
+        user, error = self._get_target(pk)
+        if error:
+            return error
+        rows = AccountBalanceAdjustment.objects.filter(user=user).select_related("actor").order_by("-created_at")[:20]
+        return ok(data={
+            "balance": str(user.balance),
+            "history": [
+                {
+                    "id": row.id,
+                    "delta": str(row.delta),
+                    "balance_before": str(row.balance_before),
+                    "balance_after": str(row.balance_after),
+                    "reason": row.reason,
+                    "actor": row.actor.username if row.actor else None,
+                    "created_at": row.created_at.isoformat(),
+                }
+                for row in rows
+            ],
+        })
+
+    def post(self, request, pk):
+        raw_balance = request.data.get("balance")
+        reason = str(request.data.get("reason") or "").strip()
+        if raw_balance is None or isinstance(raw_balance, bool):
+            return err("balance is required and must be a decimal number")
+        if not reason:
+            return err("A reason is required for every balance adjustment")
+        if len(reason) > 500:
+            return err("reason must be 500 characters or fewer")
+
+        try:
+            requested_balance = Decimal(str(raw_balance))
+        except (InvalidOperation, TypeError, ValueError):
+            return err("balance must be a valid decimal number")
+        if not requested_balance.is_finite():
+            return err("balance must be finite")
+        try:
+            normalized_balance = requested_balance.quantize(Decimal("0.001"))
+        except InvalidOperation:
+            return err("balance has too many digits")
+        if normalized_balance != requested_balance:
+            return err("balance supports at most 3 decimal places")
+        if abs(normalized_balance) > Decimal("99999999.999"):
+            return err("balance exceeds the supported account range")
+
+        with transaction.atomic():
+            try:
+                user = User.objects.select_for_update().get(pk=pk)
+            except User.DoesNotExist:
+                return err("User not found", status.HTTP_404_NOT_FOUND)
+
+            before = Decimal(str(user.balance or 0)).quantize(Decimal("0.001"))
+            after = normalized_balance
+            delta = after - before
+            if delta == 0:
+                return ok("Balance is unchanged", data={"balance": str(before), "delta": "0.000"})
+
+            user.balance = after
+            user.save(update_fields=["balance"])
+            adjustment = AccountBalanceAdjustment.objects.create(
+                user=user,
+                actor=request.user,
+                delta=delta,
+                balance_before=before,
+                balance_after=after,
+                reason=reason,
+            )
+
+        try:
+            from core.app_cache import invalidate_all_users_admin
+            invalidate_all_users_admin()
+        except Exception:
+            pass
+
+        return ok(
+            "Balance updated",
+            data={
+                "balance": str(after),
+                "delta": str(delta),
+                "adjustment_id": adjustment.id,
+                "reason": adjustment.reason,
+            },
+        )

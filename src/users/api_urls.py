@@ -26,6 +26,7 @@ urlpatterns = [
     path("admin/me/permissions/", admin_apis.MePermissionsAPIView.as_view(), name="admin_me_permissions"),
     path("admin/users/", admin_apis.AdminUserListAPIView.as_view(), name="admin_users"),
     path("admin/users/<int:pk>/", admin_apis.AdminUserDetailAPIView.as_view(), name="admin_user_detail"),
+    path("admin/users/<int:pk>/balance/", admin_apis.AdminUserBalanceAPIView.as_view(), name="admin_user_balance"),
     path("admin/users/<int:pk>/rules/", admin_apis.AdminUserRulesAPIView.as_view(), name="admin_user_rules"),
     path("admin/users/<int:pk>/sessions/", admin_apis.AdminUserSessionListAPIView.as_view(), name="admin_user_sessions"),
     path("admin/users/<int:pk>/sessions/logout-all/", admin_apis.AdminUserSessionLogoutAllAPIView.as_view(), name="admin_user_sessions_logout_all"),

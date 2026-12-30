@@ -6,6 +6,7 @@ from rest_framework.routers import DefaultRouter
 from .api.shell import shell_info_apiview, shell_catalog_apiview, shell_create_apiview, shell_replace_apiview, shell_command_apiview, shell_close_apiview, shell_file_apiview, shell_download_apiview, shell_tree_apiview, shell_tree_meta_apiview, shell_audit_apiview, shell_audit_export_apiview, shell_history_apiview, shell_env_apiview, shell_health_apiview
 
 from services.api.runtime import service_logs_apiview, service_logs_export_apiview
+from services.api.billing_usage import BillingUsageAPIView
 from services.api.configuration import (
     ServiceConfigurationAPIView,
     ServiceEnvironmentAPIView,
@@ -72,6 +73,7 @@ urlpatterns = (
     router.urls
     + admin_router.urls
     + [
+        path("billing/usage/", BillingUsageAPIView.as_view(), name="billing_usage"),
         path("start_service/", start_service_apiview, name="start_service"),
         path("stop_service/", stop_service_apiview, name="stop_service"),
         path("restart_service/", restart_service_apiview, name="restart_service"),
