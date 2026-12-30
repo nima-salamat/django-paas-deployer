@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 from django.http import FileResponse, Http404, HttpResponseRedirect
 from django.urls import reverse
 from rest_framework.views import APIView
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.authentication import SessionAuthentication
 from auth_users.authentication import SessionJWTAuthentication as JWTAuthentication
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
@@ -70,6 +70,12 @@ class DeploymentDownloadAPIView(APIView):
 
 
 class ProtectedMediaView(APIView):
+    # JWT header/query parsing is manual so an expired header cannot prevent a
+    # valid query token from being tried. SessionAuthentication is retained as
+    # an optional browser-cookie fallback for deployments that use Django sessions.
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [AllowAny]
+
     """Serve media files from MEDIA_ROOT with session-bound JWT auth.
 
     Accepts Authorization: Bearer <token> header OR ?token=<token> query.
@@ -94,8 +100,11 @@ class ProtectedMediaView(APIView):
         auth = request.META.get("HTTP_AUTHORIZATION", "")
         if auth.startswith("Bearer "):
             tok = auth[7:].strip()
-            return resolve_user_from_access_token(tok)
-        # 2. ?token= query
+            user = resolve_user_from_access_token(tok)
+            if user:
+                return user
+        # 2. ?token= query. An invalid/stale header must not mask a valid
+        # query credential used by browser media elements.
         tok = request.GET.get("token")
         if tok:
             return resolve_user_from_access_token(tok)
