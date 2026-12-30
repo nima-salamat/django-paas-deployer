@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+from tempfile import TemporaryDirectory
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from django.urls import reverse
+from rest_framework.test import APIRequestFactory, force_authenticate
+
+from core.apis import ProtectedMediaView
+from messenger.models import Conversation, ConversationParticipant, MessageAttachment, ProfilePhotoPrivacy
+from tickets.models import Department, Ticket, TicketAttachment
+from users.models import Profile, User
+
+
+class ProtectedMediaAuthorizationTests(TestCase):
+    def setUp(self):
+        self.media_dir = TemporaryDirectory()
+        self.addCleanup(self.media_dir.cleanup)
+        settings_override = override_settings(MEDIA_ROOT=self.media_dir.name)
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+        self.factory = APIRequestFactory()
+        self.owner = User.objects.create_user(username="media-owner", email="media-owner@example.test", password="password123")
+        self.other = User.objects.create_user(username="media-other", email="media-other@example.test", password="password123")
+
+    def request_media(self, user, stored_path):
+        prefix, relative_path = stored_path.split("/", 1)
+        prefix += "/"
+        request = self.factory.get(f"/media/{stored_path}")
+        force_authenticate(request, user=user)
+        return ProtectedMediaView.as_view()(request, path=relative_path, media_prefix=prefix)
+
+    def test_profile_photo_respects_profile_privacy(self):
+        ProfilePhotoPrivacy.objects.create(user=self.owner, scope=ProfilePhotoPrivacy.Scope.NOBODY)
+        profile = Profile.objects.create(
+            user=self.owner,
+            image=SimpleUploadedFile("private-avatar.jpg", b"private-image"),
+        )
+        self.assertEqual(self.request_media(self.other, profile.image.name).status_code, 404)
+        self.assertEqual(self.request_media(self.owner, profile.image.name).status_code, 200)
+
+    def test_ticket_media_uses_canonical_object_authorized_download(self):
+        department = Department.objects.create(name="Media authorization")
+        ticket = Ticket.objects.create(user=self.owner, department=department, subject="Private attachment")
+        attachment = TicketAttachment.objects.create(
+            ticket=ticket,
+            uploaded_by=self.owner,
+            file=SimpleUploadedFile("evidence.txt", b"private-ticket-file"),
+            original_filename="evidence.txt",
+        )
+        denied = self.request_media(self.other, attachment.file.name)
+        allowed = self.request_media(self.owner, attachment.file.name)
+        self.assertEqual(denied.status_code, 404)
+        self.assertEqual(allowed.status_code, 302)
+        self.assertEqual(allowed["Location"], reverse("ticket-attachment-download", kwargs={"pk": attachment.pk}))
+        self.assertEqual(allowed["Cache-Control"], "no-store")
+
+    def test_messenger_media_requires_membership_and_redirects_to_canonical_download(self):
+        conversation = Conversation.objects.create(
+            type=Conversation.Type.GROUP,
+            title="Private media group",
+            created_by=self.owner,
+        )
+        ConversationParticipant.objects.create(
+            conversation=conversation,
+            user=self.owner,
+            role=ConversationParticipant.Role.OWNER,
+        )
+        attachment = MessageAttachment.objects.create(
+            conversation=conversation,
+            uploaded_by=self.owner,
+            file=SimpleUploadedFile("private.txt", b"private-message-file"),
+            original_filename="private.txt",
+        )
+        denied = self.request_media(self.other, attachment.file.name)
+        allowed = self.request_media(self.owner, attachment.file.name)
+        self.assertEqual(denied.status_code, 404)
+        self.assertEqual(allowed.status_code, 302)
+        self.assertEqual(allowed["Location"], reverse("messenger-attachment-download", kwargs={"pk": attachment.pk}))
+
+    def test_group_avatar_is_visible_only_to_members_or_public_group_viewers(self):
+        conversation = Conversation.objects.create(
+            type=Conversation.Type.GROUP,
+            title="Private avatar group",
+            created_by=self.owner,
+            avatar=SimpleUploadedFile("group-avatar.png", b"group-avatar"),
+        )
+        self.assertEqual(self.request_media(self.other, conversation.avatar.name).status_code, 404)
+        ConversationParticipant.objects.create(
+            conversation=conversation,
+            user=self.owner,
+            role=ConversationParticipant.Role.OWNER,
+        )
+        self.assertEqual(self.request_media(self.owner, conversation.avatar.name).status_code, 200)
+        conversation.is_public = True
+        conversation.save(update_fields=["is_public"])
+        self.assertEqual(self.request_media(self.other, conversation.avatar.name).status_code, 200)
