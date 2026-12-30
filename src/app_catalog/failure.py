@@ -102,10 +102,11 @@ def request_application_failure_cleanup(
         for binding in bindings:
             deploy = Deploy.objects.select_for_update().filter(pk=binding.deploy_id).first()
             if deploy is not None:
+                failure_summary = str(instance.error_message or "A required Ready App service failed.").strip()
                 reason = (
-                    "Deployment cancelled because a required service in the "
-                    "owning Ready App failed."
-                )
+                    "Deployment cancelled because the owning Ready App failed: "
+                    f"{failure_summary}"
+                )[:500]
                 if deploy.status == DeploymentStatusChoices.PENDING:
                     StateManager.transition_deploy_system_terminal(
                         deploy.pk,

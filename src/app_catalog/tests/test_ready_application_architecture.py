@@ -293,12 +293,19 @@ class ReadyApplicationArchitectureTests(TestCase):
         sibling.deploy.save(update_fields=['status', 'updated_at'])
         instance.status = ApplicationStatus.DEPLOYING
         instance.save(update_fields=['status', 'updated_at'])
-        ApplicationStackExecutor(str(instance.pk))._reconcile_terminal(instance, ApplicationStackExecutor(str(instance.pk))._load()[1])
+        with self.captureOnCommitCallbacks(execute=False):
+            ApplicationStackExecutor(str(instance.pk))._reconcile_terminal(
+                instance,
+                ApplicationStackExecutor(str(instance.pk))._load()[1],
+            )
         instance.refresh_from_db()
         sibling.deploy.refresh_from_db()
-        assert instance.status == ApplicationStatus.FAILED
+        assert instance.status == ApplicationStatus.STOPPING
+        assert instance.runtime_operation == "failure"
+        assert instance.stage == "failure_cleanup"
+        assert instance.error_code == "APPLICATION_SERVICE_DEPLOYMENT_FAILED"
         assert sibling.deploy.status == DeploymentStatusChoices.CANCELLED
-        assert "required application service 'postgres' failed" in sibling.deploy.status_message
+        assert "postgres: database failed" in sibling.deploy.status_message
         assert sibling.deploy.error_message == ""
 
     def test_unrelated_integrity_error_is_not_a_name_conflict(self):
