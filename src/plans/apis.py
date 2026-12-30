@@ -154,23 +154,27 @@ class PlanAdminViewSet(ViewSet):
         )
 
     def destroy(self, request, pk=None):
+        from django.db import transaction
+        from services.models import Service
+
         try:
-            plan = Plan.objects.get(pk=pk)
+            with transaction.atomic():
+                # Lock the referenced plan while checking assignments. This
+                # prevents a concurrent service from attaching it between the
+                # existence check and deletion.
+                plan = Plan.objects.select_for_update().get(pk=pk)
+                if Service.objects.filter(plan=plan).exists():
+                    return Response(
+                        {
+                            "success": False,
+                            "message": _("Cannot delete: plan is still assigned to one or more services."),
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                plan.delete()
         except Plan.DoesNotExist:
             return Response({"error": _("Not found.")}, status=status.HTTP_404_NOT_FOUND)
-        try:
-            from services.models import Service
-            if Service.objects.filter(plan=plan).exists():
-                return Response(
-                    {
-                        "success": False,
-                        "message": _("Cannot delete: plan is still assigned to one or more services."),
-                    },
-                    status=status.HTTP_409_CONFLICT,
-                )
-        except Exception:
-            pass
-        plan.delete()
+
         try:
             from core.app_cache import invalidate_all_plans
             invalidate_all_plans()
