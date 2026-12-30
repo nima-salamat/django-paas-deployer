@@ -182,13 +182,18 @@ class Volume(Client):
             mirror = str(os.environ.get("DOCKER_MIRROR", "docker.io") or "docker.io").strip()
             mirror = mirror.removeprefix("https://").removeprefix("http://").rstrip("/")
             if mirror and mirror != "docker.io":
-                first_component = image.split("@", 1)[0].split("/", 1)[0]
+                image_without_digest = image.split("@", 1)[0]
+                has_path = "/" in image_without_digest
+                first_component = image_without_digest.split("/", 1)[0]
                 if first_component in {"docker.io", "index.docker.io"}:
                     image_path = image.split("/", 1)[1] if "/" in image else ""
                     if image_path.startswith("library/"):
                         image_path = image_path[len("library/"):]
                     image = f"{mirror}/{image_path}"
-                elif not ("." in first_component or ":" in first_component or first_component == "localhost"):
+                elif (
+                    not has_path
+                    or not ("." in first_component or ":" in first_component or first_component == "localhost")
+                ):
                     image = f"{mirror}/{image}"
 
             # Docker's create-container API does not pull a missing image.
