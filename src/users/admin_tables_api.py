@@ -123,14 +123,18 @@ TABLE_REGISTRY: Dict[str, dict] = {
     "auth_users.AuthCode": {
         "label": "Auth codes (OTP)",
         "deletable": True,
-        "search_fields": ["user__username", "contact", "code"],
+        # OTPs are credentials, never searchable or displayable in the table browser.
+        "sensitive_fields": {"code"},
+        "search_fields": ["user__username", "contact"],
+        "fk_label_fields": ["user__username", "purpose"],
         "per_page": 25,
     },
     "auth_users.Invite": {
         "label": "Invites",
         "deletable": True,
-        "search_fields": ["label", "token"],
-        "sensitive_fields": {"token"} if False else set(),
+        # Invite tokens are bearer capabilities; search by their label only.
+        "search_fields": ["label"],
+        "sensitive_fields": {"token"},
         "per_page": 25,
     },
 
@@ -356,11 +360,51 @@ def _apply_search(qs, cfg, q):
     if not q or not cfg.get("search_fields"):
         return qs
     from django.db.models import Q
+
     q_obj = Q()
+    model = qs.model
     for fname in cfg["search_fields"]:
-        # Build nested lookup "__icontains"
+        # Never turn a sensitive credential field into a search oracle.
+        if _resolve_search_field(model, fname, cfg) is None:
+            continue
         q_obj |= Q(**{f"{fname}__icontains": q})
-    return qs.filter(q_obj)
+    return qs.filter(q_obj) if q_obj else qs.none()
+
+
+def _resolve_search_field(Model, field_path: str, cfg: dict):
+    """Resolve a registered search path and reject sensitive terminal fields."""
+    current_model = Model
+    terminal_field = None
+    try:
+        for part in str(field_path or "").split("__"):
+            terminal_field = current_model._meta.get_field(part)
+            if terminal_field.is_relation and terminal_field.related_model:
+                current_model = terminal_field.related_model
+        if terminal_field is None or _is_sensitive(terminal_field, cfg):
+            return None
+        return terminal_field
+    except Exception:
+        return None
+
+
+def _safe_fk_label(instance, cfg: dict) -> str:
+    """Build a bounded FK label without executing arbitrary model __str__ methods."""
+    configured = cfg.get("fk_label_fields")
+    candidates = configured or (
+        "name", "username", "title", "subject", "public_id", "slug"
+    )
+    for field_path in candidates:
+        value = instance
+        try:
+            for part in str(field_path).split("__"):
+                value = getattr(value, part, None)
+                if value is None:
+                    break
+        except Exception:
+            value = None
+        if value not in (None, ""):
+            return str(value)[:200]
+    return f"{instance._meta.verbose_name} #{instance.pk}"[:200]
 
 
 def _get_table_config(model_key: str) -> Tuple[object, dict, str]:
@@ -617,21 +661,24 @@ class AdminTableFKSearchAPIView(APIView):
             from django.db.models import Q
 
             if field:
-                # Single-field search: validate field exists on the model
-                valid_field_names = {f.name for f in Model._meta.get_fields()}
-                if field in valid_field_names:
-                    qs = qs.filter(**{f"{field}__icontains": q})
-                # else: no filter — return empty
-                else:
-                    return ok(data={"results": [], "model_key": model_key})
+                # Restrict explicit lookups to known, non-sensitive model fields.
+                if _resolve_search_field(Model, field, cfg) is None:
+                    return err(_("This field is not searchable."), status.HTTP_400_BAD_REQUEST)
+                qs = qs.filter(**{f"{field}__icontains": q})
             else:
                 # Multi-field search across registered search_fields
                 search_fields = cfg.get("search_fields") or []
-                if search_fields:
+                safe_search_fields = [
+                    fname for fname in search_fields
+                    if _resolve_search_field(Model, fname, cfg) is not None
+                ]
+                if safe_search_fields:
                     q_obj = Q()
-                    for fname in search_fields:
+                    for fname in safe_search_fields:
                         q_obj |= Q(**{f"{fname}__icontains": q})
                     qs = qs.filter(q_obj)
+                elif search_fields:
+                    qs = qs.none()
                 else:
                     # Fallback: search across all string fields
                     q_obj = Q()
@@ -661,5 +708,5 @@ class AdminTableFKSearchAPIView(APIView):
         # Build {pk, str} pairs — never expose sensitive fields
         results = []
         for obj in qs:
-            results.append({"pk": obj.pk, "str": str(obj)[:200]})
+            results.append({"pk": obj.pk, "str": _safe_fk_label(obj, cfg)})
         return ok(data={"results": results, "model_key": model_key, "count": len(results)})
