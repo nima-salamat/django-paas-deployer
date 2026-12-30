@@ -376,7 +376,8 @@ class AttachmentDownloadAPIView(APIView):
         # Explicit disposition helps browsers preview media in <img>/<audio>
         if inline:
             response["Content-Disposition"] = f'inline; filename="{filename}"'
-        response["Cache-Control"] = "private, max-age=3600"
+        # Ticket access can be revoked or reassigned while a browser stays open.
+        response["Cache-Control"] = "private, no-store"
         response["X-Content-Type-Options"] = "nosniff"
         return response
 
