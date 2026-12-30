@@ -95,14 +95,15 @@ class PlanApplyAtomicityTests(TestCase):
         self.service.save(update_fields=["active_revision"])
 
         with patch("deployments.celery.tasks.deploy.apply_async") as apply_async:
-            response = self.apply_plan(
-                self.new_plan,
-                {
-                    "target_type": "service",
-                    "target_id": str(self.service.pk),
-                    "applyImmediately": True,
-                },
-            )
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.apply_plan(
+                    self.new_plan,
+                    {
+                        "target_type": "service",
+                        "target_id": str(self.service.pk),
+                        "applyImmediately": True,
+                    },
+                )
 
         self.assertEqual(response.status_code, 202, response.data)
         self.service.refresh_from_db()
