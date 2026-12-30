@@ -1,8 +1,10 @@
-"""Ticket WebSockets — staff feed + personal notify (JWT via ?token=)."""
+"""Ticket WebSockets with department-scoped staff delivery (JWT via ?token=)."""
 from __future__ import annotations
 
 import logging
+import uuid
 import urllib.parse
+from collections import deque
 
 from asgiref.sync import async_to_sync
 from channels.db import database_sync_to_async
@@ -28,6 +30,20 @@ def _ticket_staff_groups(user):
     groups = [f"tickets_department_{department_id}" for department_id in department_ids]
     groups.append(f"tickets_assignee_{user.pk}")
     return groups
+
+
+def _remember_event_once(consumer, data) -> bool:
+    """Drop duplicate deliveries when a staff member belongs to two routing groups."""
+    event_id = str(data.get("event_id") or "").strip()
+    if not event_id:
+        return True
+    if event_id in consumer._seen_event_ids:
+        return False
+    if len(consumer._seen_event_order) == consumer._seen_event_order.maxlen:
+        consumer._seen_event_ids.discard(consumer._seen_event_order[0])
+    consumer._seen_event_order.append(event_id)
+    consumer._seen_event_ids.add(event_id)
+    return True
 
 
 def _user_can_access_ticket_id(user, ticket_id: int) -> bool:
@@ -62,7 +78,7 @@ async def authenticate_from_scope(scope):
 
 
 class TicketEventsConsumer(AsyncJsonWebsocketConsumer):
-    """Staff-only live feed (legacy path /ws/tickets/)."""
+    """Staff feed scoped to ticket department and assignment (legacy path)."""
 
     @database_sync_to_async
     def _user_flags(self, user):
@@ -80,6 +96,8 @@ class TicketEventsConsumer(AsyncJsonWebsocketConsumer):
             return
         self.user = user
         self.groups_joined = []
+        self._seen_event_ids = set()
+        self._seen_event_order = deque(maxlen=256)
         staff_groups = await database_sync_to_async(_ticket_staff_groups)(user)
         for group in staff_groups:
             await self.channel_layer.group_add(group, self.channel_name)
@@ -109,6 +127,8 @@ class TicketEventsConsumer(AsyncJsonWebsocketConsumer):
 
     async def ticket_event(self, event):
         data = event.get("data") or {}
+        if not _remember_event_once(self, data):
+            return
         if not await self._can_receive_ticket_event(data.get("ticket_id")):
             return
         await self.send_json(data)
@@ -116,7 +136,7 @@ class TicketEventsConsumer(AsyncJsonWebsocketConsumer):
 
 class TicketNotifyConsumer(AsyncJsonWebsocketConsumer):
     """
-    Personal + staff notification channel for any logged-in user.
+    Personal + department/assignment-scoped staff notification channel.
     Path: /ws/tickets/notify/?token=<jwt>
     """
 
@@ -132,6 +152,8 @@ class TicketNotifyConsumer(AsyncJsonWebsocketConsumer):
         user, self.auth_session_id = auth
         self.user = user
         self.groups_joined = []
+        self._seen_event_ids = set()
+        self._seen_event_order = deque(maxlen=256)
         is_staff, is_superuser = await self._user_flags(user)
 
         # Personal inbox
@@ -204,6 +226,8 @@ class TicketNotifyConsumer(AsyncJsonWebsocketConsumer):
 
     async def ticket_event(self, event):
         data = event.get("data") or {}
+        if not _remember_event_once(self, data):
+            return
         if not await database_sync_to_async(_user_can_access_ticket_id)(
             self.user,
             data.get("ticket_id"),
@@ -221,6 +245,7 @@ def broadcast_ticket_event(event_type: str, ticket, extra=None):
 
     payload = {
         "type": event_type,
+        "event_id": uuid.uuid4().hex,
         "ticket_id": ticket.id,
         "public_id": getattr(ticket, "public_id", None),
         "subject": (getattr(ticket, "subject", None) or "")[:120],
