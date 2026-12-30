@@ -1025,12 +1025,12 @@ class AdminUserBalanceAPIView(APIView):
                 balance_after=after,
                 reason=reason,
             )
+            try:
+                from core.app_cache import invalidate_all_users_admin
 
-        try:
-            from core.app_cache import invalidate_all_users_admin
-            invalidate_all_users_admin()
-        except Exception:
-            pass
+                transaction.on_commit(invalidate_all_users_admin)
+            except Exception:
+                pass
 
         return ok(
             "Balance updated",

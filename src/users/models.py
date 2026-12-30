@@ -165,6 +165,12 @@ class Receipt(models.Model):
                 + Decimal(str(locked_receipt.amount or 0))
             )
             user.save(update_fields=["balance"])
+            try:
+                from core.app_cache import invalidate_all_users_admin
+
+                transaction.on_commit(invalidate_all_users_admin)
+            except Exception:
+                pass
 
             locked_receipt.status = PaymentChoices.PAYED
             if locked_receipt.pk:
