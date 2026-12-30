@@ -781,3 +781,35 @@ class ReadyAppDeletionConcurrencyTests(TransactionTestCase):
         application.service.refresh_from_db()
         self.assertTrue(application.deploy.cancel_requested)
         self.assertEqual(application.service.desired_state, "stopped")
+
+
+    def test_successful_wordpress_sibling_is_stopped_when_mariadb_fails(self):
+        from app_catalog.failure import request_application_failure_cleanup
+        from deploy.models import DeploymentStatusChoices
+
+        instance = self._create_wordpress_install_for_failure_cleanup(
+            "wordpress-successful-sibling-cleanup"
+        )
+        database = instance.services.get(service_key="mariadb")
+        application = instance.services.get(service_key="wordpress")
+        database.deploy.status = DeploymentStatusChoices.FAILED
+        database.deploy.save(update_fields=["status", "updated_at"])
+        application.deploy.status = DeploymentStatusChoices.SUCCEEDED
+        application.deploy.save(update_fields=["status", "updated_at"])
+        application.service.status = "running"
+        application.service.desired_state = "running"
+        application.service.save(update_fields=["status", "desired_state", "updated_at"])
+        original_generation = int(application.service.lifecycle_generation or 0)
+
+        with self.captureOnCommitCallbacks(execute=False):
+            request_application_failure_cleanup(
+                str(instance.pk),
+                message="mariadb failed after WordPress was running",
+            )
+
+        application.deploy.refresh_from_db()
+        application.service.refresh_from_db()
+        self.assertEqual(application.deploy.status, DeploymentStatusChoices.SUCCEEDED)
+        self.assertEqual(application.service.desired_state, "stopped")
+        self.assertGreater(application.service.lifecycle_generation, original_generation)
+        self.assertNotEqual(application.service.status, "stopped")
