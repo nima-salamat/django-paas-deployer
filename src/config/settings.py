@@ -61,8 +61,9 @@ SWARM_IMAGE_REGISTRY = os.environ.get("SWARM_IMAGE_REGISTRY", "").strip().rstrip
 SWARM_IMAGE_NAMESPACE = os.environ.get("SWARM_IMAGE_NAMESPACE", "passdeployer").strip().strip("/") or "passdeployer"
 SWARM_LOCAL_VOLUME_PIN = env_bool("SWARM_LOCAL_VOLUME_PIN", True)
 
-# Must already be available on the Docker daemon. Volume host-space checks run
-# this bounded helper on the daemon host and fail closed if it cannot start.
+# Docker-daemon storage probe helper. Workers pull it on demand, applying
+# DOCKER_MIRROR to unqualified Docker Hub references. Keep it pinned or set an
+# operator-controlled mirror URL in .env; the probe fails closed if unavailable.
 DOCKER_STORAGE_PROBE_IMAGE = os.environ.get(
     "DOCKER_STORAGE_PROBE_IMAGE",
     "python:3.11-slim@sha256:b27df5841f3355e9473f9a516d38a6783b6c8dfeacaf2d14a240f443b368ddb6",
