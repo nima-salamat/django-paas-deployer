@@ -1,6 +1,8 @@
 from pathlib import Path
+from urllib.parse import urlencode
 
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, HttpResponseRedirect
+from django.urls import reverse
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.authentication import SessionAuthentication
@@ -102,6 +104,112 @@ class ProtectedMediaView(APIView):
             return request.user
         return None
 
+    def _redirect_to_resource(self, request, route_name, **kwargs):
+        """Delegate attachment downloads to their object-authorized API views."""
+        target = reverse(route_name, kwargs=kwargs)
+        query = {
+            key: request.GET.get(key)
+            for key in ("token", "once")
+            if request.GET.get(key)
+        }
+        if query:
+            target = f"{target}?{urlencode(query)}"
+        response = HttpResponseRedirect(target)
+        # Never cache a redirect that may carry a short-lived access credential.
+        response["Cache-Control"] = "no-store"
+        return response
+
+    def _authorize_media_path(self, request, user, path):
+        """Apply the owning domain's authorization before serving legacy media URLs.
+
+        Ticket/message attachments are redirected to their canonical download
+        endpoints, which own object membership, E2EE and view-once checks.
+        Profile photos and group avatars remain inline media, but are checked
+        against the corresponding database record and its visibility policy.
+        """
+        if path.startswith("images/"):
+            from users.models import Profile
+            from messenger.utils import can_see_profile_photo
+
+            profile = (
+                Profile.objects.select_related("user")
+                .filter(image=path)
+                .first()
+            )
+            return bool(
+                profile and can_see_profile_photo(user, profile.user)
+            ), None
+
+        if path.startswith("tickets/"):
+            from tickets.models import TicketAttachment
+            from tickets.api.user_tickets import user_can_access_ticket
+
+            attachment = (
+                TicketAttachment.objects
+                .select_related("ticket", "ticket__user", "ticket__department")
+                .filter(file=path)
+                .first()
+            )
+            if not attachment or not user_can_access_ticket(user, attachment.ticket):
+                return False, None
+            return True, self._redirect_to_resource(
+                request,
+                "ticket-attachment-download",
+                pk=attachment.pk,
+            )
+
+        if path.startswith("messenger/"):
+            from messenger.models import (
+                Conversation,
+                ConversationParticipant,
+                MessageAttachment,
+            )
+
+            attachment = (
+                MessageAttachment.objects
+                .select_related("conversation")
+                .filter(file=path)
+                .first()
+            )
+            if attachment:
+                is_participant = ConversationParticipant.objects.filter(
+                    conversation_id=attachment.conversation_id,
+                    user_id=user.pk,
+                    left_at__isnull=True,
+                ).exists()
+                if not is_participant:
+                    return False, None
+                if (
+                    attachment.conversation.security_mode
+                    == Conversation.SecurityMode.MATRIX_E2EE
+                ):
+                    return False, None
+                return True, self._redirect_to_resource(
+                    request,
+                    "messenger-attachment-download",
+                    pk=attachment.pk,
+                )
+
+            # Group avatars use a separate media path from message attachments.
+            conversation = (
+                Conversation.objects.filter(avatar=path).first()
+            )
+            if not conversation:
+                return False, None
+            if (
+                conversation.type == Conversation.Type.GROUP
+                and conversation.is_public
+            ):
+                return True, None
+            is_participant = ConversationParticipant.objects.filter(
+                conversation_id=conversation.pk,
+                user_id=user.pk,
+                left_at__isnull=True,
+            ).exists()
+            return is_participant, None
+
+        return False, None
+
     def get(self, request, path, media_prefix=""):
         from django.conf import settings
 
@@ -129,6 +237,21 @@ class ProtectedMediaView(APIView):
                 {"detail": "Not found."},
                 status=drf_status.HTTP_404_NOT_FOUND,
             )
+
+        # A valid JWT is not sufficient for private domain media. Enforce the
+        # owning record's access policy before touching the filesystem.
+        authorized, redirect_response = self._authorize_media_path(
+            request, user, path
+        )
+        if not authorized:
+            from rest_framework.response import Response
+            from rest_framework import status as drf_status
+            return Response(
+                {"detail": "Not found."},
+                status=drf_status.HTTP_404_NOT_FOUND,
+            )
+        if redirect_response is not None:
+            return redirect_response
 
         media_root = Path(settings.MEDIA_ROOT).resolve()
         # Normalize and prevent directory traversal. We do NOT use
