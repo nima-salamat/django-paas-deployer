@@ -13,6 +13,39 @@ from auth_users.session_auth import resolve_session
 logger = logging.getLogger("tickets.ws")
 
 
+def _ticket_staff_groups(user):
+    """Return only the ticket event groups this staff member may observe."""
+    if getattr(user, "is_superuser", False):
+        return ["tickets_staff_all"]
+    if not getattr(user, "is_staff", False):
+        return []
+
+    from .models import DepartmentMembership
+
+    department_ids = DepartmentMembership.objects.filter(
+        user_id=user.pk
+    ).values_list("department_id", flat=True)
+    groups = [f"tickets_department_{department_id}" for department_id in department_ids]
+    groups.append(f"tickets_assignee_{user.pk}")
+    return groups
+
+
+def _user_can_access_ticket_id(user, ticket_id: int) -> bool:
+    """Reuse the REST ticket object policy for websocket subscriptions/events."""
+    if not user or not getattr(user, "is_authenticated", False):
+        return False
+
+    from .models import Ticket
+    from .api.user_tickets import user_can_access_ticket
+
+    ticket = (
+        Ticket.objects.select_related("department")
+        .filter(pk=ticket_id)
+        .first()
+    )
+    return bool(ticket and user_can_access_ticket(user, ticket))
+
+
 async def authenticate_from_scope(scope):
     query = scope.get("query_string", b"").decode("utf-8")
     params = urllib.parse.parse_qs(query)
@@ -47,9 +80,10 @@ class TicketEventsConsumer(AsyncJsonWebsocketConsumer):
             return
         self.user = user
         self.groups_joined = []
-        # All staff hear the global staff channel
-        await self.channel_layer.group_add("tickets_staff_all", self.channel_name)
-        self.groups_joined.append("tickets_staff_all")
+        staff_groups = await database_sync_to_async(_ticket_staff_groups)(user)
+        for group in staff_groups:
+            await self.channel_layer.group_add(group, self.channel_name)
+            self.groups_joined.append(group)
         await self.accept()
         await self.send_json({"type": "connected", "channel": "staff"})
 
@@ -69,8 +103,15 @@ class TicketEventsConsumer(AsyncJsonWebsocketConsumer):
                 return
             await self.send_json({"type": "pong"})
 
+    @database_sync_to_async
+    def _can_receive_ticket_event(self, ticket_id):
+        return _user_can_access_ticket_id(self.user, ticket_id)
+
     async def ticket_event(self, event):
-        await self.send_json(event.get("data") or {})
+        data = event.get("data") or {}
+        if not await self._can_receive_ticket_event(data.get("ticket_id")):
+            return
+        await self.send_json(data)
 
 
 class TicketNotifyConsumer(AsyncJsonWebsocketConsumer):
@@ -98,10 +139,12 @@ class TicketNotifyConsumer(AsyncJsonWebsocketConsumer):
         await self.channel_layer.group_add(g, self.channel_name)
         self.groups_joined.append(g)
 
-        # All staff get support-wide events
+        # Staff only join department/assignee channels they are authorized to see.
         if is_staff or is_superuser:
-            await self.channel_layer.group_add("tickets_staff_all", self.channel_name)
-            self.groups_joined.append("tickets_staff_all")
+            staff_groups = await database_sync_to_async(_ticket_staff_groups)(user)
+            for group in staff_groups:
+                await self.channel_layer.group_add(group, self.channel_name)
+                self.groups_joined.append(group)
 
         await self.accept()
         await self.send_json({
@@ -157,13 +200,16 @@ class TicketNotifyConsumer(AsyncJsonWebsocketConsumer):
                 self.groups_joined.remove(g)
 
     def _can_subscribe(self, ticket_id: int) -> bool:
-        from .models import Ticket
-        if self.user.is_staff or self.user.is_superuser:
-            return Ticket.objects.filter(pk=ticket_id).exists()
-        return Ticket.objects.filter(pk=ticket_id, user_id=self.user.id).exists()
+        return _user_can_access_ticket_id(self.user, ticket_id)
 
     async def ticket_event(self, event):
-        await self.send_json(event.get("data") or {})
+        data = event.get("data") or {}
+        if not await database_sync_to_async(_user_can_access_ticket_id)(
+            self.user,
+            data.get("ticket_id"),
+        ):
+            return
+        await self.send_json(data)
 
 
 def broadcast_ticket_event(event_type: str, ticket, extra=None):
@@ -199,6 +245,15 @@ def broadcast_ticket_event(event_type: str, ticket, extra=None):
         except Exception as exc:
             logger.exception("tickets.ws group_send %s failed: %s", group, exc)
 
+    # Department and assignee groups mirror IsTicketOwnerOrStaff. The
+    # global staff stream is reserved for superusers; ordinary staff never
+    # receive cross-department ticket metadata.
+    department_id = getattr(ticket, "department_id", None)
+    if department_id:
+        _send(f"tickets_department_{department_id}")
+    assigned_to_id = getattr(ticket, "assigned_to_id", None)
+    if assigned_to_id:
+        _send(f"tickets_assignee_{assigned_to_id}")
     _send("tickets_staff_all")
     uid = getattr(ticket, "user_id", None)
     if uid:
