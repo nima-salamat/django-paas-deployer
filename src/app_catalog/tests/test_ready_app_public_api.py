@@ -691,3 +691,93 @@ class ReadyAppDeletionConcurrencyTests(TransactionTestCase):
         assert instance.stage == "deletion_pending"
         assert instance.error_code == "APPLICATION_DELETION_PENDING"
 
+
+
+    def _create_wordpress_install_for_failure_cleanup(self, name):
+        from app_catalog.services import create_application_installation
+
+        instance = create_application_installation(
+            self.user,
+            {
+                "catalog_id": "wordpress",
+                "variant": "default",
+                "name": name,
+                "plan_id": str(self.app_plan.pk),
+                "config": {},
+            },
+            require_public=True,
+        )
+        instance.status = ApplicationStatus.DEPLOYING
+        instance.save(update_fields=["status", "updated_at"])
+        return instance
+
+    def test_required_database_failure_cancels_pending_sibling_and_fences_runtime(self):
+        from unittest.mock import patch
+        from app_catalog.failure import request_application_failure_cleanup
+        from deploy.models import DeploymentStatusChoices
+
+        instance = self._create_wordpress_install_for_failure_cleanup(
+            "wordpress-db-failure-cleanup"
+        )
+        database = instance.services.get(service_key="mariadb")
+        application = instance.services.get(service_key="wordpress")
+        database.deploy.status = DeploymentStatusChoices.FAILED
+        database.deploy.error_message = "MariaDB storage probe failed."
+        database.deploy.save(update_fields=["status", "error_message", "updated_at"])
+        original_generation = int(application.service.lifecycle_generation or 0)
+        application.deploy.status = DeploymentStatusChoices.PENDING
+        application.deploy.save(update_fields=["status", "updated_at"])
+        application.service.status = "queued"
+        application.service.desired_state = "running"
+        application.service.save(update_fields=["status", "desired_state", "updated_at"])
+
+        with (
+            patch("app_catalog.tasks.stop_failed_application_runtime.apply_async") as queue,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            generation = request_application_failure_cleanup(
+                str(instance.pk),
+                message="mariadb: MariaDB storage probe failed.",
+                code="APPLICATION_SERVICE_DEPLOYMENT_FAILED",
+            )
+
+        instance.refresh_from_db()
+        application.deploy.refresh_from_db()
+        application.service.refresh_from_db()
+
+        self.assertEqual(generation, 1)
+        self.assertEqual(instance.status, ApplicationStatus.STOPPING)
+        self.assertEqual(instance.runtime_operation, "failure")
+        self.assertEqual(instance.stage, "failure_cleanup")
+        self.assertEqual(instance.error_code, "APPLICATION_SERVICE_DEPLOYMENT_FAILED")
+        self.assertEqual(application.deploy.status, DeploymentStatusChoices.CANCELLED)
+        self.assertTrue(application.deploy.cancel_requested)
+        self.assertEqual(application.service.desired_state, "stopped")
+        self.assertGreater(application.service.lifecycle_generation, original_generation)
+        queue.assert_called_once()
+        self.assertEqual(queue.call_args.kwargs["queue"], "deployments")
+
+    def test_running_sibling_deploy_gets_cancel_flag_after_required_failure(self):
+        from app_catalog.failure import request_application_failure_cleanup
+        from deploy.models import DeploymentStatusChoices
+
+        instance = self._create_wordpress_install_for_failure_cleanup(
+            "wordpress-running-sibling-cleanup"
+        )
+        database = instance.services.get(service_key="mariadb")
+        application = instance.services.get(service_key="wordpress")
+        database.deploy.status = DeploymentStatusChoices.FAILED
+        database.deploy.save(update_fields=["status", "updated_at"])
+        application.deploy.status = DeploymentStatusChoices.RUNNING
+        application.deploy.save(update_fields=["status", "updated_at"])
+
+        with self.captureOnCommitCallbacks(execute=False):
+            request_application_failure_cleanup(
+                str(instance.pk),
+                message="mariadb failed",
+            )
+
+        application.deploy.refresh_from_db()
+        application.service.refresh_from_db()
+        self.assertTrue(application.deploy.cancel_requested)
+        self.assertEqual(application.service.desired_state, "stopped")

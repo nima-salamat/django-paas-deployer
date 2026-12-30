@@ -86,3 +86,53 @@ class ApplicationTaskDispatchTests(SimpleTestCase):
             dispatched_at=None,
             dispatch_task_id="",
         )
+
+
+    def test_failure_cleanup_dispatches_stop_for_deploying_child(self):
+        dispatch_plan = SimpleNamespace(topological_order=lambda: ("database", "web"))
+        owner = SimpleNamespace(
+            pk="instance-1",
+            status=tasks.ApplicationStatus.STOPPING,
+            stage="failure_cleanup",
+            runtime_operation="failure",
+            runtime_operation_generation=9,
+        )
+        service = SimpleNamespace(
+            pk=7,
+            status="deploying",
+            desired_state="stopped",
+            lifecycle_generation=4,
+            deploy_started=None,
+            task_id="deploy-web",
+        )
+        binding = SimpleNamespace(
+            service=service,
+            service_id=7,
+            service_key="web",
+        )
+
+        with (
+            patch("app_catalog.tasks.ApplicationStackExecutor") as executor_cls,
+            patch("app_catalog.tasks.ApplicationInstance.objects.select_for_update") as app_lock,
+            patch("app_catalog.tasks.ApplicationInstanceService.objects.select_for_update") as binding_lock,
+            patch("app_catalog.tasks.Service.objects.select_for_update") as service_lock,
+            patch("app_catalog.tasks.bump_lifecycle", return_value=5),
+            patch("deployments.core.state.manager.StateManager.transition_service") as transition,
+            patch("app_catalog.tasks.stop_service_task.apply_async") as stop_async,
+        ):
+            executor_cls.return_value._load.return_value = (None, dispatch_plan)
+            app_lock.return_value.filter.return_value.first.return_value = owner
+            binding_lock.return_value.filter.return_value.first.return_value = binding
+            service_lock.return_value.filter.return_value.first.return_value = service
+
+            result = tasks._continue_application_stop(
+                "instance-1",
+                9,
+                failure_cleanup=True,
+            )
+
+        assert result["dispatched"] == "web"
+        assert stop_async.call_args.kwargs["args"] == ["7"]
+        assert stop_async.call_args.kwargs["queue"] == "deployments"
+        assert stop_async.call_args.kwargs["link"].args == ("instance-1", "web", 9)
+        transition.assert_called_once()
