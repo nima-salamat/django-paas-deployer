@@ -152,18 +152,27 @@ def request_application_failure_cleanup(
                 .filter(pk=binding.service_id)
                 .first()
             )
-            if service is None:
+            if service is None or already_cleaning:
                 continue
-            if str(service.desired_state or "").strip().lower() != "stopped":
-                lifecycle_generation = bump_lifecycle(
-                    service.pk,
-                    desired_state="stopped",
-                )
-                service.desired_state = "stopped"
-                service.lifecycle_generation = lifecycle_generation
-                service.save(update_fields=[
-                    "desired_state", "lifecycle_generation", "updated_at",
-                ])
+
+            # Bump even when desired_state was already stopped: a previous
+            # stop task may still carry the old generation. The new failure
+            # cleanup owns a fresh fence for every child.
+            lifecycle_generation = bump_lifecycle(
+                service.pk,
+                desired_state="stopped",
+            )
+            service.desired_state = "stopped"
+            service.lifecycle_generation = lifecycle_generation
+            update_fields = ["desired_state", "lifecycle_generation", "updated_at"]
+            if str(service.status or "").lower() == "stopping":
+                # Any earlier Stop All task now holds a stale generation.
+                # Clear its lease so our failure coordinator can publish a
+                # new stop task immediately instead of waiting for the lease.
+                service.task_id = ""
+                service.deploy_started = None
+                update_fields.extend(["task_id", "deploy_started"])
+            service.save(update_fields=update_fields)
 
         transaction.on_commit(
             lambda iid=str(instance.pk), gen=int(generation):

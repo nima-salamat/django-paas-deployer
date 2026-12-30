@@ -71,8 +71,8 @@ class ServiceStateManager:
         """
         Transition Service -> STOPPING with source-state validation.
 
-        Accepts RUNNING, FAILED, SUCCEEDED (legacy alias), and STOPPING
-        (idempotent).  Rejects QUEUED, DEPLOYING, STOPPED.
+        Accepts QUEUED/DEPLOYING (to cancel in-flight work), RUNNING, FAILED,
+        SUCCEEDED (legacy alias), and STOPPING (idempotent). Rejects STOPPED.
         """
         try:
             service = (
