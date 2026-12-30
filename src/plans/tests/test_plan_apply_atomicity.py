@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from django.test import TestCase
 from rest_framework.test import APIClient
+from unittest.mock import patch
 
+from deploy.models import Deploy, DeploymentStatusChoices
 from plans.models import Plan
-from services.models import Service
+from services.models import Service, ServiceRevision
 from users.models import User
 
 
@@ -70,6 +72,59 @@ class PlanApplyAtomicityTests(TestCase):
         self.assertEqual(response.status_code, 202)
         self.service.refresh_from_db()
         self.assertEqual(self.service.plan_id, self.new_plan.pk)
+
+    def test_immediate_plan_apply_queues_a_fenced_deployment(self):
+        deploy = Deploy.objects.create(
+            name="active-revision",
+            service=self.service,
+            status=DeploymentStatusChoices.SUCCEEDED,
+            config={"platform": "python"},
+        )
+        revision = ServiceRevision.objects.create(
+            service=self.service,
+            revision_number=1,
+            state=ServiceRevision.State.ACTIVE,
+            source_deploy=deploy,
+            config_snapshot={},
+        )
+        deploy.revision = revision
+        deploy.save(update_fields=["revision"])
+        self.service.active_revision = revision
+        self.service.save(update_fields=["active_revision"])
+
+        with patch("deployments.celery.tasks.deploy.apply_async") as apply_async:
+            response = self.apply_plan(
+                self.new_plan,
+                {
+                    "target_type": "service",
+                    "target_id": str(self.service.pk),
+                    "applyImmediately": True,
+                },
+            )
+
+        self.assertEqual(response.status_code, 202, response.data)
+        self.service.refresh_from_db()
+        deploy.refresh_from_db()
+        task_id = response.data["task_id"]
+
+        self.assertEqual(self.service.plan_id, self.new_plan.pk)
+        self.assertEqual(self.service.status, "queued")
+        self.assertEqual(self.service.desired_state, "running")
+        self.assertEqual(self.service.task_id, task_id)
+        self.assertEqual(deploy.status, DeploymentStatusChoices.PENDING)
+        self.assertEqual(deploy.execution_task_id, task_id)
+        self.assertEqual(
+            deploy.expected_lifecycle_generation,
+            self.service.lifecycle_generation,
+        )
+        self.assertEqual(
+            deploy.expected_active_revision_id,
+            str(revision.pk),
+        )
+        apply_async.assert_called_once_with(
+            args=[str(deploy.pk)],
+            task_id=task_id,
+        )
 
     def test_catalog_managed_service_rejects_direct_plan_mutation(self):
         catalog_service = Service.objects.create(
