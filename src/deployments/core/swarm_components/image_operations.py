@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import shlex
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import docker
 from django.conf import settings
@@ -363,7 +363,7 @@ class SwarmImageOperations:
         if len(self.client.nodes.list()) <= 1:
             return constraints
 
-        node_id = self._local_manager_node_id()
+        node_id = (local_manager_node_id or self._local_manager_node_id)()
         explicit_ids = [
             item for item in constraints if item.startswith("node.id ")
         ]
