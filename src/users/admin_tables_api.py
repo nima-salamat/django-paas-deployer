@@ -333,9 +333,19 @@ def _serialize_row(instance, cfg) -> dict:
             continue
         try:
             if field.many_to_many or field.one_to_many:
-                # Show pks only, don't trigger heavy queries
+                # Show a bounded related summary without trusting related __str__:
+                # reverse relations can also stringify OTPs or bearer tokens.
+                related_model = field.related_model
+                related_key = (
+                    f"{related_model._meta.app_label}.{related_model._meta.object_name}"
+                )
+                related_cfg = TABLE_REGISTRY.get(related_key, {})
                 data[field.name] = [
-                    {"pk": r.pk, "str": str(r)} for r in getattr(instance, field.name).all()[:50]
+                    {
+                        "pk": related.pk,
+                        "str": _safe_fk_label(related, related_cfg),
+                    }
+                    for related in getattr(instance, field.name).all()[:50]
                 ]
                 continue
             value = getattr(instance, field.name, None)
