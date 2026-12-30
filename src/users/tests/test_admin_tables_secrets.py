@@ -61,3 +61,10 @@ class AdminTableSecretExposureTests(TestCase):
             {"q": self.test_code, "field": "code"},
         )
         self.assertEqual(response.status_code, 400)
+
+    def test_invalid_page_size_is_a_client_error_not_a_server_error(self):
+        response = self.client.get(
+            "/api/users/admin/tables/auth_users.AuthCode/",
+            {"page_size": "not-a-number"},
+        )
+        self.assertEqual(response.status_code, 400)
