@@ -605,3 +605,41 @@ class ApplicationInstallationConcurrencyTests(TransactionTestCase):
         assert len(service_names) == 4
         assert len(service_names) == len(set(service_names))
 
+
+
+    def test_wordpress_mariadb_failure_prevents_web_dispatch_and_stops_stack(self):
+        instance = self.install(
+            catalog_id="wordpress",
+            variant="default",
+            name="wordpress-mariadb-failure",
+        )
+        app = ApplicationStackExecutor(str(instance.pk))
+        _loaded, plan = app._load()
+        assert plan.service("wordpress").dependencies == ("mariadb",)
+
+        mariadb = instance.services.get(service_key="mariadb")
+        wordpress = instance.services.get(service_key="wordpress")
+        mariadb.deploy.status = DeploymentStatusChoices.FAILED
+        mariadb.deploy.error_message = "Cannot verify Docker-host disk space."
+        mariadb.deploy.save(update_fields=["status", "error_message", "updated_at"])
+        wordpress.deploy.status = DeploymentStatusChoices.PENDING
+        wordpress.deploy.save(update_fields=["status", "updated_at"])
+        instance.status = ApplicationStatus.DEPLOYING
+        instance.save(update_fields=["status", "updated_at"])
+
+        with self.captureOnCommitCallbacks(execute=False):
+            dispatches = app.reconcile()
+
+        instance.refresh_from_db()
+        mariadb.deploy.refresh_from_db()
+        wordpress.deploy.refresh_from_db()
+        wordpress.service.refresh_from_db()
+
+        assert dispatches == []
+        assert instance.status == ApplicationStatus.STOPPING
+        assert instance.runtime_operation == "failure"
+        assert instance.stage == "failure_cleanup"
+        assert instance.error_code == "APPLICATION_SERVICE_DEPLOYMENT_FAILED"
+        assert wordpress.deploy.status == DeploymentStatusChoices.CANCELLED
+        assert wordpress.service.desired_state == "stopped"
+        assert "mariadb: Cannot verify Docker-host disk space." in instance.error_message

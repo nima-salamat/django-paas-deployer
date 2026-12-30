@@ -173,9 +173,10 @@ def request_application_failure_cleanup(
                 update_fields.extend(["task_id", "deploy_started"])
             service.save(update_fields=update_fields)
 
-        transaction.on_commit(
-            lambda iid=str(instance.pk), gen=int(generation):
-                _queue_failure_cleanup(iid, gen)
-        )
+        if not already_cleaning:
+            transaction.on_commit(
+                lambda iid=str(instance.pk), gen=int(generation):
+                    _queue_failure_cleanup(iid, gen)
+            )
 
     return generation
