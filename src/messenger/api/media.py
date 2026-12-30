@@ -143,7 +143,8 @@ class AttachmentDownloadAPIView(APIView):
         response["X-Content-Type-Options"] = "nosniff"
         # Help cross-origin <video>/<audio>/wavesurfer range requests
         response["Access-Control-Expose-Headers"] = "Content-Range, Accept-Ranges, Content-Length, Content-Type"
-        response["Cache-Control"] = "private, max-age=3600"
+        # Conversation membership and view-once grants are mutable.
+        response["Cache-Control"] = "private, no-store"
         return response
 
 
