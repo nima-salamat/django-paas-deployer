@@ -285,14 +285,18 @@ def _finish_application_stop(
             return False
         if failure_cleanup:
             if failed_service_key:
-                owner.status = ApplicationStatus.DEGRADED
+                # Keep the parent in its durable cleanup operation. The
+                # periodic reconciler must be able to retry instead of
+                # treating a partially-running Stack as terminal.
+                owner.status = ApplicationStatus.STOPPING
                 owner.stage = "failure_cleanup_failed"
                 cleanup_error = message or (
                     f"Could not confirm that application service '{failed_service_key}' stopped."
                 )
-                owner.error_message = (
-                    f"{owner.error_message}\nRuntime cleanup incomplete: {cleanup_error}"
-                ).strip()
+                if cleanup_error not in str(owner.error_message or ""):
+                    owner.error_message = (
+                        f"{owner.error_message}\nRuntime cleanup incomplete: {cleanup_error}"
+                    ).strip()
             else:
                 runtime_start_failed = (
                     owner.stage == "failure_cleanup_start"
@@ -317,7 +321,8 @@ def _finish_application_stop(
             owner.stage = "application_stopped"
             owner.error_code = ""
             owner.error_message = ""
-        owner.runtime_operation = ""
+        if not (failure_cleanup and failed_service_key):
+            owner.runtime_operation = ""
         owner.save(update_fields=[
             "status", "stage", "runtime_operation", "error_code",
             "error_message", "updated_at",
@@ -434,6 +439,10 @@ def _continue_application_stop(
                                 }
                             lifecycle_generation = int(service.lifecycle_generation or 0)
                             task_id = str(uuid.uuid4()) if failure_cleanup else str(service.task_id or uuid.uuid4())
+                            if failure_cleanup:
+                                service.task_id = task_id
+                                service.deploy_started = now
+                                service.save(update_fields=["task_id", "deploy_started"])
                         else:
                             # Failure cleanup already fenced all child services
                             # before reaching this point. Reuse that generation
