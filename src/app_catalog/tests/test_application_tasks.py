@@ -1,12 +1,12 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import TestCase
 
 from app_catalog import tasks
 
 
-class ApplicationTaskDispatchTests(SimpleTestCase):
+class ApplicationTaskDispatchTests(TestCase):
     def test_schedule_next_dispatches_child_deploy_directly(self):
         dispatch = SimpleNamespace(
             binding_id=11,
