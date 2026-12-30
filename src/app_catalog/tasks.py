@@ -822,22 +822,30 @@ def reconcile_application_installations():
     # Adopt historical failed installs from previous releases which could
     # leave successful sibling services running after the parent was FAILED.
     from .failure import request_application_failure_cleanup
+    legacy_failure_ids = []
     for failed_instance in ApplicationInstance.objects.filter(
         status=ApplicationStatus.FAILED,
         stage="service_failed",
-    ).only("pk", "error_code", "error_message").iterator():
+    ).only("pk", "error_code", "error_message").order_by("updated_at")[:100].iterator():
         try:
-            request_application_failure_cleanup(
+            generation = request_application_failure_cleanup(
                 str(failed_instance.pk),
                 message=failed_instance.error_message or "A required service failed during application deployment.",
                 code=failed_instance.error_code or "APPLICATION_SERVICE_DEPLOYMENT_FAILED",
             )
-            recovered += 1
+            if generation is not None:
+                legacy_failure_ids.append(failed_instance.pk)
+                recovered += 1
         except Exception:
             logger.exception(
                 "Legacy failed Ready App cleanup could not start for %s",
                 failed_instance.pk,
             )
+
+    # The on-commit callback above already queued these rows. Do not dispatch a
+    # second stop task for them in this same reconciliation tick.
+    if legacy_failure_ids:
+        instances = instances.exclude(pk__in=legacy_failure_ids)
 
     # Deletion intent is durable state, not a stale-cache condition. Process
     # every deletion_pending installation on every reconciliation tick so the
