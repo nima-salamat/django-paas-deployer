@@ -8,7 +8,9 @@ from django.urls import reverse
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from core.apis import ProtectedMediaView
+from messenger.api.media import AttachmentDownloadAPIView as MessengerAttachmentDownloadAPIView
 from messenger.models import Conversation, ConversationParticipant, MessageAttachment, ProfilePhotoPrivacy
+from tickets.api.user_tickets import AttachmentDownloadAPIView as TicketAttachmentDownloadAPIView
 from tickets.models import Department, Ticket, TicketAttachment
 from users.models import Profile, User
 
@@ -64,7 +66,9 @@ class ProtectedMediaAuthorizationTests(TestCase):
             image=SimpleUploadedFile("private-avatar.png", PNG_BYTES),
         )
         self.assertEqual(self.request_media(self.other, profile.image.name).status_code, 404)
-        self.assertEqual(self.request_media(self.owner, profile.image.name).status_code, 200)
+        owner_response = self.request_media(self.owner, profile.image.name)
+        self.assertEqual(owner_response.status_code, 200)
+        self.assertEqual(owner_response["Cache-Control"], "private, no-store")
 
     def test_ticket_media_uses_canonical_object_authorized_download(self):
         department = Department.objects.create(name="Media authorization")
@@ -104,6 +108,58 @@ class ProtectedMediaAuthorizationTests(TestCase):
         self.assertEqual(denied.status_code, 404)
         self.assertEqual(allowed.status_code, 302)
         self.assertEqual(allowed["Location"], reverse("messenger-attachment-download", kwargs={"pk": attachment.pk}))
+
+    def test_canonical_ticket_and_messenger_downloads_are_not_cacheable(self):
+        from auth_users.services import issue_tokens_for_user
+
+        tokens = issue_tokens_for_user(self.owner)
+        department = Department.objects.create(name="No-store attachments")
+        ticket = Ticket.objects.create(
+            user=self.owner,
+            department=department,
+            subject="No-store ticket attachment",
+        )
+        ticket_attachment = TicketAttachment.objects.create(
+            ticket=ticket,
+            uploaded_by=self.owner,
+            file=SimpleUploadedFile("private-ticket.txt", b"ticket-content"),
+            original_filename="private-ticket.txt",
+        )
+        ticket_request = self.factory.get(
+            f"/tickets/{ticket_attachment.pk}/download/?token={tokens['access']}"
+        )
+        ticket_response = TicketAttachmentDownloadAPIView.as_view()(
+            ticket_request,
+            pk=ticket_attachment.pk,
+        )
+        self.assertEqual(ticket_response.status_code, 200)
+        self.assertEqual(ticket_response["Cache-Control"], "private, no-store")
+
+        conversation = Conversation.objects.create(
+            type=Conversation.Type.GROUP,
+            title="No-store attachment group",
+            created_by=self.owner,
+        )
+        ConversationParticipant.objects.create(
+            conversation=conversation,
+            user=self.owner,
+            role=ConversationParticipant.Role.OWNER,
+        )
+        message_attachment = MessageAttachment.objects.create(
+            conversation=conversation,
+            uploaded_by=self.owner,
+            file=SimpleUploadedFile("private-message.txt", b"message-content"),
+            original_filename="private-message.txt",
+        )
+        messenger_request = self.factory.get(
+            f"/api/messenger/attachments/{message_attachment.pk}/?token={tokens['access']}"
+        )
+        messenger_response = MessengerAttachmentDownloadAPIView.as_view()(
+            messenger_request,
+            pk=message_attachment.pk,
+        )
+        self.assertEqual(messenger_response.status_code, 200)
+        self.assertEqual(messenger_response["Cache-Control"], "private, no-store")
 
     def test_group_avatar_is_visible_only_to_members_or_public_group_viewers(self):
         conversation = Conversation.objects.create(
