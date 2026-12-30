@@ -4,7 +4,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from auth_users.models import AuthCode, InviteLink, InviteUsage
-from users.admin_tables_api import _serialize_row
+from users.admin_tables_api import TABLE_REGISTRY, _serialize_row
 from users.models import Rule, User
 
 
@@ -85,3 +85,10 @@ class AdminTableSecretExposureTests(TestCase):
             "str": "Beta testers batch 3",
         })
         self.assertNotIn(invite.token, invite_value["str"])
+
+        invite_row = _serialize_row(
+            invite,
+            TABLE_REGISTRY["auth_users.InviteLink"],
+        )
+        self.assertEqual(len(invite_row["usages"]), 1)
+        self.assertNotIn(invite.token, str(invite_row["usages"]))
