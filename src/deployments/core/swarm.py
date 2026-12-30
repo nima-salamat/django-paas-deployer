@@ -641,6 +641,14 @@ class SwarmRuntime:
         )
 
 
+    def inspect_service(self, name: str) -> SwarmServiceState | None:
+        """Inspect one Swarm service through the task-inspection component.
+
+        Keep this facade method stable for DB deploys, monitoring, shell access
+        and the runtime adapter while the implementation lives in its component.
+        """
+        return self.task_inspector.inspect_service(name)
+
     def primary_task_container(self, name: str):
         """Return the locally accessible running container from the inspected task snapshot.
 
