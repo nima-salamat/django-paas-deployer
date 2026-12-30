@@ -645,63 +645,17 @@ class ApplicationStackExecutor:
                 first = failed[0]
                 message = first.deploy.error_message or first.deploy.status_message or "Service deployment did not complete."
                 runtime_start = locked.runtime_operation == "start"
-                locked.status = ApplicationStatus.DEGRADED if runtime_start else ApplicationStatus.FAILED
-                locked.stage = "runtime_start_failed" if runtime_start else "service_failed"
-                locked.error_code = "APPLICATION_RUNTIME_START_FAILED" if runtime_start else "APPLICATION_SERVICE_DEPLOYMENT_FAILED"
-                locked.error_message = f"{first.service_key}: {message}"
-                if runtime_start:
-                    locked.runtime_operation = ""
-                locked.save(update_fields=[
-                    "status", "stage", "runtime_operation", "error_code",
-                    "error_message", "updated_at",
-                ])
-                for binding in bindings:
-                    if binding.deploy.status == DeploymentStatusChoices.PENDING:
-                        StateManager.transition_deploy_system_terminal(
-                            binding.deploy.pk,
-                            DeploymentStatusChoices.CANCELLED,
-                            update_fields={
-                                "cancel_requested": True,
-                                "stage": "cancelled",
-                                "progress": 100,
-                                "status_message": (
-                                    f"Service was not started because required application service "
-                                    f"'{first.service_key}' failed."
-                                ),
-                                "error_message": "",
-                            },
-                            event_payload={
-                                "event_id": str(uuid.uuid4()),
-                                "trace_id": str(binding.deploy.pk),
-                                "event_type": "deployment.cancelled.warning",
-                                "stage": "cancelled",
-                                "level": "warning",
-                                "message": (
-                                    f"Service was not started because required application service "
-                                    f"'{first.service_key}' failed."
-                                ),
-                                "progress": 100,
-                                "details": {"controlled_by": "application_executor", "dependency_failed": True},
-                            },
-                        )
-                    elif binding.deploy.status in {
-                        DeploymentStatusChoices.RUNNING,
-                        DeploymentStatusChoices.ROLLING_BACK,
-                    }:
-                        binding.deploy.cancel_requested = True
-                        binding.deploy.status_message = (
-                            f"Deployment stopped because required application service "
-                            f"'{first.service_key}' failed."
-                        )
-                        binding.deploy.error_message = ""
-                        binding.deploy.save(
-                            update_fields=[
-                                "cancel_requested",
-                                "status_message",
-                                "error_message",
-                                "updated_at",
-                            ]
-                        )
+                from .failure import request_application_failure_cleanup
+
+                request_application_failure_cleanup(
+                    str(locked.pk),
+                    message=f"{first.service_key}: {message}",
+                    code=(
+                        "APPLICATION_RUNTIME_START_FAILED"
+                        if runtime_start
+                        else "APPLICATION_SERVICE_DEPLOYMENT_FAILED"
+                    ),
+                )
                 return True
             required_bindings = [b for b in bindings if required.get(b.service_key, True)]
             all_terminal = all(

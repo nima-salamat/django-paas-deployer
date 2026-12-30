@@ -1,0 +1,172 @@
+"""Fail-fast cleanup for required Ready App deployment failures."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+
+from django.db import transaction
+
+from deploy.models import Deploy, DeploymentStatusChoices
+from deployments.core.state.manager import StateManager
+from services.lifecycle import bump_lifecycle
+from services.models import Service
+
+from .models import ApplicationInstance, ApplicationInstanceService, ApplicationStatus
+
+logger = logging.getLogger(__name__)
+
+
+def _queue_failure_cleanup(instance_id: str, generation: int) -> None:
+    """Publish the durable failure-cleanup operation; reconciliation is fallback."""
+    try:
+        from .tasks import stop_failed_application_runtime
+
+        stop_failed_application_runtime.apply_async(
+            args=[str(instance_id), int(generation)],
+            queue="deployments",
+        )
+    except Exception:
+        logger.exception(
+            "Could not queue Ready App failure cleanup for %s; durable reconciliation will retry.",
+            instance_id,
+        )
+
+
+def request_application_failure_cleanup(
+    instance_id: str,
+    *,
+    message: str,
+    code: str = "APPLICATION_SERVICE_DEPLOYMENT_FAILED",
+) -> int | None:
+    """Fence child deployments and stop every child in reverse dependency order.
+
+    The parent remains STOPPING until all child runtimes are confirmed stopped.
+    Its original failure is preserved; a stop failure leaves the parent
+    DEGRADED rather than falsely reporting a complete cleanup.
+    """
+    with transaction.atomic():
+        instance = (
+            ApplicationInstance.objects.select_for_update()
+            .filter(pk=instance_id)
+            .first()
+        )
+        if instance is None or instance.stage == "deletion_pending":
+            return None
+
+        already_cleaning = (
+            instance.status == ApplicationStatus.STOPPING
+            and instance.runtime_operation == "failure"
+        )
+        if already_cleaning:
+            generation = int(instance.runtime_operation_generation or 0)
+        else:
+            legacy_failed_install = (
+                instance.status == ApplicationStatus.FAILED
+                and instance.stage == "service_failed"
+            )
+            if instance.status == ApplicationStatus.DEPLOYING and instance.cancel_requested:
+                # An explicit user cancellation owns this lifecycle.
+                return None
+            if not (
+                instance.status == ApplicationStatus.DEPLOYING
+                or legacy_failed_install
+            ):
+                return None
+
+            runtime_start = instance.runtime_operation == "start"
+            if not legacy_failed_install or not instance.error_code:
+                instance.error_code = str(code or "APPLICATION_SERVICE_DEPLOYMENT_FAILED")[:96]
+            if message:
+                instance.error_message = str(message)
+
+            instance.status = ApplicationStatus.STOPPING
+            instance.stage = "failure_cleanup_start" if runtime_start else "failure_cleanup"
+            instance.runtime_operation = "failure"
+            instance.runtime_operation_generation = int(
+                instance.runtime_operation_generation or 0
+            ) + 1
+            generation = int(instance.runtime_operation_generation)
+            instance.cancel_requested = False
+            instance.save(update_fields=[
+                "status", "stage", "runtime_operation",
+                "runtime_operation_generation", "error_code",
+                "error_message", "cancel_requested", "updated_at",
+            ])
+
+        bindings = list(
+            ApplicationInstanceService.objects
+            .select_for_update()
+            .filter(instance_id=instance.pk)
+        )
+        for binding in bindings:
+            deploy = Deploy.objects.select_for_update().filter(pk=binding.deploy_id).first()
+            if deploy is not None:
+                reason = (
+                    "Deployment cancelled because a required service in the "
+                    "owning Ready App failed."
+                )
+                if deploy.status == DeploymentStatusChoices.PENDING:
+                    StateManager.transition_deploy_system_terminal(
+                        deploy.pk,
+                        DeploymentStatusChoices.CANCELLED,
+                        update_fields={
+                            "cancel_requested": True,
+                            "stage": "cancelled",
+                            "progress": 100,
+                            "status_message": reason,
+                            "error_message": "",
+                        },
+                        event_payload={
+                            "event_id": str(uuid.uuid4()),
+                            "trace_id": str(deploy.pk),
+                            "deployment_id": str(deploy.pk),
+                            "service_id": str(deploy.service_id),
+                            "task_id": "ready-app-failure-cleanup",
+                            "event_type": "deployment.cancelled.warning",
+                            "stage": "cancelled",
+                            "level": "warning",
+                            "message": reason,
+                            "progress": 100,
+                            "details": {
+                                "controlled_by": "ready_app_failure_cleanup",
+                                "application_id": str(instance.pk),
+                            },
+                        },
+                    )
+                elif deploy.status in {
+                    DeploymentStatusChoices.RUNNING,
+                    DeploymentStatusChoices.ROLLING_BACK,
+                }:
+                    deploy.cancel_requested = True
+                    deploy.status_message = reason[:500]
+                    deploy.error_message = ""
+                    deploy.save(update_fields=[
+                        "cancel_requested", "status_message",
+                        "error_message", "updated_at",
+                    ])
+
+            service = (
+                Service.objects.select_for_update()
+                .filter(pk=binding.service_id)
+                .first()
+            )
+            if service is None:
+                continue
+            if str(service.desired_state or "").strip().lower() != "stopped":
+                lifecycle_generation = bump_lifecycle(
+                    service.pk,
+                    desired_state="stopped",
+                )
+                service.desired_state = "stopped"
+                service.lifecycle_generation = lifecycle_generation
+                service.save(update_fields=[
+                    "desired_state", "lifecycle_generation", "updated_at",
+                ])
+
+        transaction.on_commit(
+            lambda iid=str(instance.pk), gen=int(generation):
+                _queue_failure_cleanup(iid, gen)
+        )
+
+    return generation
