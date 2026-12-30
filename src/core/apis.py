@@ -334,9 +334,9 @@ class ProtectedMediaView(APIView):
         disposition = "inline" if ext in inline_exts else "attachment"
 
         resp = FileResponse(fh, content_type=content_type)
-        # Cache for 1 hour on the client (URL contains a unique uuid so caching
-        # is safe — a new avatar upload will produce a new URL).
-        resp["Cache-Control"] = "private, max-age=3600"
+        # Access depends on mutable profile/group membership privacy rules.
+        # Do not let a browser reuse protected bytes after access is revoked.
+        resp["Cache-Control"] = "private, no-store"
         resp["Content-Disposition"] = f'{disposition}; filename="{full_path.name}"'
         # Support HTTP Range requests for media (seeking in video/audio)
         resp["Accept-Ranges"] = "bytes"
