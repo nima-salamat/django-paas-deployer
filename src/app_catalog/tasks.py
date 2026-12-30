@@ -22,16 +22,13 @@ logger = logging.getLogger(__name__)
 
 
 def _mark_instance_failed(instance_id, message: str, code: str = "APPLICATION_DEPLOYMENT_FAILED"):
-    with transaction.atomic():
-        instance = ApplicationInstance.objects.select_for_update().filter(pk=instance_id).first()
-        if not instance or instance.status != ApplicationStatus.DEPLOYING or instance.cancel_requested:
-            return False
-        instance.status = ApplicationStatus.FAILED
-        instance.stage = "service_failed"
-        instance.error_code = code
-        instance.error_message = message
-        instance.save(update_fields=["status", "stage", "error_code", "error_message", "updated_at"])
-        return True
+    from .failure import request_application_failure_cleanup
+
+    return request_application_failure_cleanup(
+        str(instance_id),
+        message=message,
+        code=code,
+    ) is not None
 
 
 def _schedule_next(
@@ -275,17 +272,39 @@ def _finish_application_stop(
     *,
     failed_service_key: str | None = None,
     message: str = "",
+    failure_cleanup: bool = False,
 ) -> bool:
     with transaction.atomic():
         owner = ApplicationInstance.objects.select_for_update().filter(pk=instance_id).first()
         if (
             owner is None
             or owner.status != ApplicationStatus.STOPPING
-            or owner.runtime_operation != "stop"
+            or owner.runtime_operation != ("failure" if failure_cleanup else "stop")
             or int(owner.runtime_operation_generation or 0) != int(runtime_operation_generation)
         ):
             return False
-        if failed_service_key:
+        if failure_cleanup:
+            if failed_service_key:
+                owner.status = ApplicationStatus.DEGRADED
+                owner.stage = "failure_cleanup_failed"
+                cleanup_error = message or (
+                    f"Could not confirm that application service '{failed_service_key}' stopped."
+                )
+                owner.error_message = (
+                    f"{owner.error_message}\nRuntime cleanup incomplete: {cleanup_error}"
+                ).strip()
+            else:
+                runtime_start_failed = (
+                    owner.stage == "failure_cleanup_start"
+                    or owner.error_code == "APPLICATION_RUNTIME_START_FAILED"
+                )
+                owner.status = (
+                    ApplicationStatus.DEGRADED
+                    if runtime_start_failed
+                    else ApplicationStatus.FAILED
+                )
+                owner.stage = "runtime_start_failed" if runtime_start_failed else "service_failed"
+        elif failed_service_key:
             owner.status = ApplicationStatus.DEGRADED
             owner.stage = "runtime_stop_failed"
             owner.error_code = "APPLICATION_RUNTIME_STOP_FAILED"
@@ -322,6 +341,8 @@ def _finish_application_stop(
 def _continue_application_stop(
     instance_id: str,
     runtime_operation_generation: int,
+    *,
+    failure_cleanup: bool = False,
 ) -> dict[str, object]:
     """Stop one service at a time in reverse dependency order."""
     try:
@@ -333,6 +354,7 @@ def _continue_application_stop(
             int(runtime_operation_generation),
             failed_service_key="application",
             message=f"Application dependency graph could not be loaded for Stop All: {exc}",
+            failure_cleanup=failure_cleanup,
         )
         return {"stopped": False, "reason": "invalid_graph"}
 
@@ -351,7 +373,7 @@ def _continue_application_stop(
                 owner is None
                 or owner.stage == "deletion_pending"
                 or owner.status != ApplicationStatus.STOPPING
-                or owner.runtime_operation != "stop"
+                or owner.runtime_operation != ("failure" if failure_cleanup else "stop")
                 or int(owner.runtime_operation_generation or 0) != int(runtime_operation_generation)
             ):
                 return {"stopped": False, "reason": "stale_operation"}
@@ -382,10 +404,13 @@ def _continue_application_stop(
                             service.lifecycle_generation = lifecycle_generation
                             service.save(update_fields=["desired_state", "lifecycle_generation"])
                         continue
-                    if service_status in {
-                        str(SERVICE_STATUS_CHOICES.QUEUED).lower(),
-                        str(SERVICE_STATUS_CHOICES.DEPLOYING).lower(),
-                    }:
+                    if (
+                        service_status in {
+                            str(SERVICE_STATUS_CHOICES.QUEUED).lower(),
+                            str(SERVICE_STATUS_CHOICES.DEPLOYING).lower(),
+                        }
+                        and not failure_cleanup
+                    ):
                         task_data = {
                             "failed": True,
                             "message": (
@@ -401,26 +426,53 @@ def _continue_application_stop(
                                 (now - service.deploy_started).total_seconds()
                                 if service.deploy_started else stale_seconds + 1
                             )
-                            if age < stale_seconds:
+                            if age < stale_seconds and not failure_cleanup:
                                 return {
                                     "stopped": False,
                                     "reason": "child_stop_in_progress",
                                     "service": service_key,
                                 }
                             lifecycle_generation = int(service.lifecycle_generation or 0)
-                            task_id = str(service.task_id or uuid.uuid4())
+                            task_id = str(uuid.uuid4()) if failure_cleanup else str(service.task_id or uuid.uuid4())
                         else:
-                            lifecycle_generation = bump_lifecycle(service.pk, desired_state="stopped")
+                            # Failure cleanup already fenced all child services
+                            # before reaching this point. Reuse that generation
+                            # instead of bumping it again and invalidating our
+                            # own newly queued stop operation.
+                            if failure_cleanup and desired_state == "stopped":
+                                lifecycle_generation = int(service.lifecycle_generation or 0)
+                            else:
+                                lifecycle_generation = bump_lifecycle(
+                                    service.pk,
+                                    desired_state="stopped",
+                                )
                             task_id = str(uuid.uuid4())
-                            service.status = SERVICE_STATUS_CHOICES.STOPPING
-                            service.desired_state = "stopped"
-                            service.lifecycle_generation = lifecycle_generation
-                            service.task_id = task_id
-                            service.deploy_started = now
-                            service.save(update_fields=[
-                                "status", "desired_state", "lifecycle_generation",
-                                "task_id", "deploy_started",
-                            ])
+                            if service_status in {
+                                str(SERVICE_STATUS_CHOICES.QUEUED).lower(),
+                                str(SERVICE_STATUS_CHOICES.DEPLOYING).lower(),
+                            }:
+                                from deployments.core.state.manager import StateManager
+
+                                StateManager.transition_service(
+                                    service.pk,
+                                    SERVICE_STATUS_CHOICES.STOPPING,
+                                    update_fields={
+                                        "desired_state": "stopped",
+                                        "lifecycle_generation": lifecycle_generation,
+                                        "task_id": task_id,
+                                        "deploy_started": now,
+                                    },
+                                )
+                            else:
+                                service.status = SERVICE_STATUS_CHOICES.STOPPING
+                                service.desired_state = "stopped"
+                                service.lifecycle_generation = lifecycle_generation
+                                service.task_id = task_id
+                                service.deploy_started = now
+                                service.save(update_fields=[
+                                    "status", "desired_state", "lifecycle_generation",
+                                    "task_id", "deploy_started",
+                                ])
                         task_data = {
                             "service_id": str(service.pk),
                             "service_key": service_key,
@@ -434,6 +486,7 @@ def _continue_application_stop(
                 int(runtime_operation_generation),
                 failed_service_key=service_key,
                 message=str(task_data.get("message") or ""),
+                failure_cleanup=failure_cleanup,
             )
             return {"stopped": False, "reason": "child_stop_precondition_failed"}
 
@@ -470,7 +523,16 @@ def _continue_application_stop(
                 "task_id": task_data["task_id"],
             }
 
-    _finish_application_stop(str(instance_id), int(runtime_operation_generation))
+    if failure_cleanup:
+        ApplicationStackExecutor(str(instance_id))._terminalize_cancelled_children(
+            message="Deployment cancelled because a required service in the owning Ready App failed.",
+            controlled_by="ready_app_failure_cleanup",
+        )
+    _finish_application_stop(
+        str(instance_id),
+        int(runtime_operation_generation),
+        failure_cleanup=failure_cleanup,
+    )
     return {"stopped": True}
 
 
@@ -483,6 +545,19 @@ def stop_application_runtime(self, instance_id: str, runtime_operation_generatio
     )
 
 
+@shared_task(
+    bind=True,
+    name="app_catalog.stop_failed_application_runtime",
+)
+def stop_failed_application_runtime(self, instance_id: str, runtime_operation_generation: int):
+    """Stop all child services after a required Ready App service fails."""
+    return _continue_application_stop(
+        str(instance_id),
+        int(runtime_operation_generation),
+        failure_cleanup=True,
+    )
+
+
 @shared_task(name="app_catalog.advance_application_stop")
 def advance_application_stop(
     instance_id: str,
@@ -492,11 +567,12 @@ def advance_application_stop(
     owner = ApplicationInstance.objects.filter(
         pk=instance_id,
         status=ApplicationStatus.STOPPING,
-        runtime_operation="stop",
+        runtime_operation__in=("stop", "failure"),
         runtime_operation_generation=int(runtime_operation_generation),
     ).first()
     if owner is None:
         return {"advanced": False, "reason": "stale_operation"}
+    failure_cleanup = owner.runtime_operation == "failure"
 
     binding = ApplicationInstanceService.objects.select_related("service").filter(
         instance_id=instance_id,
@@ -511,12 +587,14 @@ def advance_application_stop(
             str(instance_id),
             int(runtime_operation_generation),
             failed_service_key=service_key,
+            failure_cleanup=failure_cleanup,
         )
         return {"advanced": False, "reason": "stop_not_confirmed"}
 
     return _continue_application_stop(
         str(instance_id),
         int(runtime_operation_generation),
+        failure_cleanup=failure_cleanup,
     )
 
 
@@ -528,13 +606,22 @@ def application_stop_failed(
     *args,
     **kwargs,
 ):
+    owner = ApplicationInstance.objects.filter(
+        pk=instance_id,
+        status=ApplicationStatus.STOPPING,
+        runtime_operation__in=("stop", "failure"),
+        runtime_operation_generation=int(runtime_operation_generation),
+    ).first()
+    failure_cleanup = bool(owner and owner.runtime_operation == "failure")
     _finish_application_stop(
         str(instance_id),
         int(runtime_operation_generation),
         failed_service_key=service_key,
+        message=f"Stop task failed for child service '{service_key}'.",
+        failure_cleanup=failure_cleanup,
     )
     logger.error(
-        "Ready App Stop All stopped at service %s/%s; dependency services remain running.",
+        "Ready App shutdown could not confirm service %s/%s stopped.",
         instance_id,
         service_key,
     )
@@ -716,6 +803,26 @@ def reconcile_application_installations():
     ).only("pk")
     recovered = 0
 
+    # Adopt historical failed installs from previous releases which could
+    # leave successful sibling services running after the parent was FAILED.
+    from .failure import request_application_failure_cleanup
+    for failed_instance in ApplicationInstance.objects.filter(
+        status=ApplicationStatus.FAILED,
+        stage="service_failed",
+    ).only("pk", "error_code", "error_message").iterator():
+        try:
+            request_application_failure_cleanup(
+                str(failed_instance.pk),
+                message=failed_instance.error_message or "A required service failed during application deployment.",
+                code=failed_instance.error_code or "APPLICATION_SERVICE_DEPLOYMENT_FAILED",
+            )
+            recovered += 1
+        except Exception:
+            logger.exception(
+                "Legacy failed Ready App cleanup could not start for %s",
+                failed_instance.pk,
+            )
+
     # Deletion intent is durable state, not a stale-cache condition. Process
     # every deletion_pending installation on every reconciliation tick so the
     # deployments worker remains a fallback executor even when the operations
@@ -804,6 +911,12 @@ def reconcile_application_installations():
                 _continue_application_stop(
                     str(instance.pk),
                     int(fresh.runtime_operation_generation or 0),
+                )
+            elif fresh.status == ApplicationStatus.STOPPING and fresh.runtime_operation == "failure":
+                _continue_application_stop(
+                    str(instance.pk),
+                    int(fresh.runtime_operation_generation or 0),
+                    failure_cleanup=True,
                 )
         except Exception:
             logger.exception("Application reconciliation failed for %s", instance.pk)
