@@ -58,6 +58,10 @@ def test_check_host_space_probes_daemon_filesystem(monkeypatch, daemon_root, cli
     assert observed["create"]["volumes"] == {expected_root: {"bind": "/host-storage", "mode": "ro"}}
     assert observed["create"]["network_mode"] == "none"
     assert observed["create"]["read_only"] is True
+    assert observed["create"]["user"] == "0:0"
+    assert observed["create"]["cap_drop"] == ["ALL"]
+    assert observed["create"]["network_mode"] == "none"
+    assert observed["create"]["security_opt"] == ["no-new-privileges:true"]
     assert observed["create"]["labels"]["passdeployer.purpose"] == "docker-storage-preflight"
     assert observed["removed"] == {"force": True}
 

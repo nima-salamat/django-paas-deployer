@@ -221,7 +221,11 @@ class Volume(Client):
                 read_only=True,
                 cap_drop=["ALL"],
                 security_opt=["no-new-privileges:true"],
-                user="65534:65534",
+                # DockerRootDir is commonly root-owned and not searchable by
+                # an arbitrary non-root UID. Run only this fixed statvfs probe
+                # as root inside the isolated container; it has no capabilities,
+                # network, writable mounts or writable root filesystem.
+                user="0:0",
                 mem_limit="64m",
                 pids_limit=16,
                 nano_cpus=100_000_000,
