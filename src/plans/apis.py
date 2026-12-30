@@ -534,6 +534,15 @@ class PlanApplyAPIView(APIView):
 
         except Service.DoesNotExist:
             return Response({"error": _('Service not found.')}, status=status.HTTP_404_NOT_FOUND)
+        except Deploy.DoesNotExist:
+            return Response(
+                {
+                    "result": "error",
+                    "code": "service_revision_missing",
+                    "detail": _('The active deployment no longer exists.'),
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
         except (DjangoValidationError, ValueError, TypeError) as exc:
             return Response(
                 {"error": _('The requested plan change is invalid.'), "detail": str(exc)},
