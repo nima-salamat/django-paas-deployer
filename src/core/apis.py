@@ -70,13 +70,11 @@ class DeploymentDownloadAPIView(APIView):
 
 
 class ProtectedMediaView(APIView):
-    # JWT header/query parsing is manual so an expired header cannot prevent a
-    # valid query token from being tried. SessionAuthentication is retained as
-    # an optional browser-cookie fallback for deployments that use Django sessions.
-    authentication_classes = [SessionAuthentication]
-    permission_classes = [AllowAny]
+    """Serve protected media with object-level authorization.
 
-    """Serve media files from MEDIA_ROOT with session-bound JWT auth.
+    JWT header/query parsing is manual so an expired header cannot prevent a
+    valid query token from being tried. SessionAuthentication is retained as
+    an optional browser-cookie fallback for deployments that use Django sessions.
 
     Accepts Authorization: Bearer <token> header OR ?token=<token> query.
     Used for group avatars, user profile photos, ticket attachments and
@@ -88,8 +86,8 @@ class ProtectedMediaView(APIView):
       /media/tickets/<path:path>    → ticket attachments
     """
 
-    # No authentication_classes / permission_classes: we authenticate manually
-    # so we can accept ?token= query (which the standard DRF JWT auth doesn't).
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [AllowAny]
 
     # Allowed path prefixes under MEDIA_ROOT. Anything outside these is 404.
     ALLOWED_PREFIXES = ("messenger/", "images/", "tickets/")
