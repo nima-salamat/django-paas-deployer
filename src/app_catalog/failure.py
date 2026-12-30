@@ -7,10 +7,9 @@ import uuid
 
 from django.db import transaction
 
-from deploy.models import Deploy, DeploymentStatusChoices
+from deploy.models import DeploymentStatusChoices
 from deployments.core.state.manager import StateManager
 from services.lifecycle import bump_lifecycle
-from services.models import Service
 
 from .models import ApplicationInstance, ApplicationInstanceService, ApplicationStatus
 

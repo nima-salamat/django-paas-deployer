@@ -486,3 +486,34 @@ def test_check_host_space_uses_configured_docker_mirror_for_official_probe_image
     assert (ok, free_mb) == (True, 2048)
     images.get.assert_called_once_with(mirrored_image)
     images.pull.assert_called_once_with(mirrored_image)
+
+
+def test_volume_create_reports_the_actual_storage_probe_failure(monkeypatch):
+    diagnostic = {
+        "exception_type": "PermissionError",
+        "error": "[Errno 13] Permission denied: '/host-storage'",
+        "docker_storage_path": "/var/lib/docker",
+        "probe_image": "docker.arvancloud.ir/python:3.11-slim",
+    }
+
+    def unavailable_probe(required_mb=None):
+        volume_manager._SPACE_CHECK_DIAGNOSTICS.last_error = diagnostic
+        return False, -1
+
+    monkeypatch.setattr(
+        volume_manager.Volume,
+        "check_host_space",
+        staticmethod(unavailable_probe),
+    )
+    managed_volume = volume_manager.Volume(
+        name="pd-probe-permission-test",
+        size_mb=16,
+        require_managed=False,
+    )
+
+    with pytest.raises(volume_manager.VolumeError) as raised:
+        managed_volume.create()
+
+    assert raised.value.details["check"] == "unavailable"
+    assert raised.value.details["probe_error"] == diagnostic
+    assert raised.value.details["probe_error"]["exception_type"] == "PermissionError"
