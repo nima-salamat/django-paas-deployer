@@ -283,14 +283,28 @@ class PlanApplyAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, planId=None):
-        from django.shortcuts import get_object_or_404
-        from services.models import Service
-        from services.revisioning import get_active_deploy
-        from deployments.celery.tasks import deploy as start_service
-        from core.global_settings.config import SERVICE_STATUS_CHOICES
-        from django.db import transaction
+        from uuid import uuid4
 
         from django.core.exceptions import ValidationError as DjangoValidationError
+        from django.db import transaction
+        from django.utils import timezone
+
+        from core.global_settings.config import SERVICE_STATUS_CHOICES
+        from deploy.api_config import (
+            _db_credential_audit,
+            _normalize_db_credentials,
+            _parse_deploy_config,
+        )
+        from deploy.models import Deploy, DeploymentStatusChoices
+        from deployments.celery.tasks import deploy as start_service, run_db_deploy
+        from deployments.common.exceptions import InvalidServiceStateError
+        from deployments.core.db_deployer import DB_PLATFORMS, validate_db_config
+        from deployments.core.state.manager import StateManager
+        from services.billing import service_has_start_credit
+        from services.lifecycle import bump_lifecycle
+        from services.lifecycle.fencing import StaleLifecycleError
+        from services.models import Service
+        from services.revisioning import get_active_deploy
 
         try:
             plan = Plan.objects.get(pk=planId)
@@ -365,12 +379,15 @@ class PlanApplyAPIView(APIView):
                         status=status.HTTP_409_CONFLICT,
                     )
 
-                # Validate the optional redeploy before changing the durable plan.
-                # Returning a 409 from inside atomic() commits, rather than rolls
-                # back, so all failure checks must precede the mutation.
+                # All checks run before the plan is durably changed. A return
+                # from inside atomic() commits, so do not mutate until the whole
+                # immediate-redeploy request has passed validation.
                 deploy_item = None
+                platform = str(plan.platform or "").strip().lower()
+                is_db = platform in DB_PLATFORMS
+                deploy_config = None
                 if apply_immediately:
-                    deploy_item = get_active_deploy(service)
+                    deploy_item = get_active_deploy(service, for_update=True)
                     if deploy_item is None or service.active_revision_id is None:
                         return Response(
                             {
@@ -381,17 +398,161 @@ class PlanApplyAPIView(APIView):
                             status=status.HTTP_409_CONFLICT,
                         )
 
+                    deploy_item = (
+                        Deploy.objects.select_for_update()
+                        .select_related("service", "service__plan")
+                        .get(pk=deploy_item.pk)
+                    )
+                    if deploy_item.status in (
+                        DeploymentStatusChoices.RUNNING,
+                        DeploymentStatusChoices.ROLLING_BACK,
+                    ) or (
+                        deploy_item.status == DeploymentStatusChoices.PENDING
+                        and bool(deploy_item.execution_task_id)
+                    ):
+                        return Response(
+                            {
+                                "result": "error",
+                                "code": "deployment_already_running",
+                                "detail": _('The active deployment already has an execution in progress.'),
+                            },
+                            status=status.HTTP_409_CONFLICT,
+                        )
+
+                    # The selected plan may have a different hourly price.
+                    # Check credit against the target plan, not the old one.
+                    service.plan = plan
+                    if not service_has_start_credit(service):
+                        return Response(
+                            {
+                                "result": "error",
+                                "code": "INSUFFICIENT_BALANCE",
+                                "detail": _('Your available credit is exhausted. Add credit before starting this paid service.'),
+                            },
+                            status=status.HTTP_402_PAYMENT_REQUIRED,
+                        )
+
+                    deploy_config = _parse_deploy_config(deploy_item.config)
+                    deploy_config["platform"] = platform
+                    if is_db:
+                        deploy_config = _normalize_db_credentials(deploy_config, platform)
+                        errors = validate_db_config(platform, deploy_config)
+                        audit = _db_credential_audit(deploy_config)
+                        if errors:
+                            return Response(
+                                {
+                                    "result": "error",
+                                    "detail": _("DB config validation failed: ") + "; ".join(errors),
+                                    "errors": errors,
+                                    "credential_audit": audit,
+                                },
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+                        if platform in ("mysql", "mariadb") and not (
+                            str(deploy_config.get("root_password") or "").strip()
+                            or str(deploy_config.get("password") or "").strip()
+                        ):
+                            return Response(
+                                {
+                                    "result": "error",
+                                    "detail": _(
+                                        "MySQL/MariaDB deploy.config has no root_password/password. "
+                                        "Update credentials before starting."
+                                    ),
+                                    "credential_audit": audit,
+                                },
+                                status=status.HTTP_400_BAD_REQUEST,
+                            )
+
+                # Persist the requested plan through model validation.
                 service.plan = plan
-                if apply_immediately:
-                    service.status = SERVICE_STATUS_CHOICES.QUEUED
-                service.save()
+                service.save(update_fields=["plan"])
 
                 if apply_immediately:
-                    transaction.on_commit(
-                        lambda deploy_id=str(deploy_item.id): start_service.delay(deploy_id)
+                    # The Celery worker accepts a deployment only when both
+                    # Deploy.execution_task_id and Service.task_id match its
+                    # task ID, and it fences completion by lifecycle generation.
+                    # Merely setting status=QUEUED and calling delay() leaves an
+                    # unowned job that the worker correctly refuses to execute.
+                    task_id = str(uuid4())
+                    previous_active = get_active_deploy(service, for_update=True)
+                    previous_deploy_id = previous_active.pk if previous_active else None
+                    if previous_deploy_id == deploy_item.pk:
+                        previous_deploy_id = None
+
+                    lifecycle_generation = bump_lifecycle(
+                        service.pk,
+                        desired_state="running",
+                    )
+                    StateManager.transition_service(
+                        service.pk,
+                        SERVICE_STATUS_CHOICES.QUEUED,
+                        update_fields={
+                            "deploy_started": timezone.now(),
+                            "task_id": task_id,
+                            "desired_state": "running",
+                            "lifecycle_generation": lifecycle_generation,
+                        },
+                        expected_lifecycle_generation=lifecycle_generation,
+                    )
+                    deploy_updates = {
+                        "stage": "queued",
+                        "progress": 0,
+                        "status_message": _("Deployment queued."),
+                        "error_message": "",
+                        "cancel_requested": False,
+                        "execution_task_id": task_id,
+                        "worker_heartbeat_at": None,
+                        "previous_deploy_id": previous_deploy_id,
+                        "expected_lifecycle_generation": lifecycle_generation,
+                        "expected_active_revision_id": str(service.active_revision_id or ""),
+                        "worker_recovery_attempts": 0,
+                    }
+                    if deploy_config is not None and deploy_config != _parse_deploy_config(deploy_item.config):
+                        deploy_updates["config"] = deploy_config
+                    StateManager.transition_deploy(
+                        deploy_item.pk,
+                        DeploymentStatusChoices.PENDING,
+                        update_fields=deploy_updates,
                     )
 
-        except (Service.DoesNotExist, DjangoValidationError, ValueError, TypeError):
-            return Response({"error": _('Service not found or plan change is invalid.')}, status=status.HTTP_404_NOT_FOUND)
+                    deploy_pk = str(deploy_item.pk)
+                    if is_db:
+                        transaction.on_commit(
+                            lambda deploy_id=deploy_pk, tid=task_id: run_db_deploy.apply_async(
+                                args=[deploy_id],
+                                task_id=tid,
+                            )
+                        )
+                    else:
+                        transaction.on_commit(
+                            lambda deploy_id=deploy_pk, tid=task_id: start_service.apply_async(
+                                args=[deploy_id],
+                                task_id=tid,
+                            )
+                        )
 
-        return Response({"result": "success", "detail": _('Plan applied to target.')}, status=status.HTTP_202_ACCEPTED)
+        except Service.DoesNotExist:
+            return Response({"error": _('Service not found.')}, status=status.HTTP_404_NOT_FOUND)
+        except (DjangoValidationError, ValueError, TypeError) as exc:
+            return Response(
+                {"error": _('The requested plan change is invalid.'), "detail": str(exc)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except (InvalidServiceStateError, StaleLifecycleError) as exc:
+            return Response(
+                {
+                    "result": "error",
+                    "code": "service_transition_conflict",
+                    "detail": str(exc),
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        response_data = {
+            "result": "success",
+            "detail": _('Plan applied to target.'),
+        }
+        if apply_immediately and deploy_item is not None:
+            response_data["task_id"] = task_id
+        return Response(response_data, status=status.HTTP_202_ACCEPTED)
