@@ -119,7 +119,7 @@ class Service(BaseModel):
         null=True,
         blank=True,
         editable=False,
-        help_text="Latest billing observation or effective plan-assignment boundary; prevents retroactive runtime charges.",
+        help_text="Latest successful Swarm runtime snapshot applied to prepaid billing.",
     )
     def clean(self):
         super().clean()
