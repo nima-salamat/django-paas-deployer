@@ -92,8 +92,13 @@ class Plan(BaseModel):
                 .first()
                 if self.pk else None
             )
+            update_fields = kwargs.get("update_fields")
+            if update_fields is not None:
+                update_fields = set(update_fields)
+            updates_price = update_fields is None or "price_per_hour" in update_fields
             price_changed = (
-                previous is not None
+                updates_price
+                and previous is not None
                 and previous["price_per_hour"] != self.price_per_hour
             )
             effective_at = timezone.now() if price_changed else None
