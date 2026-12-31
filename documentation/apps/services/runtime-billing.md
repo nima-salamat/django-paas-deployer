@@ -8,7 +8,7 @@ Docker Swarm is the runtime authority. Each billing tick obtains one Swarm servi
 
 ## Time and rounding
 
-For a new session, the start is the later of the earliest current RUNNING task timestamp, the one-time migration cut-over timestamp, and the Service's last applied observation cursor. This includes the short interval before the next 15-second sweep without retroactively charging existing runtime.
+For a new session, the start is the later of the earliest current RUNNING task timestamp, the one-time migration cut-over timestamp, and the Service's last applied observation cursor. This includes the short interval before the next 15-second sweep without retroactively charging existing runtime. Changing a Service's Plan, or changing a Plan's hourly price, advances that cursor for Services without an open billing session. A later free-to-paid change therefore starts charging from the effective change boundary, not from an older Docker task start. An already-open session retains its snapshotted hourly rate until it closes.
 
 For an active session, the next charge uses elapsed microseconds rather than a fixed poll interval:
 
