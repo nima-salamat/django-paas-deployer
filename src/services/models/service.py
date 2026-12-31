@@ -1,4 +1,4 @@
-from django.db import models
+from django.db import models, transaction
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, MaxValueValidator
 from django.db.models import Sum, Q
@@ -119,7 +119,7 @@ class Service(BaseModel):
         null=True,
         blank=True,
         editable=False,
-        help_text="Latest successful Swarm runtime snapshot applied to prepaid billing.",
+        help_text="Latest billing observation or effective plan-assignment boundary; prevents retroactive runtime charges.",
     )
     def clean(self):
         super().clean()
@@ -151,18 +151,54 @@ class Service(BaseModel):
     def save(self, *args, **kwargs):
         self.full_clean()
 
-        selected_deploy_changed = False
+        using = kwargs.get("using")
+        atomic_kwargs = {"using": using} if using else {}
+        with transaction.atomic(**atomic_kwargs):
+            manager = type(self).objects.using(using) if using else type(self).objects
+            old = (
+                manager.select_for_update()
+                .filter(pk=self.pk)
+                .values("plan_id", "selected_deploy_id", "billing_last_observed_at")
+                .first()
+                if self.pk else None
+            )
 
-        if self.pk and Service.objects.filter(pk=self.pk).exists():
-            old = Service.objects.get(pk=self.pk)
-            if old.selected_deploy != self.selected_deploy:
-                selected_deploy_changed = True
-        else:
-            selected_deploy_changed = bool(self.selected_deploy)
+            selected_deploy_changed = (
+                old["selected_deploy_id"] != self.selected_deploy_id
+                if old else bool(self.selected_deploy)
+            )
+            plan_changed = old is not None and old["plan_id"] != self.plan_id
 
-        if selected_deploy_changed:
-            self.selected_deploy_at = timezone.now()
-        super().save(*args, **kwargs)
+            update_fields = kwargs.get("update_fields")
+            if selected_deploy_changed:
+                self.selected_deploy_at = timezone.now()
+                if update_fields is not None:
+                    update_fields = set(update_fields)
+                    update_fields.add("selected_deploy_at")
+
+            if plan_changed:
+                from .billing import ServiceBillingSession
+
+                session_manager = (
+                    ServiceBillingSession.objects.using(using)
+                    if using else ServiceBillingSession.objects
+                )
+                has_open_session = session_manager.filter(
+                    service_id=self.pk,
+                    ended_at__isnull=True,
+                ).exists()
+                if not has_open_session:
+                    effective_at = timezone.now()
+                    previous_cursor = old["billing_last_observed_at"]
+                    if previous_cursor is None or previous_cursor < effective_at:
+                        self.billing_last_observed_at = effective_at
+                        if update_fields is not None:
+                            update_fields = set(update_fields)
+                            update_fields.add("billing_last_observed_at")
+
+            if update_fields is not None:
+                kwargs["update_fields"] = update_fields
+            super().save(*args, **kwargs)
 
     def get_docker_service_name(self):
         return canonical_service_name(self.id, self.name)
