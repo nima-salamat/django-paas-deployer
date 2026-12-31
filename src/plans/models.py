@@ -1,4 +1,5 @@
-from django.db import models
+from django.db import models, transaction
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from core.global_settings.config import NameChoices, PlanTypeChoices, PLATFORM_CHOICES, StorageTypeChoices
 from core.base.BaseModel import BaseModel
@@ -72,6 +73,50 @@ class Plan(BaseModel):
 
     def __repr__(self):
         return f"<Plan {self.name} ({self.platform})>"
+
+    def save(self, *args, **kwargs):
+        """Rebase not-yet-open billing sessions when this Plan's rate changes.
+
+        Active sessions keep their snapshotted rate. Services without an active
+        session receive a monotonic billing cursor so a newly paid Plan cannot
+        charge runtime that predates the price change.
+        """
+        using = kwargs.get("using")
+        atomic_kwargs = {"using": using} if using else {}
+        with transaction.atomic(**atomic_kwargs):
+            manager = type(self).objects.using(using) if using else type(self).objects
+            previous = (
+                manager.select_for_update()
+                .filter(pk=self.pk)
+                .values("price_per_hour")
+                .first()
+                if self.pk else None
+            )
+            price_changed = (
+                previous is not None
+                and previous["price_per_hour"] != self.price_per_hour
+            )
+            effective_at = timezone.now() if price_changed else None
+
+            super().save(*args, **kwargs)
+
+            if price_changed:
+                from services.models import Service, ServiceBillingSession
+
+                service_manager = Service.objects.using(using) if using else Service.objects
+                session_manager = (
+                    ServiceBillingSession.objects.using(using)
+                    if using else ServiceBillingSession.objects
+                )
+                active_service_ids = session_manager.filter(
+                    ended_at__isnull=True,
+                ).values("service_id")
+                service_manager.filter(plan_id=self.pk).exclude(
+                    pk__in=active_service_ids,
+                ).filter(
+                    models.Q(billing_last_observed_at__isnull=True)
+                    | models.Q(billing_last_observed_at__lt=effective_at)
+                ).update(billing_last_observed_at=effective_at)
 
     @property
     def price_per_day(self):
