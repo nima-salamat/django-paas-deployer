@@ -163,13 +163,30 @@ class Service(BaseModel):
                 if self.pk else None
             )
 
-            selected_deploy_changed = (
-                old["selected_deploy_id"] != self.selected_deploy_id
-                if old else bool(self.selected_deploy)
-            )
-            plan_changed = old is not None and old["plan_id"] != self.plan_id
-
             update_fields = kwargs.get("update_fields")
+            if update_fields is not None:
+                update_fields = set(update_fields)
+            saves_selected_deploy = (
+                update_fields is None
+                or bool({"selected_deploy", "selected_deploy_id"} & update_fields)
+            )
+            saves_plan = (
+                update_fields is None
+                or bool({"plan", "plan_id"} & update_fields)
+            )
+            selected_deploy_changed = (
+                saves_selected_deploy
+                and (
+                    old["selected_deploy_id"] != self.selected_deploy_id
+                    if old else bool(self.selected_deploy)
+                )
+            )
+            plan_changed = (
+                saves_plan
+                and old is not None
+                and old["plan_id"] != self.plan_id
+            )
+
             if selected_deploy_changed:
                 self.selected_deploy_at = timezone.now()
                 if update_fields is not None:
