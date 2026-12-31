@@ -62,7 +62,7 @@ class BillingUsageAPIView(APIView):
         )
         by_day = {
             row["day"]: {
-                "amount": _money(row["amount"]),
+                "amount": row["amount"] or Decimal("0"),
                 "transactions": row["transactions"],
             }
             for row in grouped
@@ -70,7 +70,7 @@ class BillingUsageAPIView(APIView):
         daily = [
             {
                 "date": (first_day + timedelta(days=index)).isoformat(),
-                "amount": by_day.get(first_day + timedelta(days=index), {}).get("amount", "0.000"),
+                "amount": _money(by_day.get(first_day + timedelta(days=index), {}).get("amount", Decimal("0"))),
                 "transactions": by_day.get(first_day + timedelta(days=index), {}).get("transactions", 0),
             }
             for index in range(days)
