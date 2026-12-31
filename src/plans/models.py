@@ -108,15 +108,30 @@ class Plan(BaseModel):
                     ServiceBillingSession.objects.using(using)
                     if using else ServiceBillingSession.objects
                 )
-                active_service_ids = session_manager.filter(
-                    ended_at__isnull=True,
-                ).values("service_id")
-                service_manager.filter(plan_id=self.pk).exclude(
-                    pk__in=active_service_ids,
-                ).filter(
-                    models.Q(billing_last_observed_at__isnull=True)
-                    | models.Q(billing_last_observed_at__lt=effective_at)
-                ).update(billing_last_observed_at=effective_at)
+                # Serialize with billing reconciliation and Service plan
+                # reassignment. Billing locks Service rows before creating a
+                # session; locking these rows first lets this transaction
+                # re-check active sessions after any in-flight settlement.
+                service_ids = list(
+                    service_manager.select_for_update()
+                    .filter(plan_id=self.pk)
+                    .order_by("pk")
+                    .values_list("pk", flat=True)
+                )
+                if service_ids:
+                    active_service_ids = session_manager.filter(
+                        ended_at__isnull=True,
+                        service_id__in=service_ids,
+                    ).values("service_id")
+                    service_manager.filter(
+                        pk__in=service_ids,
+                        plan_id=self.pk,
+                    ).exclude(
+                        pk__in=active_service_ids,
+                    ).filter(
+                        models.Q(billing_last_observed_at__isnull=True)
+                        | models.Q(billing_last_observed_at__lt=effective_at)
+                    ).update(billing_last_observed_at=effective_at)
 
     @property
     def price_per_day(self):
