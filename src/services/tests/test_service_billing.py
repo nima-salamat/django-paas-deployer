@@ -544,6 +544,29 @@ class ServiceBillingLedgerTests(TestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.balance, Decimal("100.000"))
 
+    def test_plan_price_change_keeps_an_open_sessions_rate_snapshot(self):
+        started = timezone.now()
+        observations = {
+            str(self.service.pk): RuntimeBillingObservation(running=True)
+        }
+        reconcile_service_billing(observations=observations, observed_at=started)
+
+        self.plan.price_per_hour = 20
+        self.plan.save(update_fields=["price_per_hour"])
+
+        session = ServiceBillingSession.objects.get(service=self.service)
+        self.assertEqual(session.hourly_rate, Decimal("10.000"))
+
+        result = reconcile_service_billing(
+            observations=observations,
+            observed_at=started + timedelta(seconds=10),
+        )
+        self.user.refresh_from_db()
+        ledger = ServiceBillingTransaction.objects.get(service=self.service)
+        self.assertEqual(ledger.hourly_rate, Decimal("10.000"))
+        self.assertEqual(result["charged"], "0.028")
+        self.assertEqual(self.user.balance, Decimal("99.972"))
+
     def test_plan_price_change_from_free_to_paid_does_not_backbill_running_service(self):
         config = ServiceBillingConfig.objects.get(key="default")
         config.enabled_at = timezone.now() - timedelta(days=2)
