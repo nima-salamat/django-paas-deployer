@@ -47,7 +47,7 @@ Source of truth: `src/services/models.py`. Django/Django-contrib inherited field
 | `runtime_config` | `JSONField` | no | yes | `dict` | DB non-null, blank allowed | Runtime execution settings for the workload. |
 | `desired_state` | `CharField` | no | no | `"stopped"` | DB non-null, blank not allowed, choices | Durable user intent for whether the workload should run or stop. |
 | `lifecycle_generation` | `PositiveIntegerField` | no | no | `0` | DB non-null, blank not allowed | Monotonic fence used to invalidate stale worker operations. |
-| `billing_last_observed_at` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed, editable=False | Monotonic cursor for the latest successful Swarm billing observation applied to this Service. |
+| `billing_last_observed_at` | `DateTimeField` | yes | yes | `—` | DB nullable, blank allowed, editable=False | Monotonic billing cursor: latest successful Swarm observation or effective Plan assignment/price-change boundary. |
 
 ### Field-level notes
 
