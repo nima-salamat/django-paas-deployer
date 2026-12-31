@@ -544,6 +544,83 @@ class ServiceBillingLedgerTests(TestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.balance, Decimal("100.000"))
 
+    def test_plan_price_change_from_free_to_paid_does_not_backbill_running_service(self):
+        config = ServiceBillingConfig.objects.get(key="default")
+        config.enabled_at = timezone.now() - timedelta(days=2)
+        config.save(update_fields=["enabled_at"])
+
+        self.plan.price_per_hour = 0
+        self.plan.save(update_fields=["price_per_hour"])
+        self.plan.price_per_hour = 10
+        self.plan.save(update_fields=["price_per_hour"])
+
+        self.service.refresh_from_db()
+        billing_boundary = self.service.billing_last_observed_at
+        self.assertIsNotNone(billing_boundary)
+
+        observed_at = billing_boundary + timedelta(seconds=10)
+        old_runtime_start = billing_boundary - timedelta(days=2)
+        result = reconcile_service_billing(
+            observations={
+                str(self.service.pk): RuntimeBillingObservation(
+                    running=True,
+                    started_at=old_runtime_start,
+                )
+            },
+            observed_at=observed_at,
+        )
+
+        self.user.refresh_from_db()
+        session = ServiceBillingSession.objects.get(service=self.service)
+        ledger = ServiceBillingTransaction.objects.get(service=self.service)
+        self.assertEqual(session.started_at, billing_boundary)
+        self.assertEqual(ledger.usage_started_at, billing_boundary)
+        self.assertEqual(ledger.usage_seconds, Decimal("10.000000"))
+        self.assertEqual(result["charged"], "0.028")
+        self.assertEqual(self.user.balance, Decimal("99.972"))
+
+    def test_changing_running_service_plan_sets_a_new_billing_boundary(self):
+        config = ServiceBillingConfig.objects.get(key="default")
+        config.enabled_at = timezone.now() - timedelta(days=2)
+        config.save(update_fields=["enabled_at"])
+
+        new_plan = Plan.objects.create(
+            name="Silver",
+            platform="docker",
+            plan_type="APP",
+            max_cpu=2,
+            max_ram=1024,
+            max_storage=20,
+            price_per_hour=20,
+            storage_type="SSD",
+        )
+        self.service.plan = new_plan
+        self.service.save(update_fields=["plan"])
+
+        self.service.refresh_from_db()
+        billing_boundary = self.service.billing_last_observed_at
+        self.assertIsNotNone(billing_boundary)
+
+        observed_at = billing_boundary + timedelta(seconds=10)
+        result = reconcile_service_billing(
+            observations={
+                str(self.service.pk): RuntimeBillingObservation(
+                    running=True,
+                    started_at=billing_boundary - timedelta(days=2),
+                )
+            },
+            observed_at=observed_at,
+        )
+
+        self.user.refresh_from_db()
+        session = ServiceBillingSession.objects.get(service=self.service)
+        ledger = ServiceBillingTransaction.objects.get(service=self.service)
+        self.assertEqual(session.started_at, billing_boundary)
+        self.assertEqual(ledger.hourly_rate, Decimal("20.000"))
+        self.assertEqual(ledger.usage_seconds, Decimal("10.000000"))
+        self.assertEqual(result["charged"], "0.056")
+        self.assertEqual(self.user.balance, Decimal("99.944"))
+
     def test_start_credit_requires_positive_balance_only_for_paid_plans(self):
         self.user.balance = Decimal("0.000")
         self.user.save(update_fields=["balance"])
