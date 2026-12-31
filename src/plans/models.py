@@ -86,7 +86,7 @@ class Plan(BaseModel):
         with transaction.atomic(**atomic_kwargs):
             manager = type(self).objects.using(using) if using else type(self).objects
             previous = (
-                manager.select_for_update()
+                manager.select_for_update(no_key=True)
                 .filter(pk=self.pk)
                 .values("price_per_hour")
                 .first()
