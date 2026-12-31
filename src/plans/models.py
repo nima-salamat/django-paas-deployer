@@ -1,4 +1,4 @@
-from django.db import models, transaction
+from django.db import connections, models, transaction
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from core.global_settings.config import NameChoices, PlanTypeChoices, PLATFORM_CHOICES, StorageTypeChoices
@@ -85,9 +85,13 @@ class Plan(BaseModel):
         atomic_kwargs = {"using": using} if using else {}
         with transaction.atomic(**atomic_kwargs):
             manager = type(self).objects.using(using) if using else type(self).objects
-            previous = (
+            lock_manager = (
                 manager.select_for_update(no_key=True)
-                .filter(pk=self.pk)
+                if connections[using or "default"].features.has_select_for_update_no_key
+                else manager
+            )
+            previous = (
+                lock_manager.filter(pk=self.pk)
                 .values("price_per_hour")
                 .first()
                 if self.pk else None
