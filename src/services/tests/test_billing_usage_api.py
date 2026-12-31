@@ -60,6 +60,10 @@ class BillingUsageAPIViewTests(TestCase):
         self.assertEqual(report["period_total"], "7.750")
         self.assertEqual(report["transaction_count"], 2)
         self.assertEqual(report["today"], "7.750")
+        today_date = timezone.localdate().isoformat()
+        today_usage = next(item for item in report["daily"] if item["date"] == today_date)
+        self.assertEqual(today_usage["amount"], "7.750")
+        self.assertEqual(today_usage["transactions"], 2)
         self.assertEqual(len(report["daily"]), 7)
         self.assertEqual(len(report["recent"]), 2)
 
