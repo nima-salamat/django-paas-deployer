@@ -31,19 +31,19 @@ Every production source surface must be mapped to its owning canonical document 
 | `agent` | 39 | [agent](./agent/README.md) |
 | `users` | 17 | [users](./users/README.md) |
 | `auth_users` | 24 | [auth_users](./auth_users/README.md) |
-| `services` | 35 | [services](./services/README.md) |
+| `services` | 47 | [services](./services/README.md) |
 | `plans` | 11 | [plans](./plans/README.md) |
-| `deploy` | 22 | [deploy](./deploy/README.md) |
-| `deployments` | 105 | [deployments](./deployments/README.md) |
+| `deploy` | 28 | [deploy](./deploy/README.md) |
+| `deployments` | 126 | [deployments](./deployments/README.md) |
 | `logs` | 13 | [logs](./logs/README.md) |
-| `app_catalog` | 20 | [app_catalog](./app_catalog/README.md) |
+| `app_catalog` | 23 | [app_catalog](./app_catalog/README.md) |
 | `messenger` | 33 | [messenger](./messenger/README.md) |
 | `tickets` | 18 | [tickets](./tickets/README.md) |
 | `custom_emails` | 10 | [custom_emails](./custom_emails/README.md) |
 | `docs` | 6 | [docs](./docs/README.md) |
 | `core` | 27 | [core](./core/README.md) |
 | `cms` | 8 | [cms](./cms/README.md) |
-| **Total** | **388** | **15 app boundaries** |
+| **Total** | **430** | **15 app boundaries** |
 
 ### Module-level inventory
 
@@ -389,6 +389,7 @@ Every production source surface must be mapped to its owning canonical document 
 - `src/app_catalog/compose.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/compose_catalog.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/executor.py` → [app_catalog](./app_catalog/README.md)
+- `src/app_catalog/failure.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/lifecycle.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/management/commands/migrate_service_domain.py` → [app_catalog](./app_catalog/README.md)
 - `src/app_catalog/models.py` → [app_catalog](./app_catalog/README.md)
