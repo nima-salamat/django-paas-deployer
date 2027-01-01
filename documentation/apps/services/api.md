@@ -78,6 +78,15 @@ The literal shell prefix is services/services because services/urls.py registers
 
 Runtime logs: /services/service/<uuid:pk>/logs/ and /services/service/<uuid:pk>/logs/export/. Admin collector health: /services/admin/logging/health/. Volume files: /services/volume/<uuid:pk>/files/ and /services/volume/<uuid:pk>/download/.
 
+
+## Billing usage report
+
+| Method | Exact route | Query parameters | Contract |
+|---|---|---|---|
+| GET | /services/billing/usage/ | `days` (1–90, default 30); `limit` (1–50, default 10) | Authenticated, owner-scoped usage report. Returns daily totals, per-service totals for charting, account metrics, and the latest charge ledger rows. The recent ledger is capped at 50 rows; clients increase `limit` by 10 to reveal more without fetching all rows initially. |
+
+The report's `daily` series covers the requested period and includes zero-spend dates. `by_service` groups charges by the immutable service identity snapshot, retaining rows if the Service foreign key has been deleted. `recent_total`, `recent_has_more`, and `recent_limit` describe the progressively revealed recent ledger.
+
 ## Sharing
 
 | Method | Exact route | Contract |
