@@ -66,6 +66,29 @@ Source of truth: `src/users/models.py`. Django/Django-contrib inherited fields a
 - `date_joined`: `DateTimeField` with DB non-null, blank not allowed. The model declaration is authoritative for validation and persistence behavior.
 - `national_id`: `CharField` with DB nullable, blank allowed. The model declaration is authoritative for validation and persistence behavior.
 
+## AccountBalanceAdjustment
+
+**Bases:** `models.Model`  
+**Declared fields:** 7
+
+| Field | Django type | DB nullable | Blank | Default | Constraints / relation | Purpose / contract |
+|---|---|---:|---:|---|---|---|
+| `user` | `ForeignKey` | no | no | `—` | DB non-null, blank not allowed, on_delete=CASCADE; related_name=balance_adjustments | Account whose credit was adjusted. |
+| `actor` | `ForeignKey` | yes | yes | `—` | DB nullable, blank allowed, on_delete=SET_NULL; related_name=balance_adjustments_performed | Administrator who performed the adjustment; nullable audit reference. |
+| `delta` | `DecimalField` | no | no | `—` | DB non-null, max_digits=14, decimal_places=3 | Signed amount applied to the account. |
+| `balance_before` | `DecimalField` | no | no | `—` | DB non-null, max_digits=14, decimal_places=3 | Account balance before the change. |
+| `balance_after` | `DecimalField` | no | no | `—` | DB non-null, max_digits=14, decimal_places=3 | Account balance after the change. |
+| `reason` | `CharField` | no | no | `—` | DB non-null, max_length=500 | Required operator explanation for the manual credit adjustment. |
+| `created_at` | `DateTimeField` | no | no | `auto_now_add` | DB non-null, auto_now_add | Audit creation timestamp. |
+
+### Field-level notes
+
+- `user`: required foreign key to the account whose balance changed; deletion cascades this account-owned audit row.
+- `actor`: nullable foreign key to the operator; SET_NULL preserves the adjustment if the operator account is deleted.
+- `delta`, `balance_before`, and `balance_after`: fixed-precision Toman values stored to three decimal places.
+- `reason`: operator-supplied audit explanation, limited to 500 characters.
+- `created_at`: generated when the adjustment is created and used for newest-first audit history.
+
 ## Receipt
 
 **Bases:** `models.Model`  
