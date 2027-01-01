@@ -38,6 +38,20 @@ class BillingUsageAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        raw_limit = request.query_params.get("limit", "10")
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            return Response(
+                {"success": False, "message": "limit must be an integer between 1 and 50"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if limit < 1 or limit > 50:
+            return Response(
+                {"success": False, "message": "limit must be between 1 and 50"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         now = timezone.localtime()
         today = now.date()
         first_day = today - timedelta(days=days - 1)
@@ -76,10 +90,26 @@ class BillingUsageAPIView(APIView):
             for index in range(days)
         ]
 
+        service_rows = (
+            queryset.values("service_id_snapshot", "service__name")
+            .annotate(amount=Sum("amount"), transactions=Count("id"))
+            .order_by("-amount", "service_id_snapshot")
+        )
+        by_service = [
+            {
+                "service_id": row["service_id_snapshot"],
+                "service": row["service__name"] or row["service_id_snapshot"],
+                "amount": _money(row["amount"]),
+                "transactions": row["transactions"],
+            }
+            for row in service_rows
+        ]
+
         total = totals["total"] or Decimal("0")
         today_row = by_day.get(today, {})
         average = (total / Decimal(days)).quantize(Decimal("0.001"))
-        recent_rows = queryset.select_related("service").order_by("-usage_ended_at", "-id")[:50]
+        recent_total = min(int(totals["transactions"] or 0), 50)
+        recent_rows = queryset.select_related("service").order_by("-usage_ended_at", "-id")[:limit]
         recent = []
         for row in recent_rows:
             service_name = getattr(row.service, "name", None) if row.service_id else None
@@ -109,6 +139,10 @@ class BillingUsageAPIView(APIView):
             "average_daily": _money(average),
             "transaction_count": totals["transactions"] or 0,
             "daily": daily,
+            "by_service": by_service,
             "recent": recent,
+            "recent_total": recent_total,
+            "recent_has_more": len(recent) < recent_total,
+            "recent_limit": limit,
         }
         return Response({"success": True, "data": payload}, status=status.HTTP_200_OK)
