@@ -1,5 +1,10 @@
 # Prepaid runtime billing
 
+
+## User-facing usage report
+
+The authenticated owner report is served by `src/services/api/billing_usage.py` at `GET /services/billing/usage/`. The `days` window accepts 1–90 days (default 30); `limit` accepts 1–50 recent ledger rows (default 10). Daily aggregates cover the complete requested window independently of the recent-row limit, and a separate grouping by `service_id_snapshot` feeds the usage page's per-service chart. The recent ledger query is ordered newest-first and capped at 50; `recent_total`, `recent_has_more`, and `recent_limit` support incremental disclosure in the UI.
+
 ## Unit and runtime authority
 
 Billing is per PassDeployer `Service`, not per Docker replica. A Service may own its web and worker Swarm services; all processes contribute to one billable session. The hourly Toman rate is read from the Service's current Plan when a session opens and stored on that session so later plan edits do not rewrite historical usage.
