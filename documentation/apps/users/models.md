@@ -41,6 +41,22 @@ A user-linked payment/accounting record.
 
 Receipt.change_balance() runs in a transaction, updates the User balance and marks the receipt paid. A future payment feature should use that operation or an equivalent atomic accounting service rather than incrementing balance directly.
 
+## AccountBalanceAdjustment
+
+An immutable audit record for a manual account-credit adjustment made by an administrator. It preserves the affected account, the actor when still available, the signed balance delta, both sides of the balance change, the operator-provided reason, and the creation timestamp. The adjustment is an audit record; it does not replace the receipt ledger or runtime debit ledger.
+
+| Field | Type | Semantics |
+|---|---|---|
+| user | FK User, CASCADE | Account whose balance was adjusted; required. |
+| actor | FK User, SET_NULL, nullable | Administrator who performed the adjustment; retained as null if that account is deleted. |
+| delta | Decimal(14,3) | Signed credit change applied to the account. |
+| balance_before | Decimal(14,3) | Account balance immediately before the adjustment. |
+| balance_after | Decimal(14,3) | Account balance immediately after the adjustment. |
+| reason | CharField(500) | Operator-supplied explanation for the adjustment. |
+| created_at | DateTime, auto-created | Audit timestamp; records are ordered newest-first. |
+
+The database index on user and created_at supports account-specific adjustment history. The record is retained as accounting audit metadata and should not be silently rewritten to match a later balance.
+
 ## Profile
 
 A user may have multiple profile images.
